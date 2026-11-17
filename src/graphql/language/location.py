@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
-
-from ..pyutils import RefMap
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -72,27 +70,10 @@ def get_location(source: Source, position: int) -> SourceLocation:
 def get_locations(locations: Sequence[tuple[Source, int]]) -> list[SourceLocation]:
     """Get the line and column for several character positions in their sources.
 
-    This scans each of the sources only once.
+    Each source computes the positions of its lines only once.
 
     For internal use only.
 
     :meta private:
     """
-    if len(locations) < 2:
-        return [source.get_location(start) for source, start in locations]
-    by_source: RefMap[Source, list[tuple[int, int]]] = RefMap()
-    for index, (source, start) in enumerate(locations):
-        by_source.setdefault(source, []).append((start, index))
-    result: list[Any] = [None] * len(locations)
-    for source, positions in by_source.items():
-        matches = _re_newline.finditer(source.body)
-        match = next(matches, None)
-        line = 1
-        line_start = 0
-        for position, index in sorted(positions):
-            while match is not None and match.start() < position:
-                line_start = match.end()
-                line += 1
-                match = next(matches, None)
-            result[index] = SourceLocation(line, position + 1 - line_start)
-    return result
+    return [source.get_location(start) for source, start in locations]

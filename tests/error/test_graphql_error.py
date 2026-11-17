@@ -477,6 +477,41 @@ def describe_to_string():
             """
         )
 
+    def locates_and_prints_many_errors_with_one_scan_of_the_source(monkeypatch):
+        from graphql import build_schema, graphql_sync
+        from graphql.language import source as source_module
+
+        pattern = source_module._re_newline  # noqa: SLF001
+        calls = []
+
+        class CountingPattern:
+            @staticmethod
+            def finditer(body):
+                calls.append(body)
+                return pattern.finditer(body)
+
+        monkeypatch.setattr(source_module, "_re_newline", CountingPattern)
+        schema = build_schema("type User { id: ID } type Query { user(id: ID!): User }")
+        query = (
+            'query ($v: ID = "1") {'
+            + "\n" * 100
+            + "\n".join(f"a{i}: user(id: $v) {{ id }}" for i in range(100))
+            + "}"
+        )
+
+        result = graphql_sync(schema, query, variable_values={"v": None})
+
+        errors = result.errors
+        assert errors
+        assert len(errors) == 100
+        lines = [101 + i for i in range(100)]
+        assert [loc.line for error in errors for loc in error.locations or ()] == lines
+        assert all(
+            f"GraphQL request:{line}:" in str(error)
+            for line, error in zip(lines, errors, strict=True)
+        )
+        assert len(calls) == 1
+
 
 def describe_formatted():
     def formats_graphql_error():
