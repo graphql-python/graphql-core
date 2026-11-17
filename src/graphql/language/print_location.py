@@ -1,6 +1,5 @@
 """Print location in GraphQL source"""
 
-import re
 from typing import Optional, Tuple, cast
 
 from .ast import Location
@@ -26,9 +25,6 @@ def print_location(location: Location) -> str:
     )
 
 
-_re_newline = re.compile(r"\r\n|[\n\r]")
-
-
 def print_source_location(source: Source, source_location: SourceLocation) -> str:
     r"""Render a helpful description of the location in the GraphQL Source document.
 
@@ -43,7 +39,6 @@ def print_source_location(source: Source, source_location: SourceLocation) -> st
     'GraphQL request:1:14\n1 | type Query { hello: String }\n  |              ^'
     """
     first_line_column_offset = source.location_offset.column - 1
-    body = "".rjust(first_line_column_offset) + source.body
 
     line_index = source_location.line - 1
     line_offset = source.location_offset.line - 1
@@ -53,15 +48,37 @@ def print_source_location(source: Source, source_location: SourceLocation) -> st
     column_num = source_location.column + column_offset
     location_str = f"{source.name}:{line_num}:{column_num}\n"
 
-    lines = _re_newline.split(body)  # works a bit different from splitlines()
-    location_line = lines[line_index]
+    # Get only the lines that are printed, without splitting the whole body.
+    body = source.body
+    line_starts = source._line_starts()
+    num_lines = len(line_starts) + 1
+
+    def get_line(index: int) -> str:
+        """Get the line with the given zero-based index."""
+        if not 0 <= index < num_lines:
+            raise IndexError("list index out of range")
+        start = line_starts[index - 1] if index else 0
+        if index < num_lines - 1:
+            end = line_starts[index]
+            end -= 2 if end > 1 and body.startswith("\r\n", end - 2) else 1
+        else:
+            end = len(body)
+        line = body[start:end]
+        return "".rjust(first_line_column_offset) + line if index == 0 else line
+
+    location_line = get_line(line_index)
 
     # Special case for minified documents
     if len(location_line) > 120:
         sub_line_index, sub_line_column_num = divmod(column_num, 80)
-        sub_lines = [
-            location_line[i : i + 80] for i in range(0, len(location_line), 80)
-        ]
+        num_sub_lines = (len(location_line) + 79) // 80
+        # Get only the sub-lines that are printed.
+        sub_lines_end = (
+            min(len(location_line), (sub_line_index + 2) * 80)
+            if sub_line_index >= 0
+            else len(location_line)
+        )
+        sub_lines = [location_line[i : i + 80] for i in range(0, sub_lines_end, 80)]
 
         return location_str + print_prefixed_lines(
             (f"{line_num} |", sub_lines[0]),
@@ -71,19 +88,19 @@ def print_source_location(source: Source, source_location: SourceLocation) -> st
                 "|",
                 (
                     sub_lines[sub_line_index + 1]
-                    if sub_line_index < len(sub_lines) - 1
+                    if sub_line_index < num_sub_lines - 1
                     else None
                 ),
             ),
         )
 
     return location_str + print_prefixed_lines(
-        (f"{line_num - 1} |", lines[line_index - 1] if line_index > 0 else None),
+        (f"{line_num - 1} |", get_line(line_index - 1) if line_index > 0 else None),
         (f"{line_num} |", location_line),
         ("|", "^".rjust(column_num)),
         (
             f"{line_num + 1} |",
-            lines[line_index + 1] if line_index < len(lines) - 1 else None,
+            get_line(line_index + 1) if line_index < num_lines - 1 else None,
         ),
     )
 

@@ -1,7 +1,7 @@
 """Source locations"""
 
 import re
-from typing import Any, Dict, List, NamedTuple, Sequence, TYPE_CHECKING, Tuple
+from typing import Any, List, NamedTuple, Sequence, TYPE_CHECKING, Tuple
 
 try:
     from typing import TypedDict
@@ -68,29 +68,10 @@ def get_location(source: "Source", position: int) -> SourceLocation:
 def get_locations(locations: Sequence[Tuple["Source", int]]) -> List[SourceLocation]:
     """Get the line and column for several character positions in their sources.
 
-    This scans each of the sources only once.
+    Each source computes the positions of its lines only once.
 
     For internal use only.
 
     :meta private:
     """
-    if len(locations) < 2:
-        return [source.get_location(start) for source, start in locations]
-    # Keyed by the id of the source, because sources are compared by value.
-    # The values and the given locations keep the sources alive.
-    by_source: Dict[int, Tuple["Source", List[Tuple[int, int]]]] = {}
-    for index, (source, start) in enumerate(locations):
-        by_source.setdefault(id(source), (source, []))[1].append((start, index))
-    result: List[Any] = [None] * len(locations)
-    for source, positions in by_source.values():
-        matches = _re_newline.finditer(source.body)
-        match = next(matches, None)
-        line = 1
-        line_start = 0
-        for position, index in sorted(positions):
-            while match is not None and match.start() < position:
-                line_start = match.end()
-                line += 1
-                match = next(matches, None)
-            result[index] = SourceLocation(line, position + 1 - line_start)
-    return result
+    return [source.get_location(start) for source, start in locations]

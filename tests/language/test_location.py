@@ -1,4 +1,8 @@
+from copy import copy, deepcopy
+from pickle import dumps, loads
+
 from graphql import Source, SourceLocation, get_location
+from graphql.language import source as source_module
 from graphql.language.location import get_locations
 
 
@@ -84,6 +88,48 @@ def describe_get_location():
         assert get_location(source, 2) == (1, 3)
         source.body = "\r\nb"
         assert get_location(source, 2) == (2, 1)
+
+    def scans_the_source_body_only_once_for_many_positions(monkeypatch):
+        pattern = source_module._re_newline
+        calls = []
+
+        class CountingPattern:
+            @staticmethod
+            def finditer(body):
+                calls.append(body)
+                return pattern.finditer(body)
+
+        monkeypatch.setattr(source_module, "_re_newline", CountingPattern)
+        source = Source("\n" * 1000 + "a\r\n" * 1000)
+
+        locations = [get_location(source, 1000 + 3 * i) for i in range(1000)]
+        assert locations == [(1001 + i, 1) for i in range(1000)]
+        assert get_locations([(source, 999), (source, 4000)]) == [(1000, 1), (2001, 1)]
+        assert len(calls) == 1
+
+        source.body = "a\nb"
+        assert get_location(source, 2) == (2, 1)
+        assert get_location(source, 1) == (1, 2)
+        assert calls == [calls[0], "a\nb"]
+
+    def gets_locations_between_cr_and_lf_after_other_line_endings():
+        source = Source("\r\n\n\r\r\n")
+
+        assert get_location(source, 1) == (2, 0)
+        assert get_location(source, 5) == (5, 0)
+        assert get_location(source, 6) == (5, 1)
+
+    def gets_locations_in_copied_and_unpickled_sources():
+        source = Source("a\nb\nc")
+        assert get_location(source, 2) == (2, 1)
+
+        for other in (copy(source), deepcopy(source), loads(dumps(source))):
+            assert get_location(other, 4) == (3, 1)
+            other.body = "abcd"
+            assert get_location(other, 4) == (1, 5)
+            assert other == "abcd"
+
+        assert get_location(source, 4) == (3, 1)
 
 
 def describe_get_locations():

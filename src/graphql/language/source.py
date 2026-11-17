@@ -1,5 +1,7 @@
 """GraphQL source input"""
 
+from array import array
+from bisect import bisect_right
 from typing import Any
 
 from .location import SourceLocation, _re_newline
@@ -36,7 +38,14 @@ class Source:
     """
 
     # allow custom attributes and weak references (not used internally)
-    __slots__ = "__weakref__", "__dict__", "body", "name", "location_offset"
+    __slots__ = (
+        "__weakref__",
+        "__dict__",
+        "_line_index",
+        "body",
+        "name",
+        "location_offset",
+    )
 
     body: str
     """The GraphQL source text."""
@@ -76,14 +85,36 @@ class Source:
         >>> Source('type Query {\n  hello: String\n}').get_location(15)
         SourceLocation(line=2, column=3)
         """
-        line = 1
-        line_start = 0
-        for match in _re_newline.finditer(self.body):
-            if match.start() >= position:
-                break
-            line_start = match.end()
+        line_starts = self._line_starts()
+        line = bisect_right(line_starts, position)
+        line_start = line_starts[line - 1] if line else 0
+        # A position between CR and LF already counts the line terminator.
+        if position > 0 and self.body.startswith("\r\n", position - 1):
             line += 1
-        return SourceLocation(line, position + 1 - line_start)
+            line_start = position + 1
+        return SourceLocation(line + 1, position + 1 - line_start)
+
+    def _line_starts(self) -> array:
+        """Get the positions at which the second and all following lines start.
+
+        These are computed only once for the current body, so that locating many
+        errors in the same source does not scan it again for every error. They are
+        stored compactly, since a body can consist mostly of line terminators.
+
+        For internal use only.
+
+        :meta private:
+        """
+        body = self.body
+        line_index = getattr(self, "_line_index", None)
+        if line_index is not None and line_index[0] is body:
+            return line_index[1]
+        line_starts = array(
+            "I" if len(body) <= 0xFFFFFFFF else "Q",
+            (match.end() for match in _re_newline.finditer(body)),
+        )
+        self._line_index = body, line_starts
+        return line_starts
 
     def __repr__(self) -> str:
         return f"<{self.__class__.__name__} name={self.name!r}>"
