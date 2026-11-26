@@ -31,7 +31,7 @@ def describe_get_location():
             (2, 2),
             (3, 1),
             (3, 2),
-            (4, 0),
+            (3, 3),
             (4, 1),
             (4, 2),
         ]
@@ -45,7 +45,7 @@ def describe_get_location():
             (1, 1),
             (2, 1),
             (3, 1),
-            (4, 0),
+            (3, 2),
             (4, 1),
         ]
 
@@ -115,8 +115,8 @@ def describe_get_location():
     def gets_locations_between_cr_and_lf_after_other_line_endings():
         source = Source("\r\n\n\r\r\n")
 
-        assert get_location(source, 1) == (2, 0)
-        assert get_location(source, 5) == (5, 0)
+        assert get_location(source, 1) == (1, 2)
+        assert get_location(source, 5) == (4, 2)
         assert get_location(source, 6) == (5, 1)
 
     def gets_locations_in_copied_and_unpickled_sources():
@@ -154,7 +154,7 @@ def describe_get_locations():
             (2, 2),
             (3, 1),
             (3, 2),
-            (4, 0),
+            (3, 3),
             (4, 1),
             (4, 2),
         ]

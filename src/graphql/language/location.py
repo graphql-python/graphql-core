@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 
 __all__ = ["FormattedSourceLocation", "SourceLocation", "get_location", "get_locations"]
 
-_re_newline = re.compile(r"\r\n|[\n\r]")
+# Match the last character of each line terminator, including CRLF.
+_re_newline = re.compile(r"\n|\r(?!\n)")
 
 
 class FormattedSourceLocation(TypedDict):
