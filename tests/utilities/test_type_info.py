@@ -12,8 +12,15 @@ from graphql.language import (
     print_ast,
     visit,
 )
+from graphql.pyutils import Undefined
 from graphql.type import (
+    GraphQLArgument,
+    GraphQLField,
+    GraphQLInputField,
+    GraphQLInputObjectType,
+    GraphQLObjectType,
     GraphQLSchema,
+    GraphQLString,
     SchemaMetaFieldDef,
     TypeMetaFieldDef,
     TypeNameMetaFieldDef,
@@ -84,6 +91,43 @@ def describe_type_info():
 
 
 def describe_visit_with_type_info():
+    def distinguishes_legacy_null_defaults_from_absent_defaults():
+        input_ = GraphQLInputObjectType(
+            "Input",
+            {
+                "withDefault": GraphQLInputField(GraphQLString, default_value=None),
+                "withoutDefault": GraphQLInputField(GraphQLString),
+            },
+        )
+        schema = GraphQLSchema(
+            GraphQLObjectType(
+                "Query",
+                {
+                    "field": GraphQLField(
+                        GraphQLString,
+                        args={"input": GraphQLArgument(input_, default_value=None)},
+                    )
+                },
+            )
+        )
+        type_info = TypeInfo(schema)
+        defaults: list[object] = []
+
+        class TestVisitor(Visitor):
+            @staticmethod
+            def enter_argument(*_args):
+                defaults.append(type_info.get_default_value())
+
+            @staticmethod
+            def enter_object_field(*_args):
+                defaults.append(type_info.get_default_value())
+
+        visit(
+            parse("{ field(input: { withDefault: null, withoutDefault: null }) }"),
+            TypeInfoVisitor(type_info, TestVisitor()),
+        )
+        assert defaults == [None, None, Undefined]
+
     def supports_different_operation_types():
         schema = build_schema(
             """
