@@ -667,11 +667,11 @@ class TypeInfo:
         )
         self._fragment_argument = arg_def
         arg_type = type_from_ast(self._schema, arg_def.type) if arg_def else None
-        # Fragment arguments have a variable default but no location default;
-        # push Undefined so get_default_value() reports "no default" here and the
-        # leave handler's default-value pop stays balanced (unlike GraphQL.js,
-        # which relies on an empty-stack read returning undefined).
-        self._default_value_stack.append(Undefined)
+        # An absent default value is None in the AST, but Undefined on this stack.
+        default_value = arg_def.default_value if arg_def else None
+        self._default_value_stack.append(
+            Undefined if default_value is None else default_value
+        )
         self._input_type_stack.append(arg_type if is_input_type(arg_type) else None)
 
     def enter_argument(self, node: ArgumentNode) -> None:

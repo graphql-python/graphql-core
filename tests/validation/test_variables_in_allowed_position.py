@@ -541,6 +541,21 @@ def describe_validate_variables_are_in_allowed_positions():
                 ],
             )
 
+        def boolean_to_boolean_non_null_when_fragment_arg_has_a_default_value():
+            assert_valid(
+                """
+                query Query($ab: Boolean)
+                {
+                  complicatedArgs {
+                    ...A(b: $ab)
+                  }
+                }
+                fragment A($b: Boolean! = true) on ComplicatedArgs {
+                  booleanArgField(booleanArg: $b)
+                }
+                """
+            )
+
         def int_to_non_null_int_fails_when_variable_provides_null_default_value():
             assert_errors(
                 """
