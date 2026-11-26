@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...error import GraphQLError
 from ...language import (
@@ -14,12 +14,16 @@ from ...pyutils import Undefined
 from ...type import (
     GraphQLSchema,
     GraphQLType,
+    get_named_type,
     is_input_object_type,
     is_non_null_type,
     is_nullable_type,
 )
 from ...utilities import is_type_sub_type_of, type_from_ast
 from . import ValidationContext, ValidationRule
+
+if TYPE_CHECKING:
+    from ..validation_context import VariableUsage
 
 __all__ = ["VariablesInAllowedPositionRule"]
 
@@ -73,8 +77,6 @@ class VariablesInAllowedPositionRule(ValidationRule):
 
         for usage in usages:
             node, type_ = usage.node, usage.type
-            parent_type = usage.parent_type
-            default_value = usage.default_value
             var_name = node.name.value
             var_def = usage.fragment_variable_definition
             if not var_def:
@@ -88,7 +90,7 @@ class VariablesInAllowedPositionRule(ValidationRule):
                 schema = self.context.schema
                 var_type = type_from_ast(schema, var_def.type)
                 if var_type and not allowed_variable_usage(
-                    schema, var_type, var_def.default_value, type_, default_value
+                    schema, var_type, var_def.default_value, type_, usage.default_value
                 ):
                     self.report_error(
                         GraphQLError(
@@ -98,16 +100,12 @@ class VariablesInAllowedPositionRule(ValidationRule):
                         )
                     )
 
-                if (
-                    is_input_object_type(parent_type)
-                    and parent_type.is_one_of
-                    and is_nullable_type(var_type)
-                ):
+                if is_one_of_field_position(usage) and is_nullable_type(var_type):
                     self.report_error(
                         GraphQLError(
                             f"Variable '${var_name}' is of type '{var_type}'"
                             " but must be non-nullable to be used for OneOf"
-                            f" Input Object '{parent_type}'.",
+                            f" Input Object '{get_named_type(usage.parent_type)}'.",
                             [var_def, node],
                         )
                     )
@@ -140,3 +138,13 @@ def allowed_variable_usage(
         nullable_location_type = location_type.of_type
         return is_type_sub_type_of(schema, var_type, nullable_location_type)
     return is_type_sub_type_of(schema, var_type, location_type)
+
+
+def is_one_of_field_position(usage: VariableUsage) -> bool:
+    """Check whether the variable is used directly as a field of a OneOf input."""
+    parent_named_type = get_named_type(usage.parent_type)
+    return (
+        usage.is_object_field
+        and is_input_object_type(parent_named_type)
+        and parent_named_type.is_one_of
+    )

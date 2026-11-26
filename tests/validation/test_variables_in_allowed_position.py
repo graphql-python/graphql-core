@@ -354,6 +354,29 @@ def describe_validate_variables_are_in_allowed_positions():
                 """
             )
 
+        def allows_a_nullable_one_of_variable_as_a_list_item():
+            assert_valid(
+                """
+                query ($oneOf: OneOfInput) {
+                  complicatedArgs {
+                    oneOfListArgField(oneOfListArg: [$oneOf])
+                  }
+                }
+                """
+            )
+
+        def allows_a_nullable_one_of_list_item_after_a_one_of_field_variable():
+            assert_valid(
+                """
+                query ($string: String!, $oneOf: OneOfInput) {
+                  complicatedArgs {
+                    oneOfArgField(oneOfArg: { stringField: $string })
+                    oneOfListArgField(oneOfListArg: [$oneOf])
+                  }
+                }
+                """
+            )
+
         def forbids_one_nullable_variable():
             assert_errors(
                 """
@@ -369,6 +392,63 @@ def describe_validate_variables_are_in_allowed_positions():
                         " but must be non-nullable to be used for OneOf"
                         " Input Object 'OneOfInput'.",
                         "locations": [(2, 24), (4, 60)],
+                    },
+                ],
+            )
+
+        def forbids_a_nullable_variable_in_a_non_null_one_of_argument():
+            assert_errors(
+                """
+                query ($string: String) {
+                  complicatedArgs {
+                    nonNullOneOfArgField(nonNullOneOfArg: { stringField: $string })
+                  }
+                }
+                """,
+                [
+                    {
+                        "message": "Variable '$string' is of type 'String'"
+                        " but must be non-nullable to be used for OneOf"
+                        " Input Object 'OneOfInput'.",
+                        "locations": [(2, 24), (4, 74)],
+                    },
+                ],
+            )
+
+        def forbids_a_nullable_variable_in_a_non_null_one_of_list_item():
+            assert_errors(
+                """
+                query ($string: String) {
+                  complicatedArgs {
+                    oneOfListNonNullArgField(oneOfListNonNullArg: [{ stringField: $string }])
+                  }
+                }
+                """,  # noqa: E501
+                [
+                    {
+                        "message": "Variable '$string' is of type 'String'"
+                        " but must be non-nullable to be used for OneOf"
+                        " Input Object 'OneOfInput'.",
+                        "locations": [(2, 24), (4, 83)],
+                    },
+                ],
+            )
+
+        def forbids_a_nullable_variable_in_an_implicitly_coerced_one_of_list_item():
+            assert_errors(
+                """
+                query ($string: String) {
+                  complicatedArgs {
+                    oneOfListNonNullArgField(oneOfListNonNullArg: { stringField: $string })
+                  }
+                }
+                """,  # noqa: E501
+                [
+                    {
+                        "message": "Variable '$string' is of type 'String'"
+                        " but must be non-nullable to be used for OneOf"
+                        " Input Object 'OneOfInput'.",
+                        "locations": [(2, 24), (4, 82)],
                     },
                 ],
             )

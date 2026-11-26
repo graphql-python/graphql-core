@@ -13,6 +13,7 @@ from ..language import (
     DocumentNode,
     FragmentDefinitionNode,
     FragmentSpreadNode,
+    ObjectFieldNode,
     OperationDefinitionNode,
     SelectionSetNode,
     VariableDefinitionNode,
@@ -67,6 +68,7 @@ class VariableUsage(NamedTuple):
     node: VariableNode
     type: GraphQLInputType | None
     parent_type: GraphQLInputType | None
+    is_object_field: bool
     default_value: Any
     fragment_variable_definition: VariableDefinitionNode | None
 
@@ -86,9 +88,13 @@ class VariableUsageVisitor(Visitor):
         self._append_usage = self.usages.append
         self._type_info = type_info
         self._fragment_definition = fragment_definition
+        self._is_object_field = False
 
     def enter_variable_definition(self, *_args: Any) -> VisitorAction:
         return self.SKIP
+
+    def enter_object_field(self, node: ObjectFieldNode, *_args: Any) -> None:
+        self._is_object_field = isinstance(node.value, VariableNode)
 
     def enter_variable(self, node: VariableNode, *_args: Any) -> VisitorAction:
         type_info = self._type_info
@@ -107,10 +113,12 @@ class VariableUsageVisitor(Visitor):
                 node,
                 type_info.get_input_type(),
                 type_info.get_parent_input_type(),
+                self._is_object_field,
                 type_info.get_default_value(),
                 fragment_variable_definition,
             )
         )
+        self._is_object_field = False
         return None
 
 
