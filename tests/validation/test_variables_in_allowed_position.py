@@ -377,6 +377,30 @@ def describe_validate_variables_are_in_allowed_positions():
                 """
             )
 
+        def undefined_variable_in_one_of_input_object():
+            assert_errors(
+                """
+                {
+                  complicatedArgs {
+                    oneOfArgField(oneOfArg: { stringField: $undefinedVariable })
+                  }
+                }
+                """,
+                [],
+            )
+
+        def allows_a_nullable_one_of_list_item_after_a_non_variable_object_field():
+            assert_valid(
+                """
+                query ($oneOf: OneOfInput) {
+                  complicatedArgs {
+                    complexArgField(complexArg: { requiredField: true })
+                    oneOfListArgField(oneOfListArg: [$oneOf])
+                  }
+                }
+                """
+            )
+
         def forbids_one_nullable_variable():
             assert_errors(
                 """
