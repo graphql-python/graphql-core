@@ -216,7 +216,7 @@ in addition to using [mypy](https://mypy-lang.org/) as type checker.
 
 ## Integration with other libraries and roadmap
 
-* [Graphene](http://graphene-python.org/) is a more high-level framework for building
+* [Graphene](https://graphene-python.org/) is a more high-level framework for building
   GraphQL APIs in Python, and there is already a whole ecosystem of libraries, server
   integrations and tools built on top of Graphene. Most of this Graphene ecosystem has
   also been created by Syrus Akbary, who meanwhile has handed over the maintenance
