@@ -9,6 +9,7 @@ import pytest
 
 from graphql.error import GraphQLError
 from graphql.execution import (
+    ExecutionResult,
     Executor,
     execute,
     execute_root_selection_set,
@@ -40,6 +41,7 @@ from graphql.type import (
     GraphQLUnionType,
     ResponsePath,
 )
+from graphql.utilities import build_schema
 
 pytestmark = [
     pytest.mark.anyio,
@@ -1073,6 +1075,88 @@ def describe_execute_handles_basic_execution_tasks():
         result = await awaitable_result
 
         assert result == ({"a": "a", "b": "b", "c": "c", "d": "d", "e": "e"}, None)
+
+    async def returns_correct_field_values_when_awaitables_resolve_in_reverse_order():
+        schema = build_schema("type Query { slow: String, sync: String, fast: String }")
+        fast_done = asyncio.Event()
+        finished: list[str] = []
+
+        async def slow(_info):
+            await fast_done.wait()
+            finished.append("slow")
+            return "slow"
+
+        async def fast(_info):
+            fast_done.set()
+            finished.append("fast")
+            return "fast"
+
+        awaitable_result = execute(
+            schema,
+            parse("{ slow sync fast }"),
+            {"slow": slow, "sync": "sync", "fast": fast},
+        )
+        assert isinstance(awaitable_result, Awaitable)
+        result = await awaitable_result
+
+        assert finished == ["fast", "slow"]
+        assert result == ({"slow": "slow", "sync": "sync", "fast": "fast"}, None)
+        assert list(result.data or {}) == ["slow", "sync", "fast"]
+
+    async def awaits_awaitable_values_returned_by_coerce_output_value():
+        # A custom awaitable that is neither a coroutine nor a future,
+        # so that only `is_awaitable` recognizes the coerced value.
+        class CustomAwaitable:
+            def __init__(self, value: str) -> None:
+                self.value = value
+
+            def __await__(self):
+                yield from asyncio.sleep(0).__await__()
+                return self.value
+
+        thenable_scalar = GraphQLScalarType(
+            "ThenableScalar", coerce_output_value=lambda _value: CustomAwaitable("C")
+        )
+        schema = GraphQLSchema(
+            GraphQLObjectType(
+                "Query",
+                {
+                    "before": GraphQLField(GraphQLString),
+                    "thenable": GraphQLField(thenable_scalar),
+                    "after": GraphQLField(GraphQLString),
+                    "async": GraphQLField(GraphQLString),
+                },
+            )
+        )
+
+        async def resolve_async(_info):
+            return "E"
+
+        root_value = {
+            "before": "A",
+            "thenable": "B",
+            "after": "D",
+            "async": resolve_async,
+        }
+
+        async def execute_query(query: str) -> ExecutionResult:
+            result = execute(schema, parse(query), root_value)
+            assert isinstance(result, Awaitable)
+            return await result
+
+        alone = await execute_query("{ thenable }")
+        assert alone == ({"thenable": "C"}, None)
+
+        with_sync = await execute_query("{ before thenable after }")
+        assert with_sync == ({"before": "A", "thenable": "C", "after": "D"}, None)
+        assert list(with_sync.data or {}) == ["before", "thenable", "after"]
+
+        with_async = await execute_query("{ before thenable async after }")
+        assert with_async == (
+            {"before": "A", "thenable": "C", "async": "E", "after": "D"},
+            None,
+        )
+        assert list(with_async.data or {}) == ["before", "thenable", "async", "after"]
 
     def avoids_recursion():
         schema = GraphQLSchema(
