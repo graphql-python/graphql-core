@@ -90,6 +90,31 @@ Rules
 
 .. autoclass:: OverlappingFieldsCanBeMergedRule
 
+.. currentmodule:: graphql.validation.rules.overlapping_fields_can_be_merged
+
+.. data:: MAX_COMPLEXITY_BUDGET
+
+   The amount of work that :class:`~graphql.validation.OverlappingFieldsCanBeMergedRule`
+   may do for one document, 500,000 units by default.
+
+   Comparing fields and following fragments uses up this budget. When it is exhausted,
+   the validation is aborted, and the last error returned by
+   :func:`~graphql.validation.validate` is "Validation aborted." Realistic queries stay
+   far below the default. To change the budget, assign a new value to this module
+   attribute before validating::
+
+       from graphql.validation.rules import overlapping_fields_can_be_merged
+
+       overlapping_fields_can_be_merged.MAX_COMPLEXITY_BUDGET = 1_000_000
+
+.. data:: MAX_FIELD_COMPARISONS
+
+   Deprecated, use :data:`MAX_COMPLEXITY_BUDGET` instead. If this is changed, a
+   :class:`DeprecationWarning` is issued and the budget is twice its value, because a
+   comparison of two fields costs two units of the budget.
+
+.. currentmodule:: graphql.validation
+
 **Spec Section: "Fragment spread is possible"**
 
 .. autoclass:: PossibleFragmentSpreadsRule
