@@ -220,6 +220,21 @@ def describe_get_locations():
         source.body = "a b"
         assert get_locations(locations) == [(1, 3), (1, 2)]
 
+    def uses_overridden_location_methods_of_sources():
+        class MappedSource(Source):
+            def get_location(self, position: int) -> SourceLocation:
+                line, column = super().get_location(position)
+                return SourceLocation(line + 10, column)
+
+        shifted = MappedSource("a\nb")
+        plain = Source("a\nb")
+
+        assert get_locations([(shifted, 2), (plain, 2), (shifted, 0)]) == [
+            (12, 1),
+            (2, 1),
+            (11, 1),
+        ]
+
 
 def describe_source_location():
     def can_be_formatted():
