@@ -68,6 +68,13 @@ to the AST nodes.
 When there is a syntax error in the GraphQL source code, then the :func:`parse` function
 will raise a :exc:`~graphql.error.GraphQLSyntaxError`.
 
+The same error is raised for documents that are nested more than 200 levels deep, with
+the message "Document is nested too deeply. Parsing aborted." Selection sets, list and
+object values and list types all count towards this depth. The limit is fixed and keeps
+the parser from running out of stack. Variable values that are nested more than 200
+levels deep are rejected as well, with the error "Variable values are nested too
+deeply."
+
 The parser can not only be used to parse GraphQL queries, but also to parse the GraphQL
 schema definition language. This will result in another way of representing a GraphQL
 schema, as an AST document.
