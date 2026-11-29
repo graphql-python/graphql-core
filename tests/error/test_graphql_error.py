@@ -11,6 +11,7 @@ from graphql.language import (
     ObjectTypeDefinitionNode,
     OperationDefinitionNode,
     Source,
+    SourceLocation,
     parse,
 )
 
@@ -277,6 +278,19 @@ def describe_graphql_error():
         assert e.source is source
         assert e.positions == [6]
         assert e.locations == [(2, 5)]
+
+    def uses_overridden_location_method_of_source_for_all_positions():
+        class MappedSource(Source):
+            def get_location(self, position: int) -> SourceLocation:
+                line, column = super().get_location(position)
+                return SourceLocation(line + 10, column)
+
+        shifted = MappedSource("a\nb")
+        assert GraphQLError("msg", None, shifted, [2]).locations == [(12, 1)]
+        assert GraphQLError("msg", None, shifted, [2, 0]).locations == [
+            (12, 1),
+            (11, 1),
+        ]
 
     def defaults_to_original_error_extension_only_if_arg_is_not_passed():
         original_extensions = {"original": "extensions"}
