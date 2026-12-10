@@ -1,3 +1,5 @@
+from asyncio import CancelledError, Event, Future, ensure_future
+
 import pytest
 
 from graphql.execution import map_async_iterable
@@ -179,6 +181,76 @@ def describe_map_async_iterable():
         assert iterable.closed is True
         with pytest.raises(StopAsyncIteration):
             await anext(doubles)
+
+    async def closes_the_source_after_a_throw_when_source_handles_it_and_yields():
+        closed = False
+
+        async def source():
+            nonlocal closed
+            try:
+                try:
+                    yield 1
+                except RuntimeError:  # pragma: no cover
+                    yield 2
+            finally:
+                closed = True
+
+        async def identity(value):
+            return value
+
+        mapped = map_async_iterable(source(), identity)
+        assert await anext(mapped) == 1
+
+        with pytest.raises(RuntimeError, match="stop"):
+            await mapped.athrow(RuntimeError("stop"))
+        assert closed
+
+    async def closes_the_active_source_without_delivering_its_pending_item():
+        cursors = 0
+        closed: list[int] = []
+        pending: Future[int] = Future()
+        pulling = Event()
+
+        class Source:
+            def __aiter__(self):
+                nonlocal cursors
+                cursors += 1
+                return Cursor(cursors)
+
+        class Cursor:
+            def __init__(self, id_):
+                self.id = id_
+                self.pulls = 0
+
+            def __aiter__(self):
+                return self  # pragma: no cover
+
+            async def __anext__(self):
+                self.pulls += 1
+                if self.pulls == 1:
+                    return self.id
+                pulling.set()
+                return await pending
+
+            async def aclose(self):
+                closed.append(self.id)
+
+        async def identity(value):
+            return value
+
+        mapped = map_async_iterable(Source(), identity)
+        assert await anext(mapped) == 1
+        next_task = ensure_future(anext(mapped))
+        await pulling.wait()
+        # closing a running async generator is not possible in Python,
+        # but the pending pull can be cancelled instead
+        next_task.cancel()
+        with pytest.raises(CancelledError):
+            await next_task
+        await mapped.aclose()
+        assert pending.cancelled()
+        assert closed == [1]
+        assert cursors == 1
 
     async def allows_throwing_errors_with_traceback_through_async_iterables():
         class Iterable:

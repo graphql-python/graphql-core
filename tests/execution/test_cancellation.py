@@ -16,7 +16,7 @@ from asyncio import (
 )
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import suppress
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -1114,6 +1114,42 @@ def describe_execute_cancellation():
         )
         await wait_for(closed.wait(), 1)
 
+    async def cancels_a_pending_subscription_pull_on_abort():
+        controller = AbortController()
+        pending: Future[Any] = Future()
+        pulling = Event()
+        calls = {"aiter": 0, "anext": 0, "aclose": 0}
+
+        class Cursor:
+            def __aiter__(self):
+                return self  # pragma: no cover
+
+            async def __anext__(self):
+                calls["anext"] += 1
+                pulling.set()
+                return await pending
+
+            async def aclose(self):
+                calls["aclose"] += 1
+
+        class Source:
+            def __aiter__(self):
+                calls["aiter"] += 1
+                return Cursor()
+
+        subscription = subscribe_to_foo(Source(), controller.signal)
+        assert isinstance(subscription, AsyncIterator)
+        first = ensure_future(anext(subscription))
+        await pulling.wait()
+        controller.abort()
+        with pytest.raises(AbortError, match="This operation was aborted"):
+            await first
+        with pytest.raises(StopAsyncIteration):
+            await anext(subscription)
+        assert calls == {"aiter": 1, "anext": 1, "aclose": 1}
+        # the pending pull has been cancelled, so no late event can be delivered
+        assert pending.cancelled()
+
     async def skips_formatting_a_discarded_subscription_resolver_result():
         controller = AbortController()
         started = Event()
@@ -1161,6 +1197,31 @@ def describe_execute_cancellation():
             ],
         )
         await sleep(0)
+
+    async def closes_an_already_aborted_subscription_source_without_pulling_it():
+        controller = AbortController()
+        calls = {"anext": 0, "aclose": 0}
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                calls["anext"] += 1  # pragma: no cover
+                raise RuntimeError("unexpected next")  # pragma: no cover
+
+            async def aclose(self):
+                calls["aclose"] += 1
+
+        def foo(_info):
+            controller.abort()
+            return Source()
+
+        subscription = subscribe_to_foo(foo, controller.signal)
+        assert isinstance(subscription, AsyncIterator)
+        with pytest.raises(AbortError, match="This operation was aborted"):
+            await anext(subscription)
+        assert calls == {"anext": 0, "aclose": 1}
 
     async def successfully_wraps_the_subscription():
         abort_controller = AbortController()
@@ -1221,6 +1282,25 @@ def describe_execute_cancellation():
         abort_controller.abort()
 
         with pytest.raises(AbortError, match="This operation was aborted"):
+            await anext(subscription)
+
+    async def keeps_a_completed_subscription_closed_when_its_signal_aborts_later():
+        controller = AbortController()
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        subscription = subscribe_to_foo(Source(), controller.signal)
+        assert isinstance(subscription, AsyncIterator)
+        with pytest.raises(StopAsyncIteration):
+            await anext(subscription)
+
+        controller.abort()
+        with pytest.raises(StopAsyncIteration):
             await anext(subscription)
 
     async def stops_the_execution_when_aborted_during_async_returned_subscription():
