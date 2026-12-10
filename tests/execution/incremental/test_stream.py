@@ -588,6 +588,66 @@ def describe_execute_stream_directive():
             },
         ]
 
+    async def closes_producer_after_early_non_null_item_fails_while_next_pull_pending():
+        """Closes the producer after an early non-null item fails
+
+        Closes the producer after an early non-null item fails while the next pull
+        is pending.
+        """
+        pending: Future[None] = Future()
+        second_pull = Event()
+        item: Future[Any] = Future()
+
+        class Source:
+            def __init__(self):
+                self.pulls = 0
+                self.aclose_calls = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                self.pulls += 1
+                if self.pulls == 1:
+                    return item
+                second_pull.set()
+                await pending
+                raise StopAsyncIteration  # pragma: no cover
+
+            async def aclose(self):
+                self.aclose_calls += 1
+
+        source = Source()
+
+        response = await experimental_execute_incrementally(  # type: ignore
+            schema,
+            parse("{ nonNullFriendList @stream { name } }"),
+            {"nonNullFriendList": source},
+            enable_early_execution=True,
+        )
+        assert isinstance(response, ExperimentalIncrementalExecutionResults)
+        patch = ensure_future(anext(response.subsequent_results))
+        await second_pull.wait()
+        item.set_exception(RuntimeError("item failed"))
+        assert (await patch).formatted == {
+            "completed": [
+                {
+                    "id": "0",
+                    "errors": [
+                        {
+                            "message": "item failed",
+                            "locations": [{"line": 1, "column": 3}],
+                            "path": ["nonNullFriendList", 0],
+                        },
+                    ],
+                },
+            ],
+            "hasNext": False,
+        }
+        assert source.aclose_calls == 1
+        # the pending pull has been cancelled
+        assert pending.cancelled()
+
     async def does_not_execute_early_if_not_specified():
         """Does not execute early if not specified"""
         document = parse(
