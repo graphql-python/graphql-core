@@ -264,6 +264,19 @@ def describe_coerce_input_value():
                 )
             ]
 
+        def returns_error_for_a_misspelled_field_that_gets_longer_when_lower_cased():
+            # "\u0130" lower-cases to two code points, so the lower-cased name is
+            # longer than the name itself and as long as the field "deepObject".
+            result = _coerce_value({"foo": 123, "deepObje\u0130": 123}, TestInputObject)
+            assert expect_errors(result) == [
+                (
+                    "Field 'deepObje\u0130' is not defined by type 'TestInputObject'."
+                    " Did you mean 'deepObject'?",
+                    [],
+                    {"foo": 123, "deepObje\u0130": 123},
+                )
+            ]
+
         def returns_an_error_for_an_array_type():
             result = _coerce_value([{"foo": 1}, {"bar": 1}], TestInputObject)
             assert expect_errors(result) == [

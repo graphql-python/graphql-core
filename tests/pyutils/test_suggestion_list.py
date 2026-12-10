@@ -32,6 +32,11 @@ def describe_suggestion_list():
 
         expect_suggestions("VERYLONGSTRING", ["VeryLongString"], ["VeryLongString"])
 
+    def handles_input_that_gets_longer_when_lower_cased():
+        # "\u0130" (capital I with dot above) lower-cases to two code points
+        expect_suggestions("\u0130nput", ["input", "output"], ["input", "output"])
+        expect_suggestions("RED\u0130", ["GREEN"], [])
+
     def returns_options_with_transpositions():
         expect_suggestions("agr", ["arg"], ["arg"])
 
