@@ -122,10 +122,12 @@ def describe_incremental_executor():
     async def aborting_incremental_work_awaits_asynchronous_cleanup():
         executor = build_executor("{ echo }")
         group = parked_execution_group(executor)
-        executor.tasks.append(group)
+        executor.get_or_create_incremental_work().tasks.append(group)
         stream_queue = parked_stream_queue()
         await sleep(0)  # let the stream producer start
-        executor.streams.append(ItemStream(cast("Path", None), None, stream_queue, 0))
+        executor.get_or_create_incremental_work().streams.append(
+            ItemStream(cast("Path", None), None, stream_queue, 0)
+        )
 
         abort_result = executor.abort()
         assert is_awaitable(abort_result)
@@ -133,14 +135,18 @@ def describe_incremental_executor():
 
     async def aborting_in_background_settles_asynchronous_cleanup():
         executor = build_executor("{ echo }")
-        executor.tasks.append(parked_execution_group(executor))
+        executor.get_or_create_incremental_work().tasks.append(
+            parked_execution_group(executor)
+        )
         executor.abort_in_background()
         assert executor.background_futures
         await executor.cancel_incremental_work()
 
     async def cancelling_incremental_work_awaits_abort_cleanup():
         executor = build_executor("{ echo }")
-        executor.tasks.append(parked_execution_group(executor))
+        executor.get_or_create_incremental_work().tasks.append(
+            parked_execution_group(executor)
+        )
         await executor.cancel_incremental_work()
 
     def memoizes_sub_execution_plans_per_defer_usage_set():
@@ -161,7 +167,9 @@ def describe_incremental_executor():
     async def failing_execution_group_awaits_asynchronous_abort_cleanup():
         executor = build_executor("{ echo }")
         sub_executor = executor.create_sub_executor()
-        sub_executor.tasks.append(parked_execution_group(sub_executor))
+        sub_executor.get_or_create_incremental_work().tasks.append(
+            parked_execution_group(sub_executor)
+        )
 
         async def failing_fields() -> dict:
             raise RuntimeError("execution group failed")
@@ -184,7 +192,9 @@ def describe_incremental_executor():
     async def failing_awaitable_stream_item_awaits_asynchronous_abort_cleanup():
         executor = build_executor("{ echo }")
         sub_executor = executor.create_sub_executor()
-        sub_executor.tasks.append(parked_execution_group(sub_executor))
+        sub_executor.get_or_create_incremental_work().tasks.append(
+            parked_execution_group(sub_executor)
+        )
 
         async def failing_value() -> None:
             raise RuntimeError("stream item failed")
@@ -212,7 +222,9 @@ def describe_incremental_executor():
     async def failing_stream_item_completion_awaits_asynchronous_abort_cleanup():
         executor = build_executor("{ echo }")
         sub_executor = executor.create_sub_executor()
-        sub_executor.tasks.append(parked_execution_group(sub_executor))
+        sub_executor.get_or_create_incremental_work().tasks.append(
+            parked_execution_group(sub_executor)
+        )
 
         async def failing_completion() -> None:
             raise RuntimeError("completion failed")

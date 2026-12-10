@@ -166,6 +166,21 @@ class StreamItemValue(NamedTuple):
     errors: list[GraphQLError] | None = None
 
 
+class CollectedIncrementalWork:
+    """Incremental work collected by an executor, allocated on demand."""
+
+    __slots__ = "groups", "streams", "tasks"
+
+    groups: list[DeliveryGroup]
+    tasks: list[ExecutionGroup]
+    streams: list[ItemStream]
+
+    def __init__(self) -> None:
+        self.groups = []
+        self.tasks = []
+        self.streams = []
+
+
 class IncrementalExecutor(Executor[DeliveryGroupMap]):
     """Executor supporting incremental delivery via ``@defer`` and ``@stream``.
 
@@ -179,16 +194,12 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
     """
 
     defer_usage_set: DeferUsageSet | None
-    groups: list[DeliveryGroup]
-    tasks: list[ExecutionGroup]
-    streams: list[ItemStream]
+    incremental_work: CollectedIncrementalWork | None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.defer_usage_set = None
-        self.groups = []
-        self.tasks = []
-        self.streams = []
+        self.incremental_work = None
         # Execution plan memoization shared with all sub-executors
         self._initial_execution_plans: RefMap[GroupedFieldSet, ExecutionPlan] = RefMap()
         self._deferred_execution_plans: RefMap[
@@ -206,9 +217,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         sub_executor = copy(self)
         sub_executor.defer_usage_set = defer_usage_set
         sub_executor.collected_errors = CollectedErrors()
-        sub_executor.groups = []
-        sub_executor.tasks = []
-        sub_executor.streams = []
+        sub_executor.incremental_work = None
         return sub_executor
 
     def abort(self, reason: BaseException | None = None) -> AwaitableOrValue[None]:
@@ -219,13 +228,16 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         asynchronous part of the cleanup, or None when the whole cleanup could
         be run synchronously.
         """
+        work = self.incremental_work
+        if work is None:
+            return None
         awaitables: list[Any] = []
         is_awaitable = self.is_awaitable
-        for task in self.tasks:
+        for task in work.tasks:
             abort_result = task.computation.abort(reason)
             if is_awaitable(abort_result):
                 awaitables.append(abort_result)
-        for stream in self.streams:
+        for stream in work.streams:
             abort_result = stream.queue.abort(reason)
             if is_awaitable(abort_result):
                 awaitables.append(abort_result)
@@ -257,7 +269,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         publisher; otherwise, the normal response is built.
         """
         work = self.get_incremental_work()
-        if not work.tasks and not work.streams:
+        if work is None or (not work.tasks and not work.streams):
             return super().build_response(data)
 
         errors = self.collected_errors.errors
@@ -302,7 +314,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             new_delivery_group_map,
         )
 
-        self.groups.extend(new_delivery_groups)
+        self.get_or_create_incremental_work().groups.extend(new_delivery_groups)
 
         if new_grouped_field_sets:
             self.collect_execution_groups(
@@ -363,7 +375,8 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             new_delivery_group_map,
         )
 
-        self.groups.extend(new_delivery_groups)
+        if new_delivery_groups:
+            self.get_or_create_incremental_work().groups.extend(new_delivery_groups)
 
         if new_grouped_field_sets:
             self.collect_execution_groups(
@@ -407,7 +420,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         delivery_group_map: DeliveryGroupMap,
     ) -> None:
         """Create execution groups for the new deferred grouped field sets."""
-        append_task = self.tasks.append
+        append_task = self.get_or_create_incremental_work().tasks.append
         parent_defer_usages = self.defer_usage_set
         enable_early_execution = self.enable_early_execution
         for defer_usage_set, grouped_field_set in new_grouped_field_sets.items():
@@ -514,7 +527,14 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         )
         return WorkResult(value, self.get_incremental_work())
 
-    def get_incremental_work(self) -> Work:
+    def get_or_create_incremental_work(self) -> CollectedIncrementalWork:
+        """Get the incremental work collected by this executor, creating it."""
+        work = self.incremental_work
+        if work is None:
+            work = self.incremental_work = CollectedIncrementalWork()
+        return work
+
+    def get_incremental_work(self) -> Work | None:
         """Get the incremental work produced by this executor.
 
         When errors have been collected, execution groups and item streams
@@ -522,7 +542,10 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         filtered out before they reach the scheduler, cancelling work that is
         no longer being delivered.
         """
-        groups, tasks, streams = self.groups, self.tasks, self.streams
+        work = self.incremental_work
+        if work is None:
+            return None
+        groups, tasks, streams = work.groups, work.tasks, work.streams
         collected_errors = self.collected_errors
 
         if not collected_errors.errors:
@@ -619,7 +642,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
         item_stream = ItemStream(path, stream_usage.label, queue, index)
 
-        self.streams.append(item_stream)
+        self.get_or_create_incremental_work().streams.append(item_stream)
         return True
 
     def build_stream_item_queue(

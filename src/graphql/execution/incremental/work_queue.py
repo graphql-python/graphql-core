@@ -645,13 +645,15 @@ class WorkQueue:
         new_groups: list[Group] = []
         new_streams: list[Stream] = []
         for value, work in items:
+            values.append(value)
+            if work is None:
+                continue
             item_new_groups, item_new_streams = self._maybe_integrate_work(work)
             non_empty_new_groups = self._prune_empty_groups(item_new_groups)
             # These groups are newly introduced, so their task outcomes have not yet
             # been processed. Even synchronous task results are queued as graph
             # events. Therefore, no group events can be returned here.
             self._start_new_work(non_empty_new_groups, item_new_streams)
-            values.append(value)
             new_groups.extend(non_empty_new_groups)
             new_streams.extend(item_new_streams)
         handled.set()  # resume the pump of this stream
