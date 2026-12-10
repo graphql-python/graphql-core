@@ -684,7 +684,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             # holds can be settled before they would be orphaned.
             self.track_async_work(
                 collect_iterator_awaitables(
-                    cast("Iterator[Any]", iterator), is_awaitable
+                    cast("Iterator[Any]", iterator), is_awaitable, item_type
                 )
             )
             return None

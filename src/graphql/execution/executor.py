@@ -71,6 +71,7 @@ from ..type import (
     GraphQLStreamDirective,
     GraphQLTypeResolver,
     assert_valid_schema,
+    get_nullable_type,
     is_abstract_type,
     is_leaf_type,
     is_list_type,
@@ -79,6 +80,7 @@ from ..type import (
 )
 from ..type.directives import GraphQLDisableErrorPropagationDirective
 from .aborted_graphql_execution_error import AbortedGraphQLExecutionError
+from .async_iterables import aclosing
 from .collect_fields import (
     CollectedFields,
     DeferUsage,
@@ -1836,7 +1838,7 @@ class Executor(Generic[TContext]):
                 close_iterator(iterator)
             else:
                 maybe_awaitables.extend(
-                    collect_iterator_awaitables(iterator, is_awaitable)
+                    collect_iterator_awaitables(iterator, is_awaitable, item_type)
                 )
             if maybe_awaitables:
                 self.settle_in_background(maybe_awaitables)
@@ -2229,20 +2231,79 @@ def invalid_return_type_error(
 
 
 def collect_iterator_awaitables(
-    iterator: Iterator[Any], is_awaitable: Callable[[Any], bool]
+    iterator: Iterator[Any],
+    is_awaitable: Callable[[Any], bool],
+    item_type: GraphQLOutputType,
 ) -> list[Awaitable[Any]]:
     """Drain a synchronous iterator after an abrupt completion.
 
     Collects any awaitable values the iterator still holds so that their errors
-    can be observed before they would otherwise be left orphaned. If pulling from
-    the iterator fails, the iterator is closed without pulling from it again.
+    can be observed before they would otherwise be left orphaned. Items of list
+    types are followed according to the given item type, without running field
+    resolvers. If pulling from the iterator fails, the iterator is closed without
+    pulling from it again.
     """
     awaitables: list[Awaitable[Any]] = []
     try:
-        awaitables.extend(item for item in iterator if is_awaitable(item))
+        for item in iterator:
+            collect_discarded_value(item, item_type, is_awaitable, awaitables)
     except Exception:
         close_iterator(iterator)
     return awaitables
+
+
+def collect_discarded_value(
+    value: Any,
+    type_: GraphQLOutputType,
+    is_awaitable: Callable[[Any], bool],
+    awaitables: list[Awaitable[Any]],
+) -> None:
+    """Collect the awaitables of a discarded value following its declared type."""
+    try:
+        nullable_type = get_nullable_type(type_)
+        if is_awaitable(value):
+            awaitables.append(
+                discard_awaited_list(value, nullable_type.of_type, is_awaitable)
+                if is_list_type(nullable_type)
+                else value
+            )
+        elif is_list_type(nullable_type):
+            discard_list(value, nullable_type.of_type, is_awaitable, awaitables)
+    except Exception:  # noqa: S110
+        pass  # inspection must preserve the error reported by execution
+
+
+def discard_list(
+    items: Any,
+    item_type: GraphQLOutputType,
+    is_awaitable: Callable[[Any], bool],
+    awaitables: list[Awaitable[Any]],
+) -> None:
+    """Close or drain a discarded list value without pulling async items."""
+    if default_is_async_iterable(items):
+        awaitables.append(close_async_iterator(items.__aiter__()))
+    elif is_iterable(items):
+        awaitables.extend(
+            collect_iterator_awaitables(iter(items), is_awaitable, item_type)
+        )
+
+
+async def discard_awaited_list(
+    value: Awaitable[Any],
+    item_type: GraphQLOutputType,
+    is_awaitable: Callable[[Any], bool],
+) -> None:
+    """Await a discarded list value, then settle what it still holds."""
+    awaitables: list[Awaitable[Any]] = []
+    discard_list(await value, item_type, is_awaitable, awaitables)
+    if awaitables:
+        await gather(*awaitables, return_exceptions=True)
+
+
+async def close_async_iterator(iterator: AsyncIterator[Any]) -> None:
+    """Close an asynchronous iterator if it can be closed, ignoring any errors."""
+    async with aclosing(iterator):
+        pass
 
 
 def close_iterator(iterator: Iterator[Any]) -> None:

@@ -1,4 +1,4 @@
-from asyncio import sleep
+from asyncio import Event, sleep, wait_for
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from typing import Any, TypeGuard
 
@@ -327,6 +327,104 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         await sleep(0)
         await sleep(0)
         assert awaited == ["later bad"]
+
+    def _null_row_error() -> list[dict[str, Any]]:
+        return [
+            {
+                "message": "Cannot return null for non-nullable field Query.listField.",
+                "locations": [(1, 3)],
+                "path": ["listField", 0],
+            }
+        ]
+
+    async def settles_awaitables_in_nested_awaitable_lists_of_discarded_rows():
+        settled = Event()
+
+        async def item():
+            try:
+                await sleep(0)
+                raise RuntimeError("late")
+            finally:
+                settled.set()
+
+        async def row():
+            return {item()}
+
+        async def plain_row():
+            return ["plain"]
+
+        assert await _complete(iter([None, plain_row(), row()]), "[[String]!]") == (
+            {"listField": None},
+            _null_row_error(),
+        )
+        await wait_for(settled.wait(), 1)
+
+    async def exhausts_the_cursor_of_a_discarded_row_without_closing_it():
+        pulled: list[str] = []
+        closed = False
+
+        class Row:
+            def __init__(self):
+                self.items = iter(["a", "b"])
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                item = next(self.items)
+                pulled.append(item)
+                return item
+
+            def close(self):  # pragma: no cover
+                nonlocal closed
+                closed = True
+
+        assert await _complete(iter([None, Row(), None]), "[[String]!]") == (
+            {"listField": None},
+            _null_row_error(),
+        )
+        assert pulled == ["a", "b"]
+        assert closed is False
+
+    async def closes_a_discarded_async_row_without_pulling_it():
+        calls = {"anext": 0, "aclose": 0}
+        closed = Event()
+
+        class Row:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                calls["anext"] += 1  # pragma: no cover
+                raise StopAsyncIteration  # pragma: no cover
+
+            async def aclose(self):
+                calls["aclose"] += 1
+                closed.set()
+
+        assert await _complete(iter([None, Row()]), "[[String]!]") == (
+            {"listField": None},
+            _null_row_error(),
+        )
+        await wait_for(closed.wait(), 1)
+        assert calls == {"anext": 0, "aclose": 1}
+
+    async def continues_past_a_discarded_row_whose_iterator_cannot_be_acquired():
+        settled = Event()
+
+        class InvalidRow:
+            def __iter__(self):
+                raise RuntimeError("invalid")
+
+        async def item():
+            settled.set()
+            return "ok"
+
+        assert await _complete(iter([None, InvalidRow(), [item()]]), "[[String]!]") == (
+            {"listField": None},
+            _null_row_error(),
+        )
+        await wait_for(settled.wait(), 1)
 
     async def handles_sync_errors_with_later_pending_awaitables():
         awaited: list[str] = []
