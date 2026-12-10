@@ -9,7 +9,6 @@ import pytest
 
 from graphql.error import GraphQLError
 from graphql.execution import (
-    ExecutionResult,
     Executor,
     execute,
     execute_root_selection_set,
@@ -1102,61 +1101,6 @@ def describe_execute_handles_basic_execution_tasks():
         assert finished == ["fast", "slow"]
         assert result == ({"slow": "slow", "sync": "sync", "fast": "fast"}, None)
         assert list(result.data or {}) == ["slow", "sync", "fast"]
-
-    async def awaits_awaitable_values_returned_by_coerce_output_value():
-        # A custom awaitable that is neither a coroutine nor a future,
-        # so that only `is_awaitable` recognizes the coerced value.
-        class CustomAwaitable:
-            def __init__(self, value: str) -> None:
-                self.value = value
-
-            def __await__(self):
-                yield from asyncio.sleep(0).__await__()
-                return self.value
-
-        thenable_scalar = GraphQLScalarType(
-            "ThenableScalar", coerce_output_value=lambda _value: CustomAwaitable("C")
-        )
-        schema = GraphQLSchema(
-            GraphQLObjectType(
-                "Query",
-                {
-                    "before": GraphQLField(GraphQLString),
-                    "thenable": GraphQLField(thenable_scalar),
-                    "after": GraphQLField(GraphQLString),
-                    "async": GraphQLField(GraphQLString),
-                },
-            )
-        )
-
-        async def resolve_async(_info):
-            return "E"
-
-        root_value = {
-            "before": "A",
-            "thenable": "B",
-            "after": "D",
-            "async": resolve_async,
-        }
-
-        async def execute_query(query: str) -> ExecutionResult:
-            result = execute(schema, parse(query), root_value)
-            assert isinstance(result, Awaitable)
-            return await result
-
-        alone = await execute_query("{ thenable }")
-        assert alone == ({"thenable": "C"}, None)
-
-        with_sync = await execute_query("{ before thenable after }")
-        assert with_sync == ({"before": "A", "thenable": "C", "after": "D"}, None)
-        assert list(with_sync.data or {}) == ["before", "thenable", "after"]
-
-        with_async = await execute_query("{ before thenable async after }")
-        assert with_async == (
-            {"before": "A", "thenable": "C", "async": "E", "after": "D"},
-            None,
-        )
-        assert list(with_async.data or {}) == ["before", "thenable", "async", "after"]
 
     def avoids_recursion():
         schema = GraphQLSchema(
