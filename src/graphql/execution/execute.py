@@ -22,7 +22,7 @@ from ..pyutils.is_awaitable import (
 from ..pyutils.is_awaitable import (
     is_awaitable as default_is_awaitable,
 )
-from .async_iterables import map_async_iterable
+from .async_iterables import aclosing, map_async_iterable
 from .collect_fields import collect_fields
 from .executor import (
     SELECTIONS_NESTED_TOO_DEEPLY,
@@ -1077,9 +1077,22 @@ def execute_subscription(
         result = resolve_fn(executor.root_value, info, **args)
         if executor.is_awaitable(result):
 
+            async def close_iterator(iterator: AsyncIterator[Any]) -> None:
+                async with aclosing(iterator):
+                    pass
+
+            def close_event_stream(discarded: Any) -> None:
+                # close an event stream that arrived after the setup was aborted
+                if default_is_async_iterable(discarded):
+                    executor.settle_in_background(
+                        [close_iterator(discarded.__aiter__())]
+                    )
+
             async def await_result() -> AsyncIterable[Any]:
                 try:
-                    return assert_event_stream(await executor.with_abort_signal(result))
+                    return assert_event_stream(
+                        await executor.with_abort_signal(result, close_event_stream)
+                    )
                 except Exception as error:
                     raise located_error(error, field_nodes, path.as_list()) from error
 

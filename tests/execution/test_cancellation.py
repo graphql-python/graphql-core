@@ -15,6 +15,7 @@ from asyncio import (
     wait_for,
 )
 from collections.abc import AsyncIterator, Awaitable
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import pytest
@@ -91,6 +92,15 @@ def traceback_entries(error: BaseException) -> list[TracebackType]:
 
 def must_not_be_called(*_args, **_kwargs):
     pytest.fail("Should not be called")  # pragma: no cover
+
+
+def subscribe_to_foo(foo, abort_signal=None):
+    return subscribe(
+        schema,
+        parse("subscription { foo }"),
+        root_value={"foo": foo},
+        abort_signal=abort_signal,
+    )
 
 
 def describe_abort_controller():
@@ -1065,6 +1075,92 @@ def describe_execute_cancellation():
                 }
             ],
         )
+
+    async def closes_a_subscription_source_delivered_after_setup_was_aborted():
+        controller = AbortController()
+        started = Event()
+        closed = Event()
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise RuntimeError("unexpected next")  # pragma: no cover
+
+            async def aclose(self):
+                closed.set()
+                raise RuntimeError("return failed")
+
+        async def foo(_info):
+            started.set()
+            # a resolver ignoring the cancellation delivers its source late
+            with suppress(CancelledError):
+                await Future()
+            return Source()
+
+        result = ensure_future(subscribe_to_foo(foo, controller.signal))
+        await started.wait()
+        controller.abort()
+        assert await result == (
+            None,
+            [
+                {
+                    "message": "This operation was aborted",
+                    "locations": [(1, 16)],
+                    "path": ["foo"],
+                }
+            ],
+        )
+        await wait_for(closed.wait(), 1)
+
+    async def skips_formatting_a_discarded_subscription_resolver_result():
+        controller = AbortController()
+        started = Event()
+        repr_calls: list[None] = []
+
+        class Value:
+            def __repr__(self):
+                repr_calls.append(None)  # pragma: no cover
+                return "unused"  # pragma: no cover
+
+        async def foo(_info):
+            started.set()
+            with suppress(CancelledError):
+                await Future()
+            return Value()
+
+        result = ensure_future(subscribe_to_foo(foo, controller.signal))
+        await started.wait()
+        controller.abort()
+        await result
+        await sleep(0)
+        assert not repr_calls
+
+    async def handles_a_subscription_source_that_fails_after_setup_was_cancelled():
+        controller = AbortController()
+        started = Event()
+
+        async def foo(_info):
+            started.set()
+            with suppress(CancelledError):
+                await Future()
+            raise RuntimeError("late source failure")
+
+        result = ensure_future(subscribe_to_foo(foo, controller.signal))
+        await started.wait()
+        controller.abort()
+        assert await result == (
+            None,
+            [
+                {
+                    "message": "This operation was aborted",
+                    "locations": [(1, 16)],
+                    "path": ["foo"],
+                }
+            ],
+        )
+        await sleep(0)
 
     async def successfully_wraps_the_subscription():
         abort_controller = AbortController()

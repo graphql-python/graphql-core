@@ -1199,7 +1199,11 @@ class Executor(Generic[TContext]):
         )  # pragma: no cover
         raise TypeError(msg)  # pragma: no cover
 
-    async def with_abort_signal(self, awaitable: Awaitable[T]) -> T:
+    async def with_abort_signal(
+        self,
+        awaitable: Awaitable[T],
+        on_discard: Callable[[T], Any] | None = None,
+    ) -> T:
         """Await a value, but cancel immediately if the abort signal is triggered.
 
         This wraps awaitables returned by resolvers (and awaitable list items) so
@@ -1210,6 +1214,8 @@ class Executor(Generic[TContext]):
         If the abort signal fires before the awaitable settles, the underlying
         awaitable is cancelled and the abort reason is raised (an exception reason
         is raised as is, any other value is reported as an unexpected error value).
+        If the awaitable still produces a value, e.g. because it settled in the same
+        tick or ignored the cancellation, this value is passed to ``on_discard``.
 
         :meta private:
         """
@@ -1234,8 +1240,13 @@ class Executor(Generic[TContext]):
         # The abort signal fired (possibly in the same tick the task settled);
         # discard any task result and reject with the abort reason.
         task.cancel()
-        with suppress(BaseException):
-            await task
+        try:
+            discarded = await task
+        except BaseException:  # noqa: S110
+            pass
+        else:
+            if on_discard is not None:
+                on_discard(discarded)
         raise self.abort_error()
 
     def abort_error(self) -> Exception:
