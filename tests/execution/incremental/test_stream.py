@@ -9,6 +9,7 @@ import pytest
 from graphql.error import GraphQLError
 from graphql.execution import (
     AbortedGraphQLExecutionError,
+    ExecutionHooks,
     ExecutionResult,
     ExperimentalIncrementalExecutionResults,
     IncrementalStreamResult,
@@ -587,6 +588,33 @@ def describe_execute_stream_directive():
                 "hasNext": False,
             },
         ]
+
+    async def finishes_incremental_execution_once_when_consumer_returns_after_final():
+        """Finishes incremental execution once
+
+        Finishes incremental execution once when the consumer returns after the
+        final payload.
+        """
+        finishes = 0
+
+        def async_work_finished(_info):
+            nonlocal finishes
+            finishes += 1
+
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ scalarList @stream }"),
+            {"scalarList": ["item"]},
+            hooks=ExecutionHooks(async_work_finished=async_work_finished),
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        async for patch in result.subsequent_results:  # pragma: no branch
+            if not patch.has_next:  # pragma: no branch
+                break
+        # unlike in JavaScript, breaking the loop does not close the iterator
+        await result.subsequent_results.aclose()
+        await sleep(0)
+        assert finishes == 1
 
     async def closes_producer_after_early_non_null_item_fails_while_next_pull_pending():
         """Closes the producer after an early non-null item fails
