@@ -179,11 +179,11 @@ class CollectedErrors:
 
     __slots__ = "_error_positions", "_errors"
 
-    _error_positions: set[Path | None]
+    _error_positions: set[Path | None] | None
     _errors: list[GraphQLError]
 
     def __init__(self) -> None:
-        self._error_positions = set()
+        self._error_positions = None
         self._errors = []
 
     @property
@@ -201,12 +201,18 @@ class CollectedErrors:
         """
         if self.has_nulled_position(path):
             return
-        self._error_positions.add(path)
+        error_positions = self._error_positions
+        if error_positions is None:
+            self._error_positions = {path}
+        else:
+            error_positions.add(path)
         self._errors.append(error)
 
     def has_nulled_position(self, start_path: Path | None) -> bool:
         """Check whether the given position or one of its ancestors is nulled."""
         error_positions = self._error_positions
+        if not error_positions:
+            return False
         path = start_path
         while path is not None:
             if path in error_positions:
