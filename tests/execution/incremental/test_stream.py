@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from asyncio import CancelledError, Event, Future, Lock, ensure_future, gather, sleep
+from asyncio import (
+    CancelledError,
+    Event,
+    Future,
+    Lock,
+    ensure_future,
+    gather,
+    sleep,
+    wait_for,
+)
 from collections.abc import Awaitable
 from typing import Any, NamedTuple
 
@@ -615,6 +624,75 @@ def describe_execute_stream_directive():
         await result.subsequent_results.aclose()
         await sleep(0)
         assert finishes == 1
+
+    async def finishes_incremental_execution_when_closed_before_the_first_pull():
+        """Finishes incremental execution when closed before the first pull"""
+        finishes = 0
+        closed = False
+
+        class FriendList:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                return friends[0]  # pragma: no cover
+
+            async def aclose(self):
+                nonlocal closed
+                closed = True
+
+        def async_work_finished(_info):
+            nonlocal finishes
+            finishes += 1
+
+        result = await experimental_execute_incrementally(  # type: ignore
+            schema,
+            parse("{ friendList @stream { name } }"),
+            {"friendList": FriendList()},
+            hooks=ExecutionHooks(async_work_finished=async_work_finished),
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        await result.subsequent_results.aclose()
+        assert finishes == 1
+        assert closed
+        with pytest.raises(StopAsyncIteration):
+            await anext(result.subsequent_results)
+
+    async def raises_errors_thrown_into_a_started_stream_of_results():
+        """Raises errors thrown into a started stream of subsequent results"""
+
+        async def friend_list(_info):
+            yield friends[0]
+            await Future()  # never resolves
+
+        result = await experimental_execute_incrementally(  # type: ignore
+            schema,
+            parse("{ friendList @stream { name } }"),
+            {"friendList": friend_list},
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        subsequent_results = result.subsequent_results
+        assert (await anext(subsequent_results)).has_next is True
+        with pytest.raises(RuntimeError, match="stop"):
+            await subsequent_results.athrow(RuntimeError("stop"))
+
+    async def finishes_incremental_execution_when_caller_aborts_before_publication():
+        """Finishes incremental execution when the caller aborts before publication"""
+        controller = AbortController()
+        finished = Event()
+
+        def blocker(_info):
+            controller.abort(RuntimeError("caller stopped"))
+
+        with pytest.raises(AbortedGraphQLExecutionError, match="caller stopped"):
+            experimental_execute_incrementally(
+                cancellation_schema,
+                parse("{ scalarList @stream blocker }"),
+                {"scalarList": ["item"], "blocker": blocker},
+                abort_signal=controller.signal,
+                hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+            )
+        await wait_for(finished.wait(), 1)
 
     async def closes_producer_after_early_non_null_item_fails_while_next_pull_pending():
         """Closes the producer after an early non-null item fails
@@ -3364,10 +3442,8 @@ def describe_execute_stream_directive():
         with pytest.raises(StopAsyncIteration):
             await anext(iterator)
 
-        # the stream iterators are not finished in this case, since the main iterator
-        # is actually a generator that cannot do the cleanup in case of an athrow()
         await sleep(0)
-        assert not finished
+        assert finished
 
     async def original_execute_function_throws_error_if_streamed_and_all_is_sync():
         """Original execute function throws error if streamed and all is sync
@@ -4088,20 +4164,14 @@ def describe_execute_stream_directive_cancellation():
         ) as exc_info:
             await result_task
 
-        # the cleanup only runs when the exposed partial result is consumed
-        assert source.aclose_calls == 0
-        result = await exc_info.value.aborted_result
-        assert isinstance(result, ExperimentalIncrementalExecutionResults)
-        anext_task = ensure_future(anext(result.subsequent_results))
+        # the cleanup runs even if the exposed partial result is not consumed
         await source.aclose_started.wait()
         assert source.aclose_calls == 1
-        # the rejection must settle only after the source cleanup has settled
-        assert not anext_task.done()
-
         source.release_aclose.set()
-        with pytest.raises(AbortError, match="This operation was aborted"):
-            await anext_task
-        assert source.aclose_finished
+        result = await exc_info.value.aborted_result
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        while not source.aclose_finished:  # noqa: ASYNC110
+            await sleep(0)
 
     async def cancels_pending_stream_item_executors_when_consumer_cancels():
         """Cancels pending stream item executors with deferred work on cancel

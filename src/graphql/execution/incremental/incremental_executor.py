@@ -274,9 +274,14 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
         errors = self.collected_errors.errors
         incremental_publisher = IncrementalPublisher()
-        return incremental_publisher.build_response(
+        result = incremental_publisher.build_response(
             cast("dict[str, Any]", data), list(errors) or None, work, self
         )
+        abort_signal = self.abort_signal
+        if abort_signal is not None and abort_signal.aborted:
+            # the result will not be published, so finish its execution now
+            self.settle_in_background([result.subsequent_results.aclose()])
+        return result
 
     def execute_collected_root_fields(
         self,

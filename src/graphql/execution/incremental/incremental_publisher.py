@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from asyncio import FIRST_COMPLETED, CancelledError, ensure_future, gather, wait
+from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from ...error import GraphQLError, located_error
@@ -27,7 +28,8 @@ from .work_queue import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
+    from types import TracebackType
 
     from ...pyutils import AbortSignal, Path
     from ..types import IncrementalResult
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
 __all__ = [
     "IncrementalPublisher",
     "IncrementalPublisherContext",
+    "SubsequentResults",
 ]
 
 
@@ -63,6 +66,64 @@ class IncrementalPublisherContext(Protocol):
     def run_async_work_finished_hook(self) -> None:
         """Run the hook signaling that all asynchronous work has finished."""
         ...  # pragma: no cover
+
+
+class SubsequentResults(AsyncGenerator[SubsequentIncrementalExecutionResult, None]):
+    """The stream of subsequent incremental results.
+
+    This async generator wraps the native async generator producing the results.
+    Unlike a native async generator, it also finishes the incremental execution
+    when it is closed before the first result has been requested.
+
+    For internal use only.
+    """
+
+    __slots__ = "_finish", "_results", "_started"
+
+    def __init__(
+        self,
+        results: AsyncGenerator[SubsequentIncrementalExecutionResult, None],
+        finish: Callable[[], Awaitable[None]],
+    ) -> None:
+        self._results = results
+        self._finish = finish
+        self._started = False
+
+    async def asend(self, value: None) -> SubsequentIncrementalExecutionResult:
+        """Request the next subsequent result."""
+        self._started = True
+        return await self._results.asend(value)
+
+    async def athrow(
+        self,
+        typ: type[BaseException] | BaseException,
+        val: BaseException | object = None,
+        tb: TracebackType | None = None,
+    ) -> SubsequentIncrementalExecutionResult:
+        """Raise an exception in the stream of subsequent results."""
+        results = self._results
+        if val is None and tb is None:
+            athrow = results.athrow(typ)
+        else:  # pragma: no cover
+            athrow = results.athrow(typ, val, tb)  # type: ignore[arg-type]
+        if self._started:
+            return await athrow
+        self._started = True
+        try:
+            return await athrow
+        finally:
+            await self._finish()
+
+    async def aclose(self) -> None:
+        """Close the stream, finishing the incremental execution."""
+        if self._started:
+            await self._results.aclose()
+            return
+        # a native async generator that has not been started runs no code when
+        # it is closed, so the incremental execution must be finished here
+        self._started = True
+        await self._results.aclose()
+        await self._finish()
 
 
 class _SubsequentResultContext:
@@ -121,8 +182,12 @@ class IncrementalPublisher:
             has_next=True,
         )
 
+        async def finish() -> None:
+            await self._finish(work_queue, context)
+
         return ExperimentalIncrementalExecutionResults(
-            initial_result, self._subscribe(work_queue, context)
+            initial_result,
+            SubsequentResults(self._subscribe(work_queue, context), finish),
         )
 
     def _path_to_list(self, path: Path | None) -> list[str | int]:
@@ -205,9 +270,16 @@ class IncrementalPublisher:
                 if not subsequent_result.has_next:
                     return
         finally:
-            await work_queue.cancel()
-            await context.cancel_incremental_work()
-            context.run_async_work_finished_hook()
+            await self._finish(work_queue, context)
+
+    @staticmethod
+    async def _finish(
+        work_queue: WorkQueue, context: IncrementalPublisherContext
+    ) -> None:
+        """Finish the incremental execution."""
+        await work_queue.cancel()
+        await context.cancel_incremental_work()
+        context.run_async_work_finished_hook()
 
     def _handle_batch(
         self, batch: Sequence[WorkQueueEvent]

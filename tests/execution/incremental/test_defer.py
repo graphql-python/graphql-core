@@ -4571,20 +4571,14 @@ def describe_execute_defer_directive():
         ) as exc_info:
             await result_task
 
-        # the cleanup only runs when the exposed partial result is consumed
-        assert items_source.aclose_calls == 0
-        result = await exc_info.value.aborted_result
-        assert isinstance(result, ExperimentalIncrementalExecutionResults)
-        anext_task = ensure_future(anext(result.subsequent_results))
+        # the cleanup runs even if the exposed partial result is not consumed
         await items_source.aclose_started.wait()
         assert items_source.aclose_calls == 1
-        # the rejection must settle only after the child cleanup has settled
-        assert not anext_task.done()
-
         items_source.release_aclose.set()
-        with pytest.raises(AbortError, match="This operation was aborted"):
-            await anext_task
-        assert items_source.aclose_finished
+        result = await exc_info.value.aborted_result
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        while not items_source.aclose_finished:  # noqa: ASYNC110
+            await sleep(0)
 
     async def ignores_deferred_payloads_resolved_after_cancellation():
         """Should ignore deferred payloads resolved after cancellation"""
