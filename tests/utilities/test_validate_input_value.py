@@ -362,6 +362,23 @@ def describe_validate_input_value():
                 True,
             )
 
+        def returns_error_for_a_misspelled_field_that_gets_longer_when_lower_cased():
+            # "\u0130" lower-cases to two code points, so the lower-cased name is
+            # longer than the name itself and as long as the field "nested".
+            _test(
+                {"foo": 123, "bar\u0130": 123},
+                TestInputObject,
+                [
+                    {
+                        "error": "Expected value of type 'TestInputObject'"
+                        " not to include unknown field 'bar\u0130'."
+                        " Did you mean 'bar'?"
+                        " Found: {'foo': 123, 'bar\u0130': 123}.",
+                        "path": [],
+                    }
+                ],
+            )
+
     def describe_for_graphql_input_object_with_default_value():
         def _make_test_input_object(default_value):
             return GraphQLInputObjectType(
