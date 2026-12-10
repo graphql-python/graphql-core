@@ -1772,6 +1772,7 @@ class Executor(Generic[TContext]):
         stream_usage = self.get_stream_usage(field_details_list, path)
         iterator = iter(items)
         index = 0
+        read_failed = False
         try:
             while True:
                 if (
@@ -1793,6 +1794,9 @@ class Executor(Generic[TContext]):
                     item = next(iterator)
                 except StopIteration:
                     break
+                except Exception:
+                    read_failed = True
+                    raise
 
                 # No need to modify the info object containing the path,
                 # since from here on it is not ever accessed by resolver functions.
@@ -1824,11 +1828,16 @@ class Executor(Generic[TContext]):
 
                 index += 1
         except Exception:
-            # Do not close the iterator. Instead, drain it so that any awaitable
-            # items it still holds can be settled in the background before they
-            # would be orphaned.
+            # Settle the awaitable items in the background before they would be
+            # orphaned. Close the iterator if pulling from it failed, otherwise
+            # drain it so that the awaitable items it still holds are settled, too.
             maybe_awaitables = [completed_results[index] for index in awaitable_indices]
-            maybe_awaitables.extend(collect_iterator_awaitables(iterator, is_awaitable))
+            if read_failed:
+                close_iterator(iterator)
+            else:
+                maybe_awaitables.extend(
+                    collect_iterator_awaitables(iterator, is_awaitable)
+                )
             if maybe_awaitables:
                 self.settle_in_background(maybe_awaitables)
             raise
@@ -2225,12 +2234,23 @@ def collect_iterator_awaitables(
     """Drain a synchronous iterator after an abrupt completion.
 
     Collects any awaitable values the iterator still holds so that their errors
-    can be observed before they would otherwise be left orphaned.
+    can be observed before they would otherwise be left orphaned. If pulling from
+    the iterator fails, the iterator is closed without pulling from it again.
     """
     awaitables: list[Awaitable[Any]] = []
-    with suppress_exceptions:
+    try:
         awaitables.extend(item for item in iterator if is_awaitable(item))
+    except Exception:
+        close_iterator(iterator)
     return awaitables
+
+
+def close_iterator(iterator: Iterator[Any]) -> None:
+    """Close a synchronous iterator if it can be closed, ignoring any errors."""
+    close = getattr(iterator, "close", None)
+    if close is not None:
+        with suppress_exceptions:
+            close()
 
 
 def get_typename(value: Any) -> str | None:

@@ -128,6 +128,33 @@ def describe_execute_accepts_any_iterable_as_list_value():
             ],
         )
 
+    def calls_iterator_close_when_iteration_throws():
+        next_calls = 0
+        close_calls = 0
+
+        class ListField:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal next_calls
+                next_calls += 1
+                if next_calls == 1:
+                    raise RuntimeError("bad")
+                raise StopIteration  # pragma: no cover
+
+            def close(self):
+                nonlocal close_calls
+                close_calls += 1
+                raise RuntimeError("close bad")
+
+        assert _complete(ListField()) == (
+            {"listField": None},
+            [{"message": "bad", "locations": [(1, 3)], "path": ["listField"]}],
+        )
+        assert next_calls == 1
+        assert close_calls == 1
+
 
 def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
     async def _complete(list_field, as_: str = "[String]"):
@@ -140,7 +167,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         assert not is_awaitable(result)
         return result
 
-    async def drains_the_iterator_when_next_throws():
+    async def closes_the_iterator_when_next_throws():
         next_calls = 0
         returned = False
 
@@ -155,9 +182,9 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                     return "ok"
                 if next_calls == 2:
                     raise RuntimeError("bad")
-                raise StopIteration
+                raise StopIteration  # pragma: no cover
 
-            def close(self):  # pragma: no cover
+            def close(self):
                 nonlocal returned
                 returned = True
 
@@ -171,8 +198,8 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 }
             ],
         )
-        assert next_calls == 3
-        assert returned is False
+        assert next_calls == 2
+        assert returned is True
 
     async def drains_the_iterator_when_a_null_bubbles_up_from_a_non_null_item():
         values = (1, None, 2)
@@ -209,7 +236,53 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         assert index == 3
         assert returned is False
 
-    async def handles_iterator_errors_with_later_pending_awaitables():
+    async def closes_the_iterator_when_draining_it_throws():
+        next_calls = 0
+        returned = False
+
+        class ListField:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal next_calls
+                next_calls += 1
+                if next_calls == 1:
+                    return
+                raise RuntimeError("bad drain")
+
+            def close(self):
+                nonlocal returned
+                returned = True
+
+        assert await _complete(ListField(), "[Int!]") == (
+            {"listField": None},
+            [
+                {
+                    "message": "Cannot return null"
+                    " for non-nullable field Query.listField.",
+                    "locations": [(1, 3)],
+                    "path": ["listField", 0],
+                }
+            ],
+        )
+        assert next_calls == 2
+        assert returned is True
+
+    async def handles_iterators_without_close_when_next_throws():
+        class ListField:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                raise RuntimeError("bad")
+
+        assert await _complete(ListField()) == (
+            {"listField": None},
+            [{"message": "bad", "locations": [(1, 3)], "path": ["listField"]}],
+        )
+
+    async def observes_a_yielded_awaitable_when_the_next_pull_throws():
         awaited: list[str] = []
         returned = False
         next_calls = 0
@@ -226,14 +299,12 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 nonlocal next_calls
                 next_calls += 1
                 if next_calls == 1:
-                    return 1
+                    return reject("later bad")
                 if next_calls == 2:
                     raise RuntimeError("bad")
-                if next_calls == 3:
-                    return reject("later bad")
-                raise StopIteration
+                raise StopIteration  # pragma: no cover
 
-            def close(self):  # pragma: no cover
+            def close(self):
                 nonlocal returned
                 returned = True
                 raise RuntimeError("ignored return error")
@@ -248,9 +319,9 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 }
             ],
         )
-        assert next_calls == 4
-        assert returned is False
-        # the later awaitable was drained and settled in the background
+        assert next_calls == 2
+        assert returned is True
+        # the yielded awaitable is settled in the background
         # instead of being orphaned
         assert awaited == []
         await sleep(0)
