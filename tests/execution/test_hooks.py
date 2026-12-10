@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from asyncio import Event, Future, ensure_future, sleep
-from collections.abc import Awaitable
+import warnings
+from asyncio import Event, Future, ensure_future, sleep, wait_for
+from collections.abc import Awaitable, Coroutine
+from inspect import CORO_CLOSED, getcoroutinestate
+from typing import Any
 
 import pytest
 
@@ -92,6 +95,50 @@ def describe_execute_hooks():
 
         assert result == ({"test": "ok"}, None)
         assert calls == ["asyncWork"]
+
+    async def observes_a_failing_awaitable_returned_by_an_async_hook():
+        finished: Future[None] = Future()
+        observed = Event()
+
+        async def async_work_finished(_info):
+            # Exercise callers which supply an async callback.
+            try:
+                await finished
+            finally:
+                observed.set()
+
+        result = execute(
+            execute_hook_schema,
+            parse("{ test }"),
+            hooks=ExecutionHooks(async_work_finished=async_work_finished),  # type: ignore[arg-type]
+        )
+
+        assert result == ({"test": "ok"}, None)
+        finished.set_exception(RuntimeError("hook failed"))
+        await wait_for(observed.wait(), 1)
+
+    def closes_an_awaitable_returned_by_an_async_hook_without_event_loop():
+        coroutines: list[Coroutine[Any, Any, None]] = []
+
+        async def run_hook():
+            raise RuntimeError("hook failed")  # pragma: no cover
+
+        def async_work_finished(_info):
+            coroutine = run_hook()
+            coroutines.append(coroutine)
+            return coroutine
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = execute(
+                execute_hook_schema,
+                parse("{ test }"),
+                hooks=ExecutionHooks(async_work_finished=async_work_finished),
+            )
+
+        assert result == ({"test": "ok"}, None)
+        assert len(coroutines) == 1
+        assert getcoroutinestate(coroutines[0]) == CORO_CLOSED
 
     def runs_post_execution_hooks_synchronously_when_no_async_work_is_tracked():
         calls: list[str] = []

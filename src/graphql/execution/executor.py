@@ -1407,6 +1407,19 @@ class Executor(Generic[TContext]):
         """
         return gather_with_cancel(*values)
 
+    def run_hook_safely(self, hook: Callable[[T], Any], info: T) -> None:
+        """Run the given execution hook, ignoring its errors.
+
+        The hook's return value is discarded, but if it is awaitable, it is still
+        settled in the background, so that its errors are observed.
+
+        :meta private:
+        """
+        with suppress_exceptions:
+            result = hook(info)
+            if self.is_awaitable(result):
+                self.settle_in_background([result])
+
     def run_async_work_finished_hook(self) -> None:
         """Run the hook signaling that all asynchronous work has finished.
 
@@ -1424,15 +1437,13 @@ class Executor(Generic[TContext]):
         info = AsyncWorkFinishedInfo(self)
         background_futures = self.background_futures
         if not background_futures:
-            with suppress_exceptions:
-                hook(info)
+            self.run_hook_safely(hook, info)
             return
 
         async def wait_and_run_hook() -> None:
             while background_futures:
                 await wait(list(background_futures))
-            with suppress_exceptions:
-                hook(info)
+            self.run_hook_safely(hook, info)
 
         # keep a reference to the task so that it is not garbage collected
         self.async_work_finished_hook_task = ensure_future(wait_and_run_hook())
