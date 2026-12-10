@@ -1040,6 +1040,27 @@ def describe_execute_cancellation():
                 root_value={"todo": must_not_be_called},
             )
 
+    async def exposes_the_external_abort_signal_to_the_subscription_source_resolver():
+        controller = AbortController()
+        signals = []
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        def foo(info):
+            signals.append(info.abort_signal)
+            return Source()
+
+        subscription = subscribe_to_foo(foo, controller.signal)
+        assert isinstance(subscription, AsyncIterator)
+        with pytest.raises(StopAsyncIteration):
+            await anext(subscription)
+        assert signals == [controller.signal]
+
     async def stops_the_execution_when_aborted_prior_to_return_of_subscription():
         abort_controller = AbortController()
         document = parse(
