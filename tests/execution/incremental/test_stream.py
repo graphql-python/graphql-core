@@ -392,6 +392,49 @@ def describe_execute_stream_directive():
             ],
         }
 
+    async def preserves_stream_directive_error_if_acquiring_unused_iterator_raises():
+        class ScalarList:
+            def __iter__(self):
+                raise RuntimeError("cannot open iterator")
+
+        document = parse("{ scalarList @stream(initialCount: -1) }")
+        result = await complete(document, {"scalarList": ScalarList()})
+        assert result == {
+            "data": {"scalarList": None},
+            "errors": [
+                {
+                    "message": "initialCount must be a positive integer",
+                    "locations": [{"line": 1, "column": 3}],
+                    "path": ["scalarList"],
+                }
+            ],
+        }
+
+    async def observes_stored_items_when_stream_setup_fails():
+        settled = Event()
+
+        async def item():
+            try:
+                raise RuntimeError("discarded item")
+            finally:
+                settled.set()
+
+        result = await complete(
+            parse("{ scalarList @stream(initialCount: -1) }"),
+            {"scalarList": [item()]},
+        )
+        assert result == {
+            "data": {"scalarList": None},
+            "errors": [
+                {
+                    "message": "initialCount must be a positive integer",
+                    "locations": [{"line": 1, "column": 3}],
+                    "path": ["scalarList"],
+                }
+            ],
+        }
+        await wait_for(settled.wait(), 1)
+
     async def returns_label_from_stream_directive():
         """Returns label from stream directive"""
         document = parse(
@@ -1112,6 +1155,26 @@ def describe_execute_stream_directive():
             ],
             "data": {"friendList": None},
         }
+
+    async def closes_an_unused_async_source_when_stream_setup_fails():
+        calls = {"anext": 0, "aclose": 0}
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):  # pragma: no cover
+                calls["anext"] += 1
+                return friends[0]
+
+            async def aclose(self):
+                calls["aclose"] += 1
+
+        await complete(
+            parse("{ friendList @stream(initialCount: -1) { name } }"),
+            {"friendList": Source()},
+        )
+        assert calls == {"anext": 0, "aclose": 1}
 
     async def does_not_execute_early_by_default_when_streaming_async_iterable():
         """Does not execute early if unspecified, when streaming from async iterable"""
@@ -3471,6 +3534,58 @@ def describe_execute_stream_directive():
             "Executing this GraphQL operation would unexpectedly produce"
             " multiple payloads (due to @defer or @stream directive)"
         )
+
+    async def observes_a_list_discarded_by_the_single_payload_executor():
+        settled = Event()
+
+        async def item():
+            try:
+                raise RuntimeError("discarded item")
+            finally:
+                settled.set()
+
+        document = parse("{ scalarList @stream }")
+        with pytest.raises(GraphQLError, match="multiple payloads"):
+            execute(schema, document, {"scalarList": [item()]})
+        await wait_for(settled.wait(), 1)
+
+    async def observes_a_list_discarded_by_async_single_payload_execution():
+        settled = Event()
+
+        async def item():
+            try:
+                raise RuntimeError("discarded item")
+            finally:
+                settled.set()
+
+        async def scalar_list(_info):
+            return ["apple"]
+
+        document = parse("{ scalarList friendList @stream { name } }")
+        result = execute(
+            schema, document, {"scalarList": scalar_list, "friendList": [item()]}
+        )
+        assert isinstance(result, Awaitable)
+        with pytest.raises(GraphQLError, match="multiple payloads"):
+            await result
+        await wait_for(settled.wait(), 1)
+
+    async def closes_an_async_source_discarded_by_single_payload_execution():
+        closed = Event()
+
+        async def friend_list(_info):
+            try:
+                yield friends[0]
+                yield friends[1]  # pragma: no cover
+            finally:
+                closed.set()
+
+        document = parse("{ friendList @stream(initialCount: 1) { name } }")
+        result = execute(schema, document, {"friendList": friend_list})
+        assert isinstance(result, Awaitable)
+        with pytest.raises(GraphQLError, match="multiple payloads"):
+            await result
+        await wait_for(closed.wait(), 1)
 
     async def original_execute_function_throws_error_if_streamed_and_not_all_is_sync():
         """Original execute function throws error if streamed and not all is sync

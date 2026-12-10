@@ -2,7 +2,12 @@ from inspect import isasyncgen
 
 import pytest
 
-from graphql.execution import Executor, execute, subscribe
+from graphql.execution import (
+    Executor,
+    execute,
+    experimental_execute_incrementally,
+    subscribe,
+)
 from graphql.language import parse
 from graphql.type import GraphQLField, GraphQLObjectType, GraphQLSchema, GraphQLString
 
@@ -66,6 +71,31 @@ def describe_customize_execution():
             custom_arg="baz",
         ) == (
             {"foo": "barbar"},
+            None,
+        )
+
+    def uses_a_custom_executor_class_for_incremental_execution():
+        query = parse("{ foo }")
+
+        schema = GraphQLSchema(
+            GraphQLObjectType(
+                "Query",
+                {"foo": GraphQLField(GraphQLString, resolve=lambda *_args: "bar")},
+            )
+        )
+
+        class TestExecutor(Executor):
+            def __init__(self, *args, **kwargs):
+                assert kwargs.pop("custom_arg", None) == "baz"
+                super().__init__(*args, **kwargs)
+
+        assert experimental_execute_incrementally(
+            schema,
+            query,
+            executor_class=TestExecutor,
+            custom_arg="baz",
+        ) == (
+            {"foo": "bar"},
             None,
         )
 

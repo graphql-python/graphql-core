@@ -284,7 +284,12 @@ def execute(  # noqa: PLR0913, PLR0917
     if schema.get_directive("defer") or schema.get_directive("stream"):
         raise GraphQLError(UNEXPECTED_EXPERIMENTAL_DIRECTIVES)
 
-    result = experimental_execute_incrementally(
+    if executor_class is None:
+        executor_class = IncrementalExecutor
+
+    # If the request cannot produce a valid executor, return a "Response"
+    # with only errors.
+    executor = executor_class.build(
         schema,
         document,
         root_value,
@@ -297,7 +302,6 @@ def execute(  # noqa: PLR0913, PLR0917
         max_coercion_errors,
         enable_early_execution,
         middleware,
-        executor_class,
         is_awaitable,
         is_async_iterable,
         hide_suggestions=hide_suggestions,
@@ -305,18 +309,41 @@ def execute(  # noqa: PLR0913, PLR0917
         hooks=hooks,
         **custom_context_args,
     )
+
+    # Return early errors if executor failed.
+    if isinstance(executor, list):
+        return ExecutionResult(None, errors=executor)
+
+    result = executor.execute_operation()
     if isinstance(result, ExecutionResult):
         return result
     if isinstance(result, ExperimentalIncrementalExecutionResults):
-        raise GraphQLError(UNEXPECTED_MULTIPLE_PAYLOADS)
+        raise discard_incremental_results(executor, result)
 
     async def await_result() -> Any:
         awaited_result = await result
         if isinstance(awaited_result, ExecutionResult):
             return awaited_result
-        raise GraphQLError(UNEXPECTED_MULTIPLE_PAYLOADS)
+        raise discard_incremental_results(executor, awaited_result)
 
     return await_result()
+
+
+def discard_incremental_results(
+    executor: Executor, result: ExperimentalIncrementalExecutionResults
+) -> GraphQLError:
+    """Discard incremental results that a single-payload execution cannot deliver.
+
+    Aborts the pending incremental work and finishes the incremental execution in
+    the background, returning the error to raise instead of the results.
+    """
+    error = GraphQLError(UNEXPECTED_MULTIPLE_PAYLOADS)
+    awaitables: list[Awaitable[Any]] = [result.subsequent_results.aclose()]
+    abort_result = executor.abort(error)
+    if executor.is_awaitable(abort_result):
+        awaitables.insert(0, abort_result)
+    executor.settle_in_background(awaitables)
+    return error
 
 
 def experimental_execute_incrementally(  # noqa: PLR0913, PLR0917

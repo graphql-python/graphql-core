@@ -31,6 +31,7 @@ from graphql import (
 )
 from graphql.execution import (
     AbortedGraphQLExecutionError,
+    ExecutionHooks,
     ExperimentalIncrementalExecutionResults,
     execute,
     experimental_execute_incrementally,
@@ -101,6 +102,65 @@ def subscribe_to_foo(foo, abort_signal=None):
         root_value={"foo": foo},
         abort_signal=abort_signal,
     )
+
+
+async def expect_late_list_tracked(source: str) -> None:
+    loop = get_running_loop()
+    late: Future[Any] = loop.create_future()
+    item: Future[str] = loop.create_future()
+    finished = Event()
+    list_type = "[[String]]" if source == "list item" else "[String]"
+    result = execute(
+        build_schema(f"type Query {{ late: {list_type} required: String! }}"),
+        parse("{ late required }"),
+        {"late": [late] if source == "list item" else late, "required": None},
+        hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+    )
+    late.set_result([item])
+    await sleep(0)
+    await sleep(0)
+    assert not finished.is_set()
+    item.set_result("done")
+    await wait_for(finished.wait(), 1)
+    assert result == (
+        None,
+        [
+            {
+                "message": "Cannot return null for non-nullable field Query.required.",
+                "locations": [(1, 8)],
+                "path": ["required"],
+            }
+        ],
+    )
+
+
+async def expect_list_discarded_on_abort(source: str) -> None:
+    loop = get_running_loop()
+    late: Future[Any] = loop.create_future()
+    settled = Event()
+
+    async def item() -> str:
+        try:
+            return "done"
+        finally:
+            settled.set()
+
+    controller = AbortController()
+    list_type = "[[String]]" if source == "list item" else "[String]"
+    result = execute(
+        build_schema(f"type Query {{ late: {list_type} }}"),
+        parse("{ late }"),
+        {"late": [late] if source == "list item" else late},
+        abort_signal=controller.signal,
+    )
+    assert isinstance(result, Awaitable)
+    task = ensure_future(result)
+    await sleep(0)
+    late.set_result([item()])
+    controller.abort()
+    with pytest.raises(AbortedGraphQLExecutionError):
+        await task
+    await wait_for(settled.wait(), 1)
 
 
 def describe_abort_controller():
@@ -1357,6 +1417,18 @@ def describe_execute_cancellation():
 
         with pytest.raises(AbortError, match="This operation was aborted"):
             await anext(subscription)
+
+    async def tracks_a_list_returned_by_a_late_field():
+        await expect_late_list_tracked("field")
+
+    async def tracks_a_list_returned_by_a_late_list_item():
+        await expect_late_list_tracked("list item")
+
+    async def settles_a_list_returned_by_a_late_field_when_aborted():
+        await expect_list_discarded_on_abort("field")
+
+    async def settles_a_list_returned_by_a_late_list_item_when_aborted():
+        await expect_list_discarded_on_abort("list item")
 
     async def ignores_async_iterator_return_errors_after_aborting_list_completion():
         abort_controller = AbortController()

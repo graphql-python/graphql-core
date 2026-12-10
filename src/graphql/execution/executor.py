@@ -1211,6 +1211,7 @@ class Executor(Generic[TContext]):
         self,
         awaitable: Awaitable[T],
         on_discard: Callable[[T], Any] | None = None,
+        discard_type: GraphQLOutputType | None = None,
     ) -> T:
         """Await a value, but cancel immediately if the abort signal is triggered.
 
@@ -1223,7 +1224,8 @@ class Executor(Generic[TContext]):
         awaitable is cancelled and the abort reason is raised (an exception reason
         is raised as is, any other value is reported as an unexpected error value).
         If the awaitable still produces a value, e.g. because it settled in the same
-        tick or ignored the cancellation, this value is passed to ``on_discard``.
+        tick or ignored the cancellation, this value is passed to ``on_discard``,
+        or discarded following the given ``discard_type``.
 
         :meta private:
         """
@@ -1255,6 +1257,8 @@ class Executor(Generic[TContext]):
         else:
             if on_discard is not None:
                 on_discard(discarded)
+            elif discard_type is not None:
+                self.discard_value(discard_type, discarded)
         raise self.abort_error()
 
     def abort_error(self) -> Exception:
@@ -1397,6 +1401,21 @@ class Executor(Generic[TContext]):
         background_futures.add(future)
         future.add_done_callback(background_futures.discard)
 
+    def discard_value(self, type_: GraphQLOutputType, value: Any) -> None:
+        """Discard a value of the given type that will not be completed.
+
+        Asynchronous list sources are closed without being pulled from, and
+        awaitables held by the value are settled in the background, following its
+        declared type, so that their errors can be observed before they would
+        otherwise be orphaned.
+
+        :meta private:
+        """
+        awaitables: list[Awaitable[Any]] = []
+        collect_discarded_value(value, type_, self.is_awaitable, awaitables)
+        if awaitables:
+            self.settle_in_background(awaitables)
+
     def track_async_work(self, values: Sequence[Any]) -> None:
         """Track possibly awaitable values as pending asynchronous work.
 
@@ -1511,7 +1530,7 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         try:
-            resolved = await self.with_abort_signal(result)
+            resolved = await self.with_abort_signal(result, None, return_type)
             completed = self.complete_value(
                 return_type,
                 field_details_list,
@@ -1622,13 +1641,13 @@ class Executor(Generic[TContext]):
         append_completed = completed_results.append
         awaitable_indices: list[int] = []
         append_awaitable = awaitable_indices.append
-        stream_usage = self.get_stream_usage(field_details_list, path)
         try:
             early_return = async_iterator.aclose  # type: ignore[attr-defined]
         except AttributeError:
             early_return = None
         index = 0
         try:
+            stream_usage = self.get_stream_usage(field_details_list, path)
             while True:
                 if (
                     stream_usage
@@ -1777,7 +1796,11 @@ class Executor(Generic[TContext]):
         append_completed = completed_results.append
         awaitable_indices: list[int] = []
         append_awaitable = awaitable_indices.append
-        stream_usage = self.get_stream_usage(field_details_list, path)
+        try:
+            stream_usage = self.get_stream_usage(field_details_list, path)
+        except Exception:
+            self.discard_value(GraphQLList(item_type), items)
+            raise
         iterator = iter(items)
         index = 0
         read_failed = False
@@ -1942,7 +1965,7 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         try:
-            resolved = await self.with_abort_signal(item)
+            resolved = await self.with_abort_signal(item, None, item_type)
             completed = self.complete_value(
                 item_type,
                 field_details_list,

@@ -7,6 +7,10 @@ by default; these tests exercise it directly for other operation types.
 
 from __future__ import annotations
 
+from asyncio import Event, wait_for
+
+import pytest
+
 from graphql import (
     GraphQLDeferDirective,
     GraphQLField,
@@ -21,6 +25,8 @@ from graphql import (
 from graphql.execution.executor_throwing_on_incremental import (
     ExecutorThrowingOnIncremental,
 )
+
+pytestmark = pytest.mark.anyio
 
 obj_type = GraphQLObjectType(
     "Obj",
@@ -118,3 +124,53 @@ def describe_executor_throwing_on_incremental():
                 }
             ],
         )
+
+    async def settles_awaitable_items_of_streamed_lists():
+        settled = Event()
+
+        async def item():
+            try:
+                return "a"
+            finally:
+                settled.set()
+
+        result = execute_throwing("{ list @stream }", {"list": [item()]})
+        assert result == (
+            {"list": None},
+            [
+                {
+                    "message": MULTIPLE_PAYLOADS_MESSAGE,
+                    "locations": [(1, 3)],
+                    "path": ["list"],
+                }
+            ],
+        )
+        await wait_for(settled.wait(), 1)
+
+    async def closes_async_sources_of_streamed_lists_with_invalid_initial_count():
+        closed = Event()
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):  # pragma: no cover
+                return "a"
+
+            async def aclose(self):
+                closed.set()
+
+        result = execute_throwing(
+            "{ list @stream(initialCount: -1) }", {"list": Source()}
+        )
+        assert result == (
+            {"list": None},
+            [
+                {
+                    "message": "initialCount must be a positive integer",
+                    "locations": [(1, 3)],
+                    "path": ["list"],
+                }
+            ],
+        )
+        await wait_for(closed.wait(), 1)

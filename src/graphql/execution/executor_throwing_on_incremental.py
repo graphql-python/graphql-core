@@ -90,8 +90,13 @@ class ExecutorThrowingOnIncremental(Executor[None]):
     ) -> AwaitableOrValue[list[Any]]:
         """Complete a list value, raising if something is streamed."""
         # this raises located errors when `@stream` is used on subscriptions
-        stream_usage = self.get_stream_usage(field_details_list, path)
+        try:
+            stream_usage = self.get_stream_usage(field_details_list, path)
+        except Exception:
+            self.discard_value(return_type, result)
+            raise
         if stream_usage is not None:
+            self.discard_value(return_type, result)
             raise GraphQLError(UNEXPECTED_MULTIPLE_PAYLOADS)
 
         return super().complete_list_value(
