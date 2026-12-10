@@ -364,7 +364,7 @@ def describe_validate_input_value():
 
         def returns_error_for_a_misspelled_field_that_gets_longer_when_lower_cased():
             # "\u0130" lower-cases to two code points, so the lower-cased name is
-            # longer than the name itself and as long as the field "nested".
+            # longer than the name itself, and the field "nested" is longer still.
             _test(
                 {"foo": 123, "bar\u0130": 123},
                 TestInputObject,
