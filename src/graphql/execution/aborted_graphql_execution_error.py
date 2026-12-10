@@ -54,9 +54,12 @@ def get_abort_reason_message(reason: Any) -> str:
 
     :meta private:
     """
-    if isinstance(reason, BaseException):
+    try:
+        if isinstance(reason, BaseException):
+            return str(reason)
+        message = getattr(reason, "message", None)
+        if isinstance(message, str):
+            return message
         return str(reason)
-    message = getattr(reason, "message", None)
-    if isinstance(message, str):
-        return message
-    return str(reason)
+    except Exception:
+        return "This operation was aborted"

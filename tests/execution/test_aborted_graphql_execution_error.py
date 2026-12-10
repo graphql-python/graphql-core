@@ -48,6 +48,30 @@ def describe_aborted_graphql_execution_error():
         assert error.__cause__ is None
         assert error.reason == "String reason"
 
+    def preserves_cause_and_partial_result_when_reason_cannot_be_stringified():
+        class Reason:
+            def __str__(self):
+                raise RuntimeError("cannot print")
+
+        reason = Reason()
+        result = {"data": None}
+        error = AbortedGraphQLExecutionError(reason, result)
+
+        assert str(error) == "This operation was aborted"
+        assert error.reason is reason
+        assert error.aborted_result is result
+
+    def preserves_the_cause_when_an_exception_reason_cannot_be_stringified():
+        class Reason(Exception):  # noqa: N818
+            def __str__(self):
+                raise RuntimeError("cannot print")
+
+        reason = Reason()
+        error = AbortedGraphQLExecutionError(reason, {"data": None})
+
+        assert str(error) == "This operation was aborted"
+        assert error.__cause__ is reason
+
     def stringifies_none_reasons():
         error = AbortedGraphQLExecutionError(None, {"data": None})
 
