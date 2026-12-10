@@ -54,8 +54,10 @@ class LexicalDistance:
     def __init__(self, input_: str) -> None:
         self._input = input_
         self._input_lower_case = input_.lower()
-        row_size = len(input_) + 1
         self._input_list = list(map(ord, self._input_lower_case))
+        # Size the rows for the lower case input, since lowering can lengthen
+        # a string (e.g. "\u0130" becomes "i\u0307").
+        row_size = len(self._input_list) + 1
 
         self._rows = [[0] * row_size, [0] * row_size, [0] * row_size]
 
