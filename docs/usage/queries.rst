@@ -41,6 +41,12 @@ should get the expected result::
 The :class:`ExecutionResult` has a ``data`` attribute with the actual result, and an
 ``errors`` attribute with a list of errors if there were any.
 
+To run this query with `uvloop <https://github.com/MagicStack/uvloop>`_,
+install the optional ``uvloop`` package (version 0.18 or later), add
+``import uvloop`` to the example, and replace its last line with
+``uvloop.run(query_artoo())``. If your application already runs an event loop,
+you can use ``await query_artoo()`` inside an async function.
+
 If all your resolvers work synchronously, as in our case, you can also use the
 :func:`graphql.graphql_sync` function to query the result in ordinary synchronous code::
 
