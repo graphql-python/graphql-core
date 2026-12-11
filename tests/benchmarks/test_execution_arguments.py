@@ -1,3 +1,5 @@
+import pytest
+
 from graphql import (
     GraphQLArgument,
     GraphQLField,
@@ -8,6 +10,7 @@ from graphql import (
     GraphQLSchema,
     execute_sync,
     parse,
+    validate_schema,
 )
 
 item = GraphQLObjectType(
@@ -39,9 +42,18 @@ document = parse(
 )
 
 
-def test_execute_field_arguments_sync(benchmark):
-    result = benchmark(
-        lambda: execute_sync(schema, document, variable_values={"count": 1000})
-    )
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+def test_execute_field_arguments_sync(benchmark, warm):
+    # Prime shared type caches; each round still gets fresh schema validation.
+    validate_schema(schema)
+
+    def setup():
+        benchmark_schema = GraphQLSchema(**schema.to_kwargs())
+        kwargs = {"variable_values": {"count": 1000}}
+        if warm:
+            execute_sync(benchmark_schema, document, variable_values={"count": 1000})
+        return (benchmark_schema, document), kwargs
+
+    result = benchmark.pedantic(execute_sync, setup=setup, rounds=100)
     assert not result.errors
     assert result.data == {"items": [{"value": i * 2} for i in range(1000)]}

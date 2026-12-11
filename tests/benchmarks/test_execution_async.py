@@ -1,11 +1,14 @@
 import asyncio
 
+import pytest
+
 from graphql import (
     GraphQLField,
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
     graphql,
+    validate_schema,
 )
 
 user = GraphQLObjectType(
@@ -37,16 +40,30 @@ schema = GraphQLSchema(
 )
 
 
-def test_execute_basic_async(benchmark):
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+def test_execute_basic_async(benchmark, warm):
+    # Prime shared type caches; each round still gets fresh schema validation.
+    validate_schema(schema)
     # Note: we are creating the async loop outside of the benchmark code so that
     # the setup is not included in the benchmark timings
     loop = asyncio.events.new_event_loop()
     asyncio.events.set_event_loop(loop)
-    result = benchmark(
-        lambda: loop.run_until_complete(graphql(schema, "query { user { id, name }}"))
-    )
-    asyncio.events.set_event_loop(None)
-    loop.close()
+    source = "query { user { id, name }}"
+
+    def execute_query(benchmark_schema):
+        return loop.run_until_complete(graphql(benchmark_schema, source))
+
+    def setup():
+        benchmark_schema = GraphQLSchema(**schema.to_kwargs())
+        if warm:
+            execute_query(benchmark_schema)
+        return (benchmark_schema,), {}
+
+    try:
+        result = benchmark.pedantic(execute_query, setup=setup, rounds=100)
+    finally:
+        asyncio.events.set_event_loop(None)
+        loop.close()
     assert not result.errors
     assert result.data == {
         "user": {
