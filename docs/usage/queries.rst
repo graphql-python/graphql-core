@@ -41,6 +41,18 @@ should get the expected result::
 The :class:`ExecutionResult` has a ``data`` attribute with the actual result, and an
 ``errors`` attribute with a list of errors if there were any.
 
+GraphQL-core is pure Python and does not depend on any other package. The
+:func:`graphql.graphql` coroutine runs on every event loop that is compatible with
+``asyncio``, so you can also use a faster implementation such as
+`uvloop <https://github.com/MagicStack/uvloop>`_, which is available for CPython on
+Linux and macOS. To try this with the example above, install ``uvloop``, add
+``import uvloop`` and replace the last line with ``uvloop.run(query_artoo())``.
+In a web application, the event loop is usually chosen by the ASGI server, and the
+code that calls GraphQL-core does not need to change. Whether a different event loop
+pays off depends on your resolvers. A query with only a few resolvers will not run
+faster, but when many resolvers wait for network access concurrently, the difference
+can be noticeable, so measure with your own workload.
+
 If all your resolvers work synchronously, as in our case, you can also use the
 :func:`graphql.graphql_sync` function to query the result in ordinary synchronous code::
 
