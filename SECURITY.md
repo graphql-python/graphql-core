@@ -9,8 +9,12 @@
 
 ## Reporting a Vulnerability
 
-You should report any vulnerabilities privately to [Cito](https://github.com/Cito) as the current maintainer of this repository, but note that he is working on the project voluntary in his spare time, so please be patient with him.
+Please report vulnerabilities privately using [GitHub's form for security advisories](https://github.com/graphql-python/graphql-core/security/advisories/new). Do not use the public issue tracker for security issues. The maintainer works on this project in his spare time, so please be patient.
 
-Please do not use the public Issue tracker of this repository to disclose security related issues.
+## Issues that also affect GraphQL.js
 
-Also, please keep in mind that this repository is actually a port of the [GraphQL.js](https://github.com/graphql/graphql-js). Issues that also affect upstream should be also reported there.
+GraphQL-core is a port of [GraphQL.js](https://github.com/graphql/graphql-js) and follows it closely, including its validation rules, limits and error messages. Most vulnerabilities in GraphQL-core therefore exist in GraphQL.js as well, and they are best fixed there first.
+
+Before you report, please check whether the problem also occurs in GraphQL.js. If it does, report it to GraphQL.js as described in [their security policy](https://github.com/graphql/graphql-js/security/policy). We will port the fix and publish an advisory for GraphQL-core in coordination with GraphQL.js, crediting the reporter. You are welcome to tell us as well, but please mention that you reported it upstream.
+
+Report a vulnerability here only if it is specific to GraphQL-core, for instance because it is caused by Python-specific code, or because GraphQL.js has already fixed it and GraphQL-core has not caught up yet.
