@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/graphql-python/graphql-core/security/policy
+    about: Please read the security policy first. Vulnerabilities that also affect GraphQL.js should be reported there.
