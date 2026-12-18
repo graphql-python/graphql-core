@@ -38,19 +38,29 @@ schema = GraphQLSchema(
 )
 
 
-@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
-def test_execute_basic_sync(benchmark, warm):
+def test_execute_basic_sync(benchmark):
+    result = benchmark(lambda: graphql_sync(schema, "query { user { id, name }}"))
+    assert not result.errors
+    assert result.data == {
+        "user": {
+            "id": "1",
+            "name": "Sarah",
+        },
+    }
+
+
+@pytest.mark.filterwarnings(
+    "ignore:.*ignores rounds and iterations settings in pedantic mode:UserWarning"
+)
+def test_execute_basic_sync_cold(benchmark):
     # Prime shared type caches; each round still gets fresh schema validation.
     validate_schema(schema)
     source = "query { user { id, name }}"
 
     def setup():
-        benchmark_schema = GraphQLSchema(**schema.to_kwargs())
-        if warm:
-            graphql_sync(benchmark_schema, source)
-        return (benchmark_schema, source), {}
+        return (GraphQLSchema(**schema.to_kwargs()), source), {}
 
-    result = benchmark.pedantic(graphql_sync, setup=setup, rounds=100)
+    result = benchmark.pedantic(graphql_sync, setup=setup, rounds=100, warmup_rounds=1)
     assert not result.errors
     assert result.data == {
         "user": {

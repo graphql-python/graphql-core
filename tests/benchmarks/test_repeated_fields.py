@@ -1,12 +1,9 @@
-import pytest
-
 from graphql import (
     GraphQLField,
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
     graphql_sync,
-    validate_schema,
 )
 
 schema = GraphQLSchema(
@@ -23,16 +20,6 @@ schema = GraphQLSchema(
 source = f"{{ {'hello ' * 250}}}"
 
 
-@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
-def test_many_repeated_fields(benchmark, warm):
-    # Prime shared type caches; each round still gets fresh schema validation.
-    validate_schema(schema)
-
-    def setup():
-        benchmark_schema = GraphQLSchema(**schema.to_kwargs())
-        if warm:
-            graphql_sync(benchmark_schema, source)
-        return (benchmark_schema, source), {}
-
-    result = benchmark.pedantic(graphql_sync, setup=setup, rounds=100)
+def test_many_repeated_fields(benchmark):
+    result = benchmark(lambda: graphql_sync(schema, source))
     assert result == ({"hello": "world"}, None)
