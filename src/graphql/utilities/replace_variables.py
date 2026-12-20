@@ -154,4 +154,4 @@ def replace_variables(
             ListValueNode(values=tuple(new_values), loc=value_node.loc),
         )
 
-    return cast("ConstValueNode", value_node)
+    return value_node  # type: ignore[return-value]
