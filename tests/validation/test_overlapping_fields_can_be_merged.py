@@ -1194,6 +1194,25 @@ def describe_validate_overlapping_fields_can_be_merged():
             ],
         )
 
+    def different_args_first_has_two_second_missing_one():
+        assert_errors(
+            """
+            fragment conflictingArgs on Dog {
+              doesKnowCommand(dogCommand: SIT, atExpertLevel: true)
+              doesKnowCommand(dogCommand: SIT)
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'doesKnowCommand' conflict"
+                    " because they have differing arguments."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(3, 15), (4, 15)],
+                }
+            ],
+        )
+
     def conflicting_arg_values():
         assert_errors(
             """
@@ -1246,6 +1265,51 @@ def describe_validate_overlapping_fields_can_be_merged():
               }
             }
             """
+        )
+
+    def rejects_different_fields_on_an_interface_and_an_object_type():
+        # A "Dog" is also a "Pet", thus these fields can overlap in both orders.
+        assert_errors(
+            """
+            fragment interfaceFirst on Pet {
+              ... on Pet {
+                x: name
+              }
+              ... on Dog {
+                x: nickname
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'x' conflict"
+                    " because 'name' and 'nickname' are different fields."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(4, 17), (7, 17)],
+                }
+            ],
+        )
+        assert_errors(
+            """
+            fragment objectFirst on Pet {
+              ... on Dog {
+                x: nickname
+              }
+              ... on Pet {
+                x: name
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'x' conflict"
+                    " because 'nickname' and 'name' are different fields."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(4, 17), (7, 17)],
+                }
+            ],
         )
 
     def allows_different_order_of_args():
