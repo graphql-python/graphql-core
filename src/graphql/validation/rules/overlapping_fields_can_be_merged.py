@@ -945,6 +945,18 @@ def find_conflict(
     def2 = field_details2.definition
     stream_directive2 = field_details2.stream_directive
 
+    # If it is known that two fields could not possibly apply at the same time, due to
+    # the parent types, then it is safe to permit them to diverge in aliased field or
+    # arguments used as they will not present any ambiguity by differing. It is known
+    # that two parent types could never overlap if they are different Object types.
+    # Interface or Union types might overlap - if not in the current state of the
+    # schema, then perhaps in some future version, thus may not safely diverge.
+    are_mutually_exclusive = parent_fields_are_mutually_exclusive or (
+        parent_type1 != parent_type2
+        and is_object_type(parent_type1)
+        and is_object_type(parent_type2)
+    )
+
     # The return type for each field.
     type1: GraphQLOutputType | None = def1.type if def1 else None
     type2: GraphQLOutputType | None = def2.type if def2 else None
@@ -958,18 +970,6 @@ def find_conflict(
         and node1.name.value == node2.name.value
     ):
         return None
-
-    # If it is known that two fields could not possibly apply at the same time, due to
-    # the parent types, then it is safe to permit them to diverge in aliased field or
-    # arguments used as they will not present any ambiguity by differing. It is known
-    # that two parent types could never overlap if they are different Object types.
-    # Interface or Union types might overlap - if not in the current state of the
-    # schema, then perhaps in some future version, thus may not safely diverge.
-    are_mutually_exclusive = parent_fields_are_mutually_exclusive or (
-        parent_type1 != parent_type2
-        and is_object_type(parent_type1)
-        and is_object_type(parent_type2)
-    )
     field_info1 = get_field_info(field_details1)
     field_info2 = get_field_info(field_details2)
     comparison = field_info1.comparisons.get(field_info2)
