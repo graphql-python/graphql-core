@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
 
 from ...error import GraphQLError
 from ...language import (
@@ -958,8 +958,8 @@ def find_conflict(
     )
 
     # The return type for each field.
-    type1 = cast("GraphQLOutputType | None", def1 and def1.type)
-    type2 = cast("GraphQLOutputType | None", def2 and def2.type)
+    type1: GraphQLOutputType | None = def1.type if def1 else None
+    type2: GraphQLOutputType | None = def2.type if def2 else None
 
     # Count attempted field pairs, including pairs skipped by type exclusivity.
     spend_complexity_budget(rule_context, 2)
