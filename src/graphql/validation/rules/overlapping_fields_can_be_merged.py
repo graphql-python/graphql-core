@@ -35,7 +35,7 @@ from ...type import (
     GraphQLNamedType,
     GraphQLOutputType,
     get_named_type,
-    is_interface_type,
+    is_composite_type,
     is_leaf_type,
     is_list_type,
     is_non_null_type,
@@ -1319,8 +1319,8 @@ def collect_fields_impl(
         if isinstance(selection, FieldNode):
             field_name = selection.name.value
             field_def = (
-                parent_type.fields.get(field_name)
-                if is_object_type(parent_type) or is_interface_type(parent_type)
+                validation_context.schema.get_field(parent_type, field_name)
+                if is_composite_type(parent_type)
                 else None
             )
             response_name = selection.alias.value if selection.alias else field_name

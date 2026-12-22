@@ -66,6 +66,36 @@ def max_field_comparisons_of(limit):
 
 
 def describe_validate_overlapping_fields_can_be_merged():
+    def compares_the_type_of_typename_across_mutually_exclusive_fragments():
+        schema = build_schema(
+            """
+            type Query { result: Result }
+            union Result = A | B
+            type A { id: ID! }
+            type B { id: ID! }
+            """
+        )
+        assert_errors(
+            """
+            {
+              result {
+                ... on A { value: __typename }
+                ... on B { value: id }
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'value' conflict"
+                    " because they return conflicting types 'String!' and 'ID!'."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(4, 28), (5, 28)],
+                }
+            ],
+            schema,
+        )
+
     def compares_wrapped_return_types_across_object_types():
         schema = build_schema(
             """
