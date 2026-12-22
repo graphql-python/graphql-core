@@ -151,3 +151,37 @@ def describe_validate_unique_argument_names():
                 },
             ],
         )
+
+    def multiple_arguments_on_fragment_spread():
+        assert_valid(
+            """
+            {
+              ...Fragment(arg1: "value", arg2: "value")
+            }
+            """
+        )
+
+    def same_argument_on_two_fragment_spreads():
+        assert_valid(
+            """
+            {
+              one: field { ...Fragment(arg: "value") }
+              two: field { ...Fragment(arg: "value") }
+            }
+            """
+        )
+
+    def duplicate_fragment_spread_arguments():
+        assert_errors(
+            """
+            {
+              ...Fragment(arg1: "value", arg1: "value")
+            }
+            """,
+            [
+                {
+                    "message": "There can be only one argument named 'arg1'.",
+                    "locations": [(3, 27), (3, 42)],
+                },
+            ],
+        )

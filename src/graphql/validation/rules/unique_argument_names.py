@@ -12,7 +12,13 @@ from . import ASTValidationRule
 if TYPE_CHECKING:
     from collections.abc import Collection
 
-    from ...language import ArgumentNode, DirectiveNode, FieldNode
+    from ...language import (
+        ArgumentNode,
+        DirectiveNode,
+        FieldNode,
+        FragmentArgumentNode,
+        FragmentSpreadNode,
+    )
 
 __all__ = ["UniqueArgumentNamesRule"]
 
@@ -20,8 +26,8 @@ __all__ = ["UniqueArgumentNamesRule"]
 class UniqueArgumentNamesRule(ASTValidationRule):
     """Unique argument names
 
-    A GraphQL field or directive is only valid if all supplied arguments are uniquely
-    named.
+    A GraphQL field, directive or fragment spread is only valid if all supplied
+    arguments are uniquely named.
 
     See https://spec.graphql.org/draft/#sec-Argument-Names
 
@@ -53,8 +59,15 @@ class UniqueArgumentNamesRule(ASTValidationRule):
         """
         self.check_arg_uniqueness(node.arguments)
 
+    def enter_fragment_spread(self, node: FragmentSpreadNode, *_args: Any) -> None:
+        """Called when entering a fragment spread node.
+
+        :meta private:
+        """
+        self.check_arg_uniqueness(node.arguments)
+
     def check_arg_uniqueness(
-        self, argument_nodes: Collection[ArgumentNode] | None
+        self, argument_nodes: Collection[ArgumentNode | FragmentArgumentNode] | None
     ) -> None:
         """Report arguments with the same name.
 

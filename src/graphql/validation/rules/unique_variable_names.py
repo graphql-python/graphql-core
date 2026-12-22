@@ -10,7 +10,13 @@ from ...pyutils import group_by
 from . import ASTValidationRule
 
 if TYPE_CHECKING:
-    from ...language import OperationDefinitionNode
+    from collections.abc import Collection
+
+    from ...language import (
+        FragmentDefinitionNode,
+        OperationDefinitionNode,
+        VariableDefinitionNode,
+    )
 
 __all__ = ["UniqueVariableNamesRule"]
 
@@ -18,7 +24,8 @@ __all__ = ["UniqueVariableNamesRule"]
 class UniqueVariableNamesRule(ASTValidationRule):
     """Unique variable names
 
-    A GraphQL operation is only valid if all its variables are uniquely named.
+    A GraphQL operation or fragment is only valid if all its variables are uniquely
+    named.
 
     :param context: The validation context used while checking the document.
 
@@ -41,10 +48,26 @@ class UniqueVariableNamesRule(ASTValidationRule):
 
         :meta private:
         """
-        variable_definitions = node.variable_definitions or ()
+        self.check_variable_uniqueness(node.variable_definitions)
 
+    def enter_fragment_definition(
+        self, node: FragmentDefinitionNode, *_args: Any
+    ) -> None:
+        """Called when entering a fragment definition node.
+
+        :meta private:
+        """
+        self.check_variable_uniqueness(node.variable_definitions)
+
+    def check_variable_uniqueness(
+        self, variable_definitions: Collection[VariableDefinitionNode] | None
+    ) -> None:
+        """Report variables with the same name.
+
+        :meta private:
+        """
         seen_variable_definitions = group_by(
-            variable_definitions, attrgetter("variable.name.value")
+            variable_definitions or (), attrgetter("variable.name.value")
         )
 
         for variable_name, variable_nodes in seen_variable_definitions.items():
