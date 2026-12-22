@@ -2,14 +2,16 @@ import gc
 import sys
 import weakref
 from functools import cache
+from typing import cast
 
 import pytest
 
 from graphql.error import GraphQLError
-from graphql.language import parse
+from graphql.language import OperationDefinitionNode, parse
 from graphql.language.parser import MAX_NESTING_DEPTH
 from graphql.utilities import build_schema
 from graphql.validation import (
+    ASTValidationContext,
     FieldsOnCorrectTypeRule,
     NoFragmentCyclesRule,
     OverlappingFieldsCanBeMergedRule,
@@ -529,3 +531,14 @@ def describe_operation_and_variable_definition_descriptions():
         ast = parse(query)
         errors = validate(schema, ast)
         assert errors == []
+
+
+def describe_ast_validation_context():
+    def gets_own_fragment_spreads_for_equal_selection_sets():
+        document = parse("query A { ...F } query B { ...F }", no_location=True)
+        context = ASTValidationContext(document, lambda _error: None)
+        operations = cast("tuple[OperationDefinitionNode, ...]", document.definitions)
+        first, second = (operation.selection_set for operation in operations)
+        assert first == second
+        assert context.get_fragment_spreads(first)[0] is first.selections[0]
+        assert context.get_fragment_spreads(second)[0] is second.selections[0]

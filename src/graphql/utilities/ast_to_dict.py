@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, overload
 
 from ..language import Node, OperationType
-from ..pyutils import is_iterable
+from ..pyutils import RefMap, is_iterable
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -15,7 +15,7 @@ __all__ = ["ast_to_dict"]
 
 @overload
 def ast_to_dict(
-    node: Node, locations: bool = False, cache: dict[Node, Any] | None = None
+    node: Node, locations: bool = False, cache: RefMap[Node, Any] | None = None
 ) -> dict: ...
 
 
@@ -23,7 +23,7 @@ def ast_to_dict(
 def ast_to_dict(
     node: Collection[Node],
     locations: bool = False,
-    cache: dict[Node, Any] | None = None,
+    cache: RefMap[Node, Any] | None = None,
 ) -> list[Node]: ...
 
 
@@ -31,12 +31,12 @@ def ast_to_dict(
 def ast_to_dict(
     node: OperationType,
     locations: bool = False,
-    cache: dict[Node, Any] | None = None,
+    cache: RefMap[Node, Any] | None = None,
 ) -> str: ...
 
 
 def ast_to_dict(
-    node: Any, locations: bool = False, cache: dict[Node, Any] | None = None
+    node: Any, locations: bool = False, cache: RefMap[Node, Any] | None = None
 ) -> Any:
     """Convert a language AST to a nested Python dictionary.
 
@@ -58,7 +58,7 @@ def ast_to_dict(
     """
     if isinstance(node, Node):
         if cache is None:
-            cache = {}
+            cache = RefMap()
         elif node in cache:
             return cache[node]
         cache[node] = res = {}
