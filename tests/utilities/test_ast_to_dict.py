@@ -42,6 +42,13 @@ def describe_ast_to_disc():
         assert res["kind"] == "document"
         assert res["definitions"][0]["kind"] == "operation_definition"
 
+    def creates_separate_dicts_for_equal_nodes():
+        ast = parse("{ foo foo }", no_location=True)
+        res = ast_to_dict(ast)
+        first, second = res["definitions"][0]["selection_set"]["selections"]
+        assert first == second
+        assert first is not second
+
     def converts_simple_schema_to_dict():
         ast = parse(
             """
