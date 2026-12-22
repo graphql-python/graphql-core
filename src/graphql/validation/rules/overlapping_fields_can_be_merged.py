@@ -612,6 +612,10 @@ def collect_conflicts_between_fragments(
         compared_fragment_pairs = by_scope[scope2] = PairSet()
 
     if fragment1 is fragment2:
+        # Spreads below mutually exclusive parent fields are never collected for the
+        # same object, so their fragment arguments may differ.
+        if are_mutually_exclusive:
+            return
         if compared_fragment_pairs.has(fragment1, fragment2, False):
             return
         compared_fragment_pairs.add(fragment1, fragment2, False)
