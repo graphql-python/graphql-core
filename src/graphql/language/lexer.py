@@ -496,8 +496,7 @@ class Lexer:
         body = self.source.body
         point = 0
         size = 3
-        max_size = min(12, len(body) - position)
-        # Cannot be larger than 12 chars (\u{00000000}).
+        max_size = len(body) - position
         while size < max_size:
             char = body[position + size]
             size += 1
@@ -508,15 +507,18 @@ class Lexer:
                 ):
                     break
                 return EscapeSequence(chr(point), size)
-            # Append this hex digit to the code point.
-            point = (point << 4) | read_hex_digit(char)
-            if point < 0:
+            digit = read_hex_digit(char)
+            if digit < 0:
                 break
+            # Python integers are unbounded, so stop growing once out of range.
+            if point <= 0x10FFFF:
+                point = (point << 4) | digit
 
+        excerpt = body[position : position + min(size, 12)]
         raise GraphQLSyntaxError(
             self.source,
             position,
-            f"Invalid Unicode escape sequence: '{body[position : position + size]}'.",
+            f"Invalid Unicode escape sequence: '{excerpt}'.",
         )
 
     def read_escaped_unicode_fixed_width(self, position: int) -> EscapeSequence:
