@@ -3,6 +3,7 @@ from decimal import Decimal
 from fractions import Fraction
 from ipaddress import IPv4Address
 from math import inf, nan, pi
+from sys import float_info
 from typing import Any
 from uuid import UUID
 
@@ -418,6 +419,13 @@ def describe_type_system_specified_scalar_types():
             assert _parse_literal("-1") == -1
             assert _parse_literal("0.1") == 0.1
             assert _parse_literal(str(pi)) == pi
+            assert _parse_literal("1.7976931348623157e308") == float_info.max
+            _parse_literal_raises(
+                "1e400", "Float cannot represent non-finite value: 1e400"
+            )
+            _parse_literal_raises(
+                "-1e400", "Float cannot represent non-finite value: -1e400"
+            )
 
             _parse_literal_raises(
                 "null", "Float cannot represent non numeric value: null"
