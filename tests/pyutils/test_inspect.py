@@ -187,6 +187,24 @@ def describe_inspect():
         s[1] = s
         assert inspect(s) == "[1, [...], 3]"
 
+    def inspect_mutually_recursive_lists():
+        a: list[Any] = []
+        b: list[Any] = [a]
+        a.append(b)
+        assert inspect(a) == "[[[...]]]"
+        with increased_recursive_depth():
+            assert inspect(a) == "[[[...]]]"
+
+    def inspect_nested_equal_recursive_list():
+        s: list[Any] = [1, 2, 3]
+        s[1] = s
+        assert inspect(list(s)) == "[1, [1, [...], 3], 3]"
+        a: list[Any] = []
+        a.append(a)
+        assert inspect([a]) == "[[[...]]]"
+        with increased_recursive_depth():
+            assert inspect([a]) == "[[[...]]]"
+
     def inspect_tuples():
         assert inspect(()) == "()"
         assert inspect((None,)) == "(None,)"
@@ -253,6 +271,14 @@ def describe_inspect():
         s: dict[int, Any] = {}
         s[1] = s
         assert inspect(s) == "{1: {...}}"
+
+    def inspect_mutually_recursive_dicts():
+        a: dict[str, Any] = {}
+        b: dict[str, Any] = {"a": a}
+        a["a"] = b
+        assert inspect(a) == "{'a': {'a': {...}}}"
+        with increased_recursive_depth():
+            assert inspect(a) == "{'a': {'a': {...}}}"
 
     def inspect_sets():
         assert inspect(set()) == "set()"
@@ -384,3 +410,33 @@ def describe_inspect():
                 return self
 
         assert inspect(TestClass()) == "<TestClass instance>"
+
+    def inspect_does_not_compare_with_eq():
+        class RaisingEq:
+            def __hash__(self) -> int:
+                return id(self)
+
+            def __eq__(self, _other: object) -> bool:  # pragma: no cover
+                raise ValueError("The truth value is ambiguous")
+
+        class AlwaysEqualWithInspect:
+            __hash__ = None  # type: ignore
+
+            def __init__(self, inner: Any = None) -> None:
+                self.inner = inner
+
+            def __eq__(self, _other: object) -> bool:  # pragma: no cover
+                return True
+
+            def __inspect__(self) -> Any:
+                return "<custom>" if self.inner is None else self.inner
+
+        item = RaisingEq()
+        assert inspect([item]) == "[<RaisingEq instance>]"
+        assert inspect((item,)) == "(<RaisingEq instance>,)"
+        assert inspect({"a": item}) == "{'a': <RaisingEq instance>}"
+        assert inspect({item: 1}) == "{<RaisingEq instance>: 1}"
+        assert inspect({item}) == "{<RaisingEq instance>}"
+        assert inspect(frozenset([item])) == "frozenset({<RaisingEq instance>})"
+        assert inspect([AlwaysEqualWithInspect()]) == "[<custom>]"
+        assert inspect(AlwaysEqualWithInspect(AlwaysEqualWithInspect())) == "<custom>"
