@@ -16,14 +16,22 @@ def describe_camel_to_snake():
     def works_with_acronyms():
         assert camel_to_snake("SlowXMLParser") == "slow_xml_parser"
         assert camel_to_snake("FastGraphQLParser") == "fast_graph_ql_parser"
+        assert camel_to_snake("AB") == "ab"
+        assert camel_to_snake("myHTTPResponse") == "my_http_response"
+        assert camel_to_snake("userID") == "user_id"
+        assert camel_to_snake("HTTP") == "http"
 
     def works_with_numbers():
         assert camel_to_snake("Python3Script") == "python3_script"
         assert camel_to_snake("sha256Hash") == "sha256_hash"
         assert camel_to_snake("camel2snake") == "camel2snake"
+        assert camel_to_snake("V2API") == "v2_api"
+        assert camel_to_snake("SHA256") == "sha256"
+        assert camel_to_snake("B2BOrder") == "b2_b_order"
 
     def keeps_already_snake():
         assert camel_to_snake("snake_case") == "snake_case"
+        assert camel_to_snake("SNAKE_CASE") == "snake_case"
 
     def handles_empty_string():
         assert camel_to_snake("") == ""
