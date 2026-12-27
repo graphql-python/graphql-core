@@ -43,7 +43,9 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
         return repr(value)
     if isinstance(value, (int, str, bytes, bytearray)):
         return trunc_str(repr(value))
-    if len(seen_values) < max_recursive_depth and value not in seen_values:
+    if len(seen_values) < max_recursive_depth and not any(
+        value is seen for seen in seen_values
+    ):
         # check if we have a custom inspect method
         inspect_method = getattr(value, "__inspect__", None)
         if inspect_method is not None and callable(inspect_method):
