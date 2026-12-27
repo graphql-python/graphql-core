@@ -938,6 +938,27 @@ def describe_execute_handles_inputs():
             assert errors
             assert errors[0].original_error
 
+        def reports_error_for_array_literal_passed_into_string_input():
+            result = execute_query(
+                """
+                {
+                  fieldWithNonNullableStringInput(input: [1, 2, 3])
+                }
+                """
+            )
+
+            assert result == (
+                {"fieldWithNonNullableStringInput": None},
+                [
+                    {
+                        "message": "Argument 'input' has invalid value:"
+                        " String cannot represent a non string value: [1, 2, 3]",
+                        "locations": [(3, 58)],
+                        "path": ["fieldWithNonNullableStringInput"],
+                    }
+                ],
+            )
+
         def reports_error_for_non_provided_variables_for_non_nullable_inputs():
             # Note: this test would typically fail validation before
             # encountering this execution error, however for queries which

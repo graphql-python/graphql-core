@@ -133,9 +133,14 @@ def replace_variables(
                 field.value, variable_values, fragment_variable_values
             )
             new_fields.append(
-                ObjectFieldNode(name=field.name, value=new_field_node_value)
+                ObjectFieldNode(
+                    name=field.name, value=new_field_node_value, loc=field.loc
+                )
             )
-        return cast("ConstValueNode", ObjectValueNode(fields=tuple(new_fields)))
+        return cast(
+            "ConstValueNode",
+            ObjectValueNode(fields=tuple(new_fields), loc=value_node.loc),
+        )
 
     if isinstance(value_node, ListValueNode):
         new_values: list[ConstValueNode] = []
@@ -144,6 +149,9 @@ def replace_variables(
                 value, variable_values, fragment_variable_values
             )
             new_values.append(new_item_node_value)
-        return cast("ConstValueNode", ListValueNode(values=tuple(new_values)))
+        return cast(
+            "ConstValueNode",
+            ListValueNode(values=tuple(new_values), loc=value_node.loc),
+        )
 
     return cast("ConstValueNode", value_node)

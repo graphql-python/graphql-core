@@ -9,7 +9,10 @@ from graphql.execution.values import (
 )
 from graphql.language import (
     FragmentSpreadNode,
+    IntValueNode,
+    ListValueNode,
     NameNode,
+    ObjectValueNode,
     TokenKind,
     parse_value,
 )
@@ -188,3 +191,21 @@ def describe_replace_variables():
             assert replace_variables(
                 ast, operation_vars, fragment_vars
             ) == _parse_value("{ foo: 1 }")
+
+    def describe_locations():
+        def keeps_locations_when_there_are_no_variables():
+            ast = parse_value("{ foo: [1, { bar: 2 }] }")
+            assert replace_variables(ast, None) == ast
+
+        def keeps_locations_of_nodes_around_replaced_variables():
+            ast = parse_value("{ foo: [ $var ], bar: $missing }")
+            vars_ = _test_variables("($var: Int)", {"var": 123})
+            replaced = replace_variables(ast, vars_)
+            assert isinstance(replaced, ObjectValueNode)
+            assert replaced.loc == (0, 32)
+            (field,) = replaced.fields
+            assert field.loc == (2, 15)
+            assert isinstance(field.value, ListValueNode)
+            assert field.value.loc == (7, 15)
+            # The value of the variable has no location in the document.
+            assert field.value.values == (IntValueNode(value="123"),)

@@ -352,6 +352,41 @@ def describe_validate_values_of_correct_type():
                 ],
             )
 
+        def list_into_int():
+            assert_errors(
+                """
+                {
+                  complicatedArgs {
+                    intArgField(intArg: [3])
+                  }
+                }
+                """,
+                [
+                    {
+                        "message": "Int cannot represent non-integer value: [3]",
+                        "locations": [(4, 41)],
+                    },
+                ],
+            )
+
+        def object_into_int():
+            assert_errors(
+                """
+                {
+                  complicatedArgs {
+                    intArgField(intArg: { value: 3 })
+                  }
+                }
+                """,
+                [
+                    {
+                        "message": "Int cannot represent non-integer value:"
+                        " { value: 3 }",
+                        "locations": [(4, 41)],
+                    },
+                ],
+            )
+
     def describe_invalid_float_values():
         def string_into_float():
             assert_errors(
