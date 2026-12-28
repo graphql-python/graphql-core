@@ -177,13 +177,15 @@ class CollectedErrors:
     For internal use only.
     """
 
-    __slots__ = "_error_positions", "_errors"
+    __slots__ = "_error_positions", "_errors", "_last_live_parent"
 
     _error_positions: set[Path | None] | None
+    _last_live_parent: Path | None
     _errors: list[GraphQLError]
 
     def __init__(self) -> None:
         self._error_positions = None
+        self._last_live_parent = None
         self._errors = []
 
     @property
@@ -214,11 +216,13 @@ class CollectedErrors:
         if not error_positions:
             return False
         path = start_path
-        while path is not None:
-            if path in error_positions:
-                return True
+        while path not in error_positions:
+            # Sibling fields and list items share the same ancestors.
+            if path is None or path is self._last_live_parent:
+                self._last_live_parent = start_path.prev if start_path else None
+                return False
             path = path.prev
-        return None in error_positions
+        return True
 
 
 class Executor(Generic[TContext]):
