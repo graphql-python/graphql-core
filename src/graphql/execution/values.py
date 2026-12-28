@@ -276,6 +276,7 @@ def coerce_variable_values(
                             f"Variable '${var_name}' has invalid default value"
                             f"{print_path_list(path)}: {error.message}",
                             var_def_node,
+                            original_error=error,
                         )
                     )
 
@@ -494,7 +495,7 @@ def _default_value_error_handler(
             f"{print_argument_or_fragment_variable(arg_def, arg_name, node)}"
             f" has invalid default value{print_path_list(path)}: {error.message}"
         )
-        raise GraphQLError(msg, node)
+        raise GraphQLError(msg, node, original_error=error)
 
     return on_arg_default_value_error
 
@@ -571,11 +572,18 @@ def coerce_argument(
             error: GraphQLError,
             path: list[str | int],
         ) -> None:
-            error.message = (
+            msg = (
                 f"{print_argument_or_fragment_variable(arg_def, arg_name, node)}"
                 f" has invalid value{print_path_list(path)}: {error.message}"
             )
-            raise error
+            raise GraphQLError(
+                msg,
+                error.nodes,
+                error.source,
+                error.positions,
+                error.path,
+                original_error=error,
+            )
 
         validate_input_literal(
             value_node,

@@ -35,23 +35,17 @@ from graphql.type import (
 from graphql.utilities import build_schema
 from graphql.utilities.value_from_ast_untyped import value_from_ast_untyped
 
-
-def make_faulty_scalar_error() -> GraphQLError:
-    # Note: unlike GraphQL.js, a fresh error is raised on each call. The runtime
-    # argument-coercion fallback now mutates the error message in place, so a
-    # shared singleton would otherwise leak the mutated message into other tests
-    # (test order is randomized).
-    return GraphQLError(
-        "FaultyScalarErrorMessage", extensions={"code": "FaultyScalarExtensionCode"}
-    )
+faulty_scalar_error = GraphQLError(
+    "FaultyScalarErrorMessage", extensions={"code": "FaultyScalarExtensionCode"}
+)
 
 
 def faulty_coerce_input_value(_value: str) -> str:
-    raise make_faulty_scalar_error()
+    raise faulty_scalar_error
 
 
 def faulty_coerce_input_literal(_ast: ValueNode) -> str:
-    raise make_faulty_scalar_error()
+    raise faulty_scalar_error
 
 
 TestFaultyScalar = GraphQLScalarType(
@@ -396,6 +390,7 @@ def describe_execute_handles_inputs():
                         }
                     ],
                 )
+                assert faulty_scalar_error.message == "FaultyScalarErrorMessage"
 
         def describe_using_variables():
             doc = """
@@ -480,6 +475,24 @@ def describe_execute_handles_inputs():
                             "message": "Variable '$input' has invalid default value:"
                             " String cannot represent a non string value: 123",
                             "locations": [(1, 8)],
+                        }
+                    ],
+                )
+
+            def preserves_scalar_error_extensions_on_a_variable_default():
+                result = execute_query(
+                    "query ($v: FaultyScalar = 1)"
+                    ' { fieldWithObjectInput(input: { c: "ok", e: $v }) }'
+                )
+
+                assert result == (
+                    None,
+                    [
+                        {
+                            "message": "Variable '$v' has invalid default value:"
+                            " FaultyScalarErrorMessage",
+                            "locations": [(1, 8)],
+                            "extensions": {"code": "FaultyScalarExtensionCode"},
                         }
                     ],
                 )
@@ -1367,6 +1380,24 @@ def describe_execute_handles_inputs():
                         " has invalid default value:"
                         " String cannot represent a non string value: 123",
                         "locations": [(1, 9)],
+                    }
+                ],
+            )
+
+        def preserves_scalar_error_extensions_on_a_fragment_variable_default():
+            result = execute_query_with_fragment_arguments(
+                "query { ...F } fragment F($v: FaultyScalar = 1) on TestType"
+                ' { fieldWithObjectInput(input: { c: "ok", e: $v }) }'
+            )
+
+            assert result == (
+                None,
+                [
+                    {
+                        "message": "Variable '$v' defined by fragment 'F'"
+                        " has invalid default value: FaultyScalarErrorMessage",
+                        "locations": [(1, 9)],
+                        "extensions": {"code": "FaultyScalarExtensionCode"},
                     }
                 ],
             )

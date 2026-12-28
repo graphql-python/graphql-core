@@ -99,6 +99,13 @@ def describe_validate_input_value():
         def returns_no_error_for_nan_result():
             _test({"value": nan}, TestScalar, [])
 
+        def omits_the_error_cause_when_coercion_returns_undefined():
+            causes: list[Any] = []
+            validate_input_value(
+                {}, TestScalar, lambda error, _path: causes.append(error.cause)
+            )
+            assert causes == [None]
+
         def returns_an_error_for_undefined_result():
             _test(
                 {"value": Undefined},
@@ -753,6 +760,15 @@ def describe_validate_input_literal():
 
         def returns_no_error_for_nan_result():
             _test("{ value: NaN }", TestScalar, [])
+
+        def omits_the_error_cause_when_coercion_returns_undefined():
+            causes: list[Any] = []
+            validate_input_literal(
+                parse_value("{}"),
+                TestScalar,
+                lambda error, _path: causes.append(error.cause),
+            )
+            assert causes == [None]
 
         def returns_an_error_for_undefined_result():
             _test(
