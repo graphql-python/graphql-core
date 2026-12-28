@@ -87,6 +87,18 @@ def describe_type_system_specified_scalar_types():
                 -9876504321,
                 "Int cannot represent non 32-bit signed integer value: -9876504321",
             )
+            n = int("1" * 300)
+            r = repr(n)
+            _coerce_input_value_raises(
+                n,
+                "Int cannot represent non 32-bit signed integer value:"
+                f" {r[:118]}...{r[-119:]}",
+            )
+            _coerce_input_value_raises(
+                10**5000,
+                "Int cannot represent non 32-bit signed integer value:"
+                " <very large int>",
+            )
             _coerce_input_value_raises(
                 0.1, "Int cannot represent non-integer value: 0.1"
             )
@@ -372,6 +384,11 @@ def describe_type_system_specified_scalar_types():
                 9007199254740993,
                 "Float cannot represent non numeric value:"
                 " 9007199254740993 (value would lose precision)",
+            )
+            _coerce_input_value_raises(
+                10**5000,
+                "Float cannot represent non numeric value:"
+                " <very large int> (value is too large)",
             )
             _coerce_input_value_raises(
                 2**1024,

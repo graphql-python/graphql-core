@@ -10,6 +10,26 @@ def describe_located_error():
         assert isinstance(e, TypeError)
         assert str(e) == "Unexpected error value: []"
 
+    def keeps_the_field_path_if_inspecting_a_thrown_value_fails():
+        class Unavailable:
+            def __inspect__(self):
+                raise RuntimeError("Cannot inspect")
+
+        e = located_error(cast("Any", Unavailable()), None, ["field"])
+        assert e.message == "Unexpected error value: <unavailable>"
+        assert e.path == ["field"]
+
+    def keeps_the_field_path_if_formatting_an_exception_fails():
+        class FaultyError(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("Cannot format")
+
+        original_error = FaultyError()
+        e = located_error(original_error, None, ["field"])
+        assert e.message == "Unexpected error value: <exception FaultyError>"
+        assert e.path == ["field"]
+        assert e.original_error is original_error
+
     def passes_graphql_error_through():
         path = ["path", 3, "to", "field"]
         e = GraphQLError("msg", None, None, None, cast("Any", path))

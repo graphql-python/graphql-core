@@ -53,10 +53,7 @@ def located_error(
     # other contexts.
     if isinstance(original_error, GraphQLError) and original_error.path is not None:
         return original_error
-    try:
-        message = str(original_error.message)  # type: ignore
-    except AttributeError:
-        message = str(original_error)
+    message = get_error_message(original_error)
     try:
         source = original_error.source  # type: ignore
         if not is_source(source):
@@ -71,3 +68,14 @@ def located_error(
     with suppress_attribute_error:
         nodes = original_error.nodes or nodes  # type: ignore
     return GraphQLError(message, nodes, source, positions, path, original_error)
+
+
+def get_error_message(error: Exception) -> str:
+    """Get the message of an arbitrary exception, even if it cannot be formatted."""
+    try:
+        try:
+            return str(error.message)  # type: ignore
+        except AttributeError:
+            return str(error)
+    except Exception:  # noqa: BLE001
+        return f"Unexpected error value: {inspect(error)}"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from inspect import (
     isasyncgen,
     isasyncgenfunction,
@@ -13,15 +14,23 @@ from inspect import (
     isgeneratorfunction,
     ismethod,
 )
-from typing import Any
+from itertools import islice
+from typing import TYPE_CHECKING, Any
 
 from .undefined import Undefined
 
-__all__ = ["inspect"]
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
+__all__ = ["inspect", "truncate_string"]
 
 max_recursive_depth = 2
 max_str_size = 240
 max_list_size = 10
+
+# Integers of this size have at most 640 digits, which can always be converted to a
+# string. For larger ones, this can be slow or forbidden by the Python interpreter.
+max_int_bits = 2126
 
 
 def inspect(value: Any) -> str:
@@ -35,12 +44,26 @@ def inspect(value: Any) -> str:
     We also restrict the size of the representation by truncating strings and
     collections and allowing only a maximum recursion depth.
     """
-    return inspect_recursive(value, [])
+    try:
+        return inspect_recursive(value, [])
+    except Exception:  # noqa: BLE001
+        # A custom formatter can raise while another error is being reported.
+        return "<unavailable>"
+
+
+def truncate_string(value: str, max_length: int = 100) -> str:
+    """Truncate the given string at the end if it exceeds the maximum length.
+
+    For internal use only.
+    """
+    return value if len(value) <= max_length else value[:max_length] + "..."
 
 
 def inspect_recursive(value: Any, seen_values: list) -> str:
     if value is None or value is Undefined or isinstance(value, (bool, float, complex)):
         return repr(value)
+    if isinstance(value, int) and value.bit_length() > max_int_bits:
+        return "<very large int>"
     if isinstance(value, (int, str, bytes, bytearray)):
         return trunc_str(repr(value))
     if len(seen_values) < max_recursive_depth and not any(
@@ -59,13 +82,7 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
             if not value:
                 return repr(value)
             seen_values = [*seen_values, value]
-            if isinstance(value, list):
-                items = value
-            elif isinstance(value, dict):
-                items = list(value.items())
-            else:
-                items = list(value)
-            items = trunc_list(items)
+            items = trunc_list(value.items() if isinstance(value, dict) else value)
             if isinstance(value, dict):
                 s = ", ".join(
                     "..."
@@ -140,7 +157,7 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
                 GraphQLWrappingType,
             ),
         ):
-            return str(value)
+            return trunc_str(str(value))
         try:
             name = type(value).__name__
             if not name or "<" in name or ">" in name:
@@ -148,7 +165,7 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
         except AttributeError:
             return "<object>"
         else:
-            return f"<{name} instance>"
+            return f"<{truncate_string(name)} instance>"
     try:
         name = value.__name__
         if not name or "<" in name or ">" in name:
@@ -156,7 +173,7 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
     except AttributeError:
         return f"<{type_}>"
     else:
-        return f"<{type_} {name}>"
+        return f"<{type_} {truncate_string(name)}>"
 
 
 def trunc_str(s: str) -> str:
@@ -168,13 +185,18 @@ def trunc_str(s: str) -> str:
     return s
 
 
-def trunc_list(s: list) -> list:
-    """Truncate lists to maximum length."""
-    if len(s) > max_list_size:
-        i = max_list_size // 2
-        j = i - 1
-        s = [*s[:i], ELLIPSIS, *s[-j:]]
-    return s
+def trunc_list(s: Collection) -> list:
+    """Truncate collections to maximum length, without copying the omitted items."""
+    if len(s) <= max_list_size:
+        return list(s)
+    i = max_list_size // 2
+    j = i - 1
+    head = islice(s, i)
+    try:
+        tail = [*islice(reversed(s), j)][::-1]  # type: ignore[call-overload]
+    except TypeError:  # sets are not reversible
+        tail = [*deque(s, j)]
+    return [*head, ELLIPSIS, *tail]
 
 
 class InspectEllipsisType:

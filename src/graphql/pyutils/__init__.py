@@ -23,7 +23,7 @@ from .did_you_mean import did_you_mean
 from .format_list import or_list, and_list
 from .group_by import group_by
 from .identity_func import identity_func
-from .inspect import inspect
+from .inspect import inspect, truncate_string
 from .is_awaitable import is_awaitable, is_async_iterable
 from .is_iterable import is_collection, is_iterable
 from .natural_compare import natural_comparison_key
@@ -75,5 +75,6 @@ __all__ = [
     "register_description",
     "snake_to_camel",
     "suggestion_list",
+    "truncate_string",
     "unregister_description",
 ]
