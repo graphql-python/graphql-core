@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, TypeVar
 
 from ...error import GraphQLError
 from ...language import (
@@ -45,7 +45,7 @@ from ...utilities import type_from_ast
 from . import ValidationContext, ValidationRule
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from ...utilities.type_info import FragmentSignature
 
@@ -242,16 +242,34 @@ class ArgumentComparison(NamedTuple):
     values_with_variables: list[ValueInfo]
 
 
-FieldDetailsList: TypeAlias = list[FieldDetails]
-GroupedFieldSet: TypeAlias = dict[str, FieldDetailsList]
+T = TypeVar("T")
 
 
-class OverlappingFields(NamedTuple):
-    """The fields of two collections that have the same response name."""
+class SelectionGroups(dict[str, list[T]]):
+    """Selections of the same kind, grouped by name in the order of their occurrence.
 
-    response_name: str
-    field_details_list1: FieldDetailsList
-    field_details_list2: FieldDetailsList
+    The groups with the same name in other selection groups are cached here.
+    """
+
+    __slots__ = ("overlaps",)
+
+    overlaps: RefMap[SelectionGroups[T], list[OverlappingGroup[T]]] | None
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.overlaps = None
+
+    def add(self, name: str, selection: T) -> None:
+        """Add a selection to the group with the given name."""
+        group = self.get(name)
+        if group is None:
+            self[name] = [selection]
+        else:
+            group.append(selection)
+
+
+# The selections with the same name in two selection groups.
+OverlappingGroup: TypeAlias = tuple[str, list[T], list[T]]
 
 
 class VariableScope:
@@ -286,20 +304,18 @@ class FragmentSpread:
 class CollectFieldsResult:
     """The fields and fragment spreads collected from a selection set."""
 
-    __slots__ = "by_scope", "grouped_field_set", "overlapping_fields", "spreads"
+    __slots__ = "by_scope", "grouped_field_set", "spreads"
 
     by_scope: dict[VariableScope | None, list[FragmentSpread]] | None
-    overlapping_fields: dict[CollectFieldsResult, list[OverlappingFields]] | None
 
     def __init__(
         self,
-        grouped_field_set: GroupedFieldSet,
+        grouped_field_set: SelectionGroups[FieldDetails],
         spreads: list[FragmentSpreadNode],
     ) -> None:
         self.grouped_field_set = grouped_field_set
         self.spreads = spreads
         self.by_scope = None
-        self.overlapping_fields = None
 
 
 ArgumentNodes: TypeAlias = "Sequence[ArgumentNode] | Sequence[FragmentArgumentNode]"
@@ -769,31 +785,34 @@ def collect_conflicts_within(
     scope: VariableScope | None,
 ) -> None:
     """Compare each pair of fields with the same response name once."""
-    # A field map is a keyed collection, where each key represents a response name and
-    # the value at that key is a list of all fields which provide that response name.
-    # For every response name, if there are multiple fields, they must be compared to
-    # find a potential conflict.
-    grouped_field_set = collect_fields_result.grouped_field_set
-    for response_name, field_details_list in grouped_field_set.items():
-        # This compares every field in the list to every other field in this list
-        # (except to itself). If the list only has one item, nothing needs to be
-        # compared.
-        if len(field_details_list) > 1:
-            for i, field_details in enumerate(field_details_list):
-                for other_field_details in field_details_list[i + 1 :]:
-                    conflict = find_conflict(
-                        validation_context,
-                        rule_context,
-                        # within one collection is never mutually exclusive
-                        False,
-                        response_name,
-                        field_details,
-                        scope,
-                        other_field_details,
-                        scope,
-                    )
-                    if conflict:
-                        conflicts.append(conflict)
+    for response_name, field1, field2 in pairs_within(
+        collect_fields_result.grouped_field_set
+    ):
+        conflict = find_conflict(
+            validation_context,
+            rule_context,
+            False,
+            response_name,
+            field1,
+            scope,
+            field2,
+            scope,
+        )
+        if conflict:
+            conflicts.append(conflict)
+
+
+# The pair iterations are generators, because these add no frames to the call stack
+# while the pairs are checked. Callback functions would add two frames per level of
+# nested fields, so that deeply nested documents could exceed the recursion limit.
+
+
+def pairs_within(groups: SelectionGroups[T]) -> Iterator[tuple[str, T, T]]:
+    """Iterate over each pair of selections with the same name once."""
+    for name, selections in groups.items():
+        for i, first in enumerate(selections, 1):
+            for second in selections[i:]:
+                yield name, first, second
 
 
 def collect_conflicts_between(
@@ -811,72 +830,61 @@ def collect_conflicts_between(
     For each response name present in both collections, compare each field in the first
     collection with every matching field in the second.
     """
-    if (
-        not collect_fields_result1.grouped_field_set
-        or not collect_fields_result2.grouped_field_set
+    for response_name, field1, field2 in pairs_between(
+        rule_context,
+        collect_fields_result1.grouped_field_set,
+        collect_fields_result2.grouped_field_set,
     ):
+        conflict = find_conflict(
+            validation_context,
+            rule_context,
+            parent_fields_are_mutually_exclusive,
+            response_name,
+            field1,
+            scope1,
+            field2,
+            scope2,
+        )
+        if conflict:
+            conflicts.append(conflict)
+
+
+def pairs_between(
+    rule_context: RuleContext, first: SelectionGroups[T], second: SelectionGroups[T]
+) -> Iterator[tuple[str, T, T]]:
+    """Iterate over all pairs of selections with the same name in two groups."""
+    if not first or not second:
         return
-    # A field map is a keyed collection, where each key represents a response name and
-    # the value at that key is a list of all fields which provide that response name.
-    # For any response name which appears in both provided field maps, each field from
-    # the first field map must be compared to every field in the second field map to
-    # find potential conflicts.
-    for (
-        response_name,
-        field_details_list1,
-        field_details_list2,
-    ) in get_overlapping_fields(
-        rule_context, collect_fields_result1, collect_fields_result2
+    for name, selections1, selections2 in get_overlapping_groups(
+        rule_context, first, second
     ):
-        for field_details1 in field_details_list1:
-            for field_details2 in field_details_list2:
-                conflict = find_conflict(
-                    validation_context,
-                    rule_context,
-                    parent_fields_are_mutually_exclusive,
-                    response_name,
-                    field_details1,
-                    scope1,
-                    field_details2,
-                    scope2,
-                )
-                if conflict:
-                    conflicts.append(conflict)
+        for selection1 in selections1:
+            for selection2 in selections2:
+                yield name, selection1, selection2
 
 
-def get_overlapping_fields(
-    rule_context: RuleContext,
-    collect_fields_result1: CollectFieldsResult,
-    collect_fields_result2: CollectFieldsResult,
-) -> list[OverlappingFields]:
-    """Get the fields of two collections that have the same response name.
+def get_overlapping_groups(
+    rule_context: RuleContext, first: SelectionGroups[T], second: SelectionGroups[T]
+) -> list[OverlappingGroup[T]]:
+    """Get the groups of selections that have the same name.
 
-    Matching response names is independent of variable scopes. Reuse that matching
-    across scopes, while still comparing fields in their own scope.
+    The groups belong to this validation. Cache their matching names here so different
+    scopes can reuse them while comparing their own arguments.
     """
-    by_collect_fields_result = collect_fields_result1.overlapping_fields
-    if by_collect_fields_result is None:
-        by_collect_fields_result = collect_fields_result1.overlapping_fields = {}
-    cached = by_collect_fields_result.get(collect_fields_result2)
+    cache = first.overlaps
+    if cache is None:
+        cache = first.overlaps = RefMap()
+    cached = cache.get(second)
     if cached is not None:
         return cached
-    overlapping_fields: list[OverlappingFields] = []
-    grouped_field_set2 = collect_fields_result2.grouped_field_set
-    for (
-        response_name,
-        field_details_list1,
-    ) in collect_fields_result1.grouped_field_set.items():
-        # A field map can participate in many distinct comparisons.
+    overlaps: list[OverlappingGroup[T]] = []
+    for name, selections in first.items():
         spend_complexity_budget(rule_context, 1)
-        field_details_list2 = grouped_field_set2.get(response_name)
-        if field_details_list2:
-            overlapping_fields.append(
-                OverlappingFields(
-                    response_name, field_details_list1, field_details_list2
-                )
-            )
-    by_collect_fields_result[collect_fields_result2] = overlapping_fields
-    return overlapping_fields
+        other = second.get(name)
+        if other is not None:
+            overlaps.append((name, selections, other))
+    cache[second] = overlaps
+    return overlaps
 
 
 def find_conflict(
@@ -1232,7 +1240,7 @@ def collect_fields(
         by_selection_set = cached_collect_fields_results[parent_type] = RefMap()
     collect_fields_result = by_selection_set.get(selection_set)
     if collect_fields_result is None:
-        grouped_field_set: GroupedFieldSet = {}
+        grouped_field_set: SelectionGroups[FieldDetails] = SelectionGroups()
         spreads: list[FragmentSpreadNode] = []
         collect_fields_impl(
             validation_context,
@@ -1269,7 +1277,7 @@ def collect_fields_impl(
     validation_context: ValidationContext,
     parent_type: GraphQLNamedType | None,
     selection_set: SelectionSetNode,
-    grouped_field_set: GroupedFieldSet,
+    grouped_field_set: SelectionGroups[FieldDetails],
     fragment_spreads: list[FragmentSpreadNode],
 ) -> None:
     for selection in selection_set.selections:
@@ -1281,9 +1289,6 @@ def collect_fields_impl(
                 else None
             )
             response_name = selection.alias.value if selection.alias else field_name
-            field_details_list = grouped_field_set.get(response_name)
-            if not field_details_list:
-                field_details_list = grouped_field_set[response_name] = []
             directives = selection.directives
             stream_directive = (
                 next(
@@ -1297,7 +1302,8 @@ def collect_fields_impl(
                 if directives
                 else None
             )
-            field_details_list.append(
+            grouped_field_set.add(
+                response_name,
                 FieldDetails(
                     parent_type,
                     selection,
@@ -1306,7 +1312,7 @@ def collect_fields_impl(
                     and not selection.selection_set
                     and stream_directive is None,
                     stream_directive,
-                )
+                ),
             )
         elif isinstance(selection, FragmentSpreadNode):
             fragment_spreads.append(selection)
