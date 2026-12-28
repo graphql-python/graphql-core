@@ -35,7 +35,7 @@ from ...type import (
     GraphQLNamedType,
     GraphQLOutputType,
     get_named_type,
-    is_interface_type,
+    is_composite_type,
     is_leaf_type,
     is_list_type,
     is_non_null_type,
@@ -612,6 +612,10 @@ def collect_conflicts_between_fragments(
         compared_fragment_pairs = by_scope[scope2] = PairSet()
 
     if fragment1 is fragment2:
+        # Spreads below mutually exclusive parent fields are never collected for the
+        # same object, so their fragment arguments may differ.
+        if are_mutually_exclusive:
+            return
         if compared_fragment_pairs.has(fragment1, fragment2, False):
             return
         compared_fragment_pairs.add(fragment1, fragment2, False)
@@ -1319,8 +1323,8 @@ def collect_fields_impl(
         if isinstance(selection, FieldNode):
             field_name = selection.name.value
             field_def = (
-                parent_type.fields.get(field_name)
-                if is_object_type(parent_type) or is_interface_type(parent_type)
+                validation_context.schema.get_field(parent_type, field_name)
+                if is_composite_type(parent_type)
                 else None
             )
             response_name = selection.alias.value if selection.alias else field_name

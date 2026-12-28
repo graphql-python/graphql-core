@@ -40,3 +40,30 @@ def describe_validate_unique_variable_names():
                 },
             ],
         )
+
+    def unique_fragment_variable_names():
+        assert_valid(
+            """
+            query A($x: Int) { __typename }
+            fragment B($x: Int, $y: String) on Query { __typename }
+            fragment C($x: String, $y: Int) on Query { __typename }
+            """
+        )
+
+    def duplicate_fragment_variable_names():
+        assert_errors(
+            """
+            fragment A($x: Int, $x: Int, $x: String) on Query { __typename }
+            fragment B($x: String, $x: Int) on Query { __typename }
+            """,
+            [
+                {
+                    "message": "There can be only one variable named '$x'.",
+                    "locations": [(2, 25), (2, 34), (2, 43)],
+                },
+                {
+                    "message": "There can be only one variable named '$x'.",
+                    "locations": [(3, 25), (3, 37)],
+                },
+            ],
+        )

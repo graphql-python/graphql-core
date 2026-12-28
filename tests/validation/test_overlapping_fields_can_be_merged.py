@@ -66,6 +66,36 @@ def max_field_comparisons_of(limit):
 
 
 def describe_validate_overlapping_fields_can_be_merged():
+    def compares_the_type_of_typename_across_mutually_exclusive_fragments():
+        schema = build_schema(
+            """
+            type Query { result: Result }
+            union Result = A | B
+            type A { id: ID! }
+            type B { id: ID! }
+            """
+        )
+        assert_errors(
+            """
+            {
+              result {
+                ... on A { value: __typename }
+                ... on B { value: id }
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'value' conflict"
+                    " because they return conflicting types 'String!' and 'ID!'."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(4, 28), (5, 28)],
+                }
+            ],
+            schema,
+        )
+
     def compares_wrapped_return_types_across_object_types():
         schema = build_schema(
             """
@@ -361,6 +391,82 @@ def describe_validate_overlapping_fields_can_be_merged():
                     },
                 ],
             )
+
+        def describe_mutually_exclusive_parent_types():
+            schema = build_schema(
+                """
+                interface Pet { owner: Human }
+                type Dog implements Pet { owner: Human }
+                type Cat implements Pet { owner: Human }
+                type Human { name(surname: Boolean): String }
+                type Query { pet: Pet }
+                """
+            )
+            fragment = """
+                fragment Name($surname: Boolean) on Human {
+                  name(surname: $surname)
+                }
+                """
+
+            def allows_differing_arguments_below_mutually_exclusive_fields():
+                assert_valid(
+                    """
+                    {
+                      pet {
+                        ... on Dog { owner { ...Name(surname: true) } }
+                        ... on Cat { owner { ...Name(surname: false) } }
+                      }
+                    }
+                    """
+                    + fragment,
+                    schema=schema,
+                )
+
+            def rejects_differing_arguments_below_overlapping_parent_fields():
+                assert_errors(
+                    """
+                    {
+                      pet {
+                        owner { ...Name(surname: true) }
+                        ... on Cat { owner { ...Name(surname: false) } }
+                      }
+                    }
+                    """
+                    + fragment,
+                    [
+                        {
+                            "message": "Spreads 'Name' conflict"
+                            " because Name(surname: true) and Name(surname: false)"
+                            " have different fragment arguments.",
+                            "locations": [(4, 33), (5, 46)],
+                        }
+                    ],
+                    schema,
+                )
+
+            def rejects_differing_arguments_within_one_selection_set():
+                assert_errors(
+                    """
+                    {
+                      pet {
+                        ... on Dog { ...OwnerName(surname: true) }
+                        ... on Cat { ...OwnerName(surname: false) }
+                      }
+                    }
+                    fragment OwnerName($surname: Boolean) on Pet {
+                      owner { name(surname: $surname) }
+                    }
+                    """,
+                    [
+                        {
+                            "message": "Spreads 'OwnerName' conflict because"
+                            " OwnerName(surname: true) and OwnerName(surname: false)"
+                            " have different fragment arguments.",
+                            "locations": [(4, 38), (5, 38)],
+                        }
+                    ],
+                    schema,
+                )
 
         def reports_a_fragment_argument_conflict_once_when_spreads_are_reversed():
             assert_errors(

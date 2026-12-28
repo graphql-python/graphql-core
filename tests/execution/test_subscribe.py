@@ -356,39 +356,41 @@ def describe_subscription_initialization_phase():
 
         assert count == 1
 
-    async def should_only_resolve_the_first_field_of_invalid_multi_field():
-        did_resolve = {"foo": False, "bar": False}
-
-        async def subscribe_foo(_obj, _info):
-            did_resolve["foo"] = True
-            yield {"foo": "FooValue"}
-
-        async def subscribe_bar(_obj, _info):  # pragma: no cover
-            did_resolve["bar"] = True
-            yield {"bar": "BarValue"}
-
+    def requires_exactly_one_collected_root_field_before_subscribing():
         schema = GraphQLSchema(
             query=DummyQueryType,
             subscription=GraphQLObjectType(
                 "Subscription",
                 {
-                    "foo": GraphQLField(GraphQLString, subscribe=subscribe_foo),
-                    "bar": GraphQLField(GraphQLString, subscribe=subscribe_bar),
+                    "foo": GraphQLField(GraphQLString),
+                    "bar": GraphQLField(GraphQLString),
                 },
             ),
         )
+        subscribed = []
 
-        subscription = subscribe(schema, parse("subscription { foo bar }"))
-        assert isinstance(subscription, AsyncIterator)
+        for selection in (
+            "{ foo bar }",
+            "{ foo other: foo }",
+            "{ foo @skip(if: true) }",
+        ):
+            result = subscribe(
+                schema,
+                parse(f"subscription {selection}"),
+                subscribe_field_resolver=lambda *_args: subscribed.append(1),
+            )
+            assert result == (
+                None,
+                [
+                    {
+                        "message": "Subscription must select"
+                        " exactly one top level field.",
+                        "locations": [(1, 14)],
+                    }
+                ],
+            )
 
-        assert await anext(subscription) == (
-            {"foo": "FooValue", "bar": None},
-            None,
-        )
-
-        assert did_resolve == {"foo": True, "bar": False}
-
-        await subscription.aclose()  # type: ignore
+        assert subscribed == []
 
     async def resolves_to_an_error_if_schema_does_not_support_subscriptions():
         schema = GraphQLSchema(query=DummyQueryType)

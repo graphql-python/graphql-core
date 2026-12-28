@@ -1039,6 +1039,10 @@ def execute_subscription(
         executor.hide_suggestions,
     ).grouped_field_set
 
+    if len(grouped_field_set) != 1:
+        msg = "Subscription must select exactly one top level field."
+        raise GraphQLError(msg, executor.operation.selection_set)
+
     first_root_field = next(iter(grouped_field_set.items()))
     response_name, field_details_list = first_root_field
     field_name = field_details_list[0].node.name.value

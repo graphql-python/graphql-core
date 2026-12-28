@@ -155,7 +155,11 @@ def parse_float_literal(value_node: ValueNode, _variables: Any = None) -> float:
             "Float cannot represent non numeric value: " + print_for_error(value_node),
             value_node,
         )
-    return float(value_node.value)
+    num = float(value_node.value)
+    if not isfinite(num):
+        msg = f"Float cannot represent non-finite value: {value_node.value}"
+        raise GraphQLError(msg, value_node)
+    return num
 
 
 def float_value_to_literal(value: Any) -> ConstValueNode | None:

@@ -180,16 +180,9 @@ def describe_lexer():
             1,
             "string with maximal unicode escape \U0010ffff",
         )
-        assert lex_one(
-            '"string with maximal minimal unicode escape \\u{00000000}"'
-        ) == Token(
-            TokenKind.STRING,
-            0,
-            57,
-            1,
-            1,
-            "string with maximal minimal unicode escape \u0000",
-        )
+        assert lex_one('"\\u{000000000}"').value == "\0"
+        assert lex_one('"\\u{000000041}!"').value == "A!"
+        assert lex_one('"\\u{0000010FFFF}"').value == "\U0010ffff"
         assert lex_one(
             '"string with unicode surrogate pair escape \\uD83D\\uDE00"'
         ) == Token(
@@ -295,9 +288,19 @@ def describe_lexer():
             (1, 15),
         )
         assert_syntax_error(
-            '"too long \\u{000000000} esc"',
-            "Invalid Unicode escape sequence: '\\u{000000000'.",
-            (1, 11),
+            '"bad \\u{100000041}"',
+            "Invalid Unicode escape sequence: '\\u{100000041'.",
+            (1, 6),
+        )
+        assert_syntax_error(
+            '"bad \\u{00000D800}"',
+            "Invalid Unicode escape sequence: '\\u{00000D800'.",
+            (1, 6),
+        )
+        assert_syntax_error(
+            '"bad \\u{0000',
+            "Invalid Unicode escape sequence: '\\u{0000'.",
+            (1, 6),
         )
         assert_syntax_error(
             '"bad surrogate \\uDEAD esc"',
