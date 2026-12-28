@@ -1,4 +1,11 @@
-from graphql.language import FieldNode, NameNode, OperationType, parse
+from graphql.language import (
+    FieldNode,
+    IntValueNode,
+    ListValueNode,
+    NameNode,
+    OperationType,
+    parse,
+)
 from graphql.utilities import ast_to_dict
 
 
@@ -41,6 +48,20 @@ def describe_ast_to_disc():
         res = ast_to_dict(ast)
         assert res["kind"] == "document"
         assert res["definitions"][0]["kind"] == "operation_definition"
+
+    def creates_separate_dicts_for_equal_nodes():
+        ast = parse("{ foo foo }", no_location=True)
+        res = ast_to_dict(ast)
+        first, second = res["definitions"][0]["selection_set"]["selections"]
+        assert first == second
+        assert first is not second
+
+    def reuses_dict_for_same_node():
+        value = IntValueNode(value="42")
+        res = ast_to_dict(ListValueNode(values=(value, value)))
+        first, second = res["values"]
+        assert first == {"kind": "int_value", "value": "42"}
+        assert first is second
 
     def converts_simple_schema_to_dict():
         ast = parse(

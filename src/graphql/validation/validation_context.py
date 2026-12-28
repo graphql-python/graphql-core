@@ -148,7 +148,7 @@ class ASTValidationContext:
 
     _remaining_fragment_work: int
     _fragments: dict[str, FragmentDefinitionNode] | None
-    _fragment_spreads: dict[SelectionSetNode, list[FragmentSpreadNode]]
+    _fragment_spreads: RefMap[SelectionSetNode, list[FragmentSpreadNode]]
     _recursively_referenced_fragments: dict[
         frozenset[str], list[FragmentDefinitionNode]
     ]
@@ -160,7 +160,7 @@ class ASTValidationContext:
         self.document = ast
         self.on_error = on_error  # type: ignore
         self._fragments = None
-        self._fragment_spreads = {}
+        self._fragment_spreads = RefMap()
         self._recursively_referenced_fragments = {}
 
     def on_error(self, error: GraphQLError) -> None:
@@ -430,8 +430,8 @@ class ValidationContext(ASTValidationContext):
     """The schema being validated against."""
 
     _type_info: TypeInfo
-    _variable_usages: dict[NodeWithSelectionSet, list[VariableUsage]]
-    _recursive_variable_usages: dict[OperationDefinitionNode, list[VariableUsage]]
+    _variable_usages: RefMap[NodeWithSelectionSet, list[VariableUsage]]
+    _recursive_variable_usages: RefMap[OperationDefinitionNode, list[VariableUsage]]
     _fragment_variable_usages: RefMap[list[FragmentDefinitionNode], list[VariableUsage]]
     _hide_suggestions: bool
     _allow_empty_selection_sets: bool
@@ -448,8 +448,8 @@ class ValidationContext(ASTValidationContext):
         super().__init__(ast, on_error)
         self.schema = schema
         self._type_info = type_info
-        self._variable_usages = {}
-        self._recursive_variable_usages = {}
+        self._variable_usages = RefMap()
+        self._recursive_variable_usages = RefMap()
         self._fragment_variable_usages = RefMap()
         self._hide_suggestions = hide_suggestions
         self._allow_empty_selection_sets = allow_empty_selection_sets
