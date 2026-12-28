@@ -402,6 +402,8 @@ class Executor(Generic[TContext]):
         self.pending_incremental_futures = set()
         self.background_futures = set()
         self.async_work_finished_hook_task = None
+        # Caches keyed by field details lists: these are also shared between this
+        # executor and all its sub-executors, but not between subscription events.
         self._relevant_sub_fields: dict[
             tuple[GraphQLObjectType, int], tuple[FieldDetailsList, CollectedFields]
         ] = {}
@@ -628,6 +630,10 @@ class Executor(Generic[TContext]):
         executor = copy(self)
         executor.root_value = payload
         executor.collected_errors = CollectedErrors()
+        # The field details lists used as keys are created anew for every event,
+        # so sharing these caches would only keep the lists of past events alive.
+        executor._relevant_sub_fields = {}  # noqa: SLF001
+        executor._stream_usages = RefMap()  # noqa: SLF001
         return executor
 
     def execute_operation(

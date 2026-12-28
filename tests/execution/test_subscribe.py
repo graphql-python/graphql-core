@@ -586,6 +586,49 @@ def describe_subscription_publish_phase():
         assert await payload1 == (expected_payload, None)
         assert await payload2 == (expected_payload, None)
 
+    async def does_not_keep_collected_subfields_of_past_events():
+        async def important_emails():
+            for number in range(3):
+                yield {
+                    "importantEmail": {
+                        "email": {"from": "yuzhi@graphql.org", "subject": str(number)},
+                        "inbox": {"emails": []},
+                    }
+                }
+
+        document = parse(
+            "subscription { importantEmail { email { from subject } inbox { total } } }"
+        )
+        executor = Executor.build(email_schema, document)
+        assert isinstance(executor, Executor)
+        event_executors: list[Executor] = []
+
+        def execute_event(
+            event_executor: Executor,
+        ) -> AwaitableOrValue[ExecutionResult]:
+            event_executors.append(event_executor)
+            return execute_subscription_event(event_executor)
+
+        results = [
+            result
+            async for result in map_source_to_response_event(
+                executor, important_emails(), execute_event
+            )
+        ]
+
+        assert [result.errors for result in results] == [None] * 3
+        assert [
+            result.data["importantEmail"]["email"]["subject"]
+            for result in results
+            if result.data
+        ] == ["0", "1", "2"]
+        # Each event uses its own cache, with one entry per object type.
+        assert not executor._relevant_sub_fields  # noqa: SLF001
+        assert [
+            len(event_executor._relevant_sub_fields)  # noqa: SLF001
+            for event_executor in event_executors
+        ] == [3] * 3
+
     async def produces_a_payload_when_queried_fields_are_async():
         pubsub = SimplePubSub()
         subscription = create_subscription(pubsub, {"asyncResolver": True})
