@@ -342,84 +342,56 @@ class RuleContext:
     )
 
     def __init__(self) -> None:
-        # A memoization for when fields and a fragment or two fragments are compared
-        # "between" each other for conflicts. Comparisons may be made many times, so
-        # memoizing this can dramatically improve the performance of this validator.
+        # For each pair of variable scopes, record which field collections have already
+        # been compared with which fragment definitions.
         self.compared_fields_and_fragment_pairs: dict[
             VariableScope | None, dict[VariableScope | None, OrderedPairSet]
         ] = {}
+        # Record pairs of fragment definitions compared in their respective scopes.
+        # Reaching the same pair in reverse order reuses the comparison.
         self.compared_fragment_pairs: dict[
             VariableScope | None, dict[VariableScope | None, PairSet]
         ] = {}
 
-        # A cache for the "field map" and list of fragment spreads found in any given
-        # selection set.
+        # Reuse the fields and spreads collected for a selection set under a given
+        # parent type. The parent type determines the field definitions.
         self.cached_collect_fields_results: dict[
             GraphQLNamedType | None,
             RefMap[SelectionSetNode, CollectFieldsResult],
         ] = {}
 
+        # Reuse each value node's structural comparison key and the names of the
+        # variables it references across argument comparisons.
         self.value_info_by_node: RefMap[ValueNode, ValueInfo] = RefMap()
 
+        # Look up prepared spread information by its written node so revisiting the node
+        # does not rebuild its argument key.
         self.fragment_spread_info_by_node: RefMap[
             FragmentSpreadNode, FragmentSpreadInfo
         ] = RefMap()
+        # For spreads of the same fragment, reuse the variable references and scope
+        # cache when the supplied values for declared arguments match.
         self.fragment_spread_info_by_key: dict[str, FragmentSpreadInfo] = {}
 
         self.remaining_complexity_budget = get_complexity_budget()
 
 
-# Algorithm:
+# This rule's "collect_fields" groups fields by response name, including fields from
+# inline fragments. The executor's "collect_fields" expands named fragments too. Here we
+# record their spreads separately so we can check each fragment for internal conflicts
+# just once.
 #
-# Conflicts occur when two fields exist in a query which will produce the same
-# response name, but represent differing values, thus creating a conflict.
-# The algorithm below finds all conflicts via making a series of comparisons
-# between fields. In order to compare as few fields as possible, this makes
-# a series of comparisons "within" sets of fields and "between" sets of fields.
+# Within one selection set, there are three kinds of pairs to compare.
 #
-# Given any selection set, a collection produces both a set of fields by
-# also including all inline fragments, as well as a list of fragments
-# referenced by fragment spreads.
+# - Two collected fields ("collect_conflicts_within").
+# - A collected field and a named fragment
+#   ("collect_conflicts_between_fields_and_fragment").
+# - Two named fragments ("collect_conflicts_between_fragments").
 #
-# A) Each selection set represented in the document first compares "within" its
-# collected set of fields, finding any conflicts between every pair of
-# overlapping fields.
-# Note: This is the *only time* that the fields "within" a set are compared
-# to each other. After this only fields "between" sets are compared.
+# Each spread's arguments determine the fragment's variable scope.
 #
-# B) Also, if any fragment is referenced in a selection set, then a
-# comparison is made "between" the original set of fields and the
-# referenced fragment.
-#
-# C) Also, if multiple fragments are referenced, then comparisons
-# are made "between" each referenced fragment.
-#
-# D) When comparing "between" a set of fields and a referenced fragment, first
-# a comparison is made between each field in the original set of fields and
-# each field in the referenced set of fields.
-#
-# E) Also, if any fragment is referenced in the referenced selection set,
-# then a comparison is made "between" the original set of fields and the
-# referenced fragment (recursively referring to step D).
-#
-# F) When comparing "between" two fragments, first a comparison is made between
-# each field in the first referenced set of fields and each field in the the
-# second referenced set of fields.
-#
-# G) Also, any fragments referenced by the first must be compared to the
-# second, and any fragments referenced by the second must be compared to the
-# first (recursively referring to step F).
-#
-# H) When comparing two fields, if both have selection sets, then a comparison
-# is made "between" both selection sets, first comparing the set of fields in
-# the first selection set with the set of fields in the second.
-#
-# I) Also, if any fragment is referenced in either selection set, then a
-# comparison is made "between" the other set of fields and the
-# referenced fragment.
-#
-# J) Also, if two fragments are referenced in both selection sets, then a
-# comparison is made "between" the two fragments.
+# If two fields with the same response name both have selection sets, "find_conflict"
+# calls "find_conflicts_between_sub_selection_sets".
 
 
 def find_conflicts_within_selection_set(
@@ -429,11 +401,9 @@ def find_conflicts_within_selection_set(
     selection_set: SelectionSetNode,
     scope: VariableScope | None,
 ) -> list[Conflict]:
-    """Find conflicts within selection set.
+    """Find all conflicts within one selection set.
 
-    Find all conflicts found "within" a selection set, including those found via
-    spreading in fragments. Inline-fragment selection sets are included in their
-    enclosing collection.
+    This includes the conflicts found via spreading in fragments.
     """
     conflicts: list[Conflict] = []
 
@@ -441,8 +411,6 @@ def find_conflicts_within_selection_set(
         validation_context, rule_context, parent_type, selection_set
     )
 
-    # (A) Find all conflicts "within" the fields of this selection set.
-    # Note: this is the *only place* `collect_conflicts_within` is called.
     collect_conflicts_within(
         validation_context,
         rule_context,
@@ -457,8 +425,6 @@ def find_conflicts_within_selection_set(
         fragment_spreads = get_fragment_spreads(
             validation_context, rule_context, collect_fields_result, scope
         )
-        # (B) Then collect conflicts between these fields and those represented by each
-        # spread found.
         for i, fragment_spread in enumerate(fragment_spreads):
             collect_conflicts_between_fields_and_fragment(
                 validation_context,
@@ -469,10 +435,7 @@ def find_conflicts_within_selection_set(
                 scope,
                 fragment_spread,
             )
-            # (C) Then compare this fragment with all other fragments found in this
-            # selection set to collect conflicts within fragments spread together.
-            # This compares each item in the list of fragment spreads to every other
-            # item in that same list (except for itself).
+            # Each pair of fragments only needs to be compared once.
             for other_fragment_spread in fragment_spreads[i + 1 :]:
                 collect_conflicts_between_fragments(
                     validation_context,
@@ -495,10 +458,9 @@ def collect_conflicts_between_fields_and_fragment(
     scope: VariableScope | None,
     fragment_spread: FragmentSpread,
 ) -> None:
-    """Collect conflicts between fields and fragment.
+    """Compare the original fields with those collected from this fragment.
 
-    Collect all conflicts found between a set of fields and a fragment reference
-    including via spreading in any nested fragments.
+    As we follow nested spreads, keep the original fields fixed.
     """
     # Callers can enumerate more field-map/fragment pairs than document nodes.
     # Count attempts even when an empty collection or the pair cache skips them.
@@ -547,8 +509,6 @@ def collect_conflicts_between_fields_and_fragment(
     ):
         return
 
-    # (D) First collect any conflicts between the provided collection of fields and the
-    # collection of fields represented by the given fragment.
     collect_conflicts_between(
         validation_context,
         rule_context,
@@ -560,8 +520,6 @@ def collect_conflicts_between_fields_and_fragment(
         fragment_spread.scope,
     )
 
-    # (E) Then collect any conflicts between the provided collection of fields and any
-    # fragment spreads found in the given fragment.
     for referenced_fragment_spread in referenced_fragment_spreads:
         collect_conflicts_between_fields_and_fragment(
             validation_context,
@@ -582,10 +540,9 @@ def collect_conflicts_between_fragments(
     fragment_spread1: FragmentSpread,
     fragment_spread2: FragmentSpread,
 ) -> None:
-    """Collect conflicts between fragments.
+    """Compare the fields collected from two fragments.
 
-    Collect all conflicts found between two fragments, including via spreading in any
-    nested fragments.
+    Then follow any nested spreads in either fragment.
     """
     fragment1 = fragment_spread1.definition
     fragment2 = fragment_spread2.definition
@@ -666,8 +623,6 @@ def collect_conflicts_between_fragments(
         fragment_spread2.scope,
     )
 
-    # (F) First, collect all conflicts between these two collections of fields
-    # (not including any nested fragments)
     collect_conflicts_between(
         validation_context,
         rule_context,
@@ -679,8 +634,7 @@ def collect_conflicts_between_fragments(
         fragment_spread2.scope,
     )
 
-    # (G) Then collect conflicts between the first fragment and any nested fragments
-    # spread in the second fragment.
+    # Follow spreads on both sides, keeping the other fragment fixed.
     for referenced_fragment_spread2 in referenced_fragment_spreads2:
         collect_conflicts_between_fragments(
             validation_context,
@@ -691,8 +645,6 @@ def collect_conflicts_between_fragments(
             referenced_fragment_spread2,
         )
 
-    # (G) Then collect conflicts between the second fragment and any nested fragments
-    # spread in the first fragment.
     for referenced_fragment_spread1 in referenced_fragment_spreads1:
         collect_conflicts_between_fragments(
             validation_context,
@@ -715,11 +667,21 @@ def find_conflicts_between_sub_selection_sets(
     selection_set2: SelectionSetNode,
     scope2: VariableScope | None,
 ) -> list[Conflict]:
-    """Find conflicts between sub selection sets.
+    """Find conflicts between the selection sets of two overlapping fields.
 
-    Find all conflicts found between two selection sets, including those found via
-    spreading in fragments. Called when determining if conflicts exist between the
-    sub-fields of two overlapping fields.
+    The visitor checks for conflicts within each selection set::
+
+        user { name ...A }  # Compare name with fields in A.
+        user { name ...B }  # Compare name with fields in B.
+
+    To merge the two selections of user, this function checks for conflicts between
+    the sets. Each comparison takes one side from each set::
+
+        First set     Second set
+        name          name
+        name          fields in B
+        fields in A   name
+        fields in A   fields in B
     """
     conflicts: list[Conflict] = []
 
@@ -748,7 +710,7 @@ def find_conflicts_between_sub_selection_sets(
         scope2,
     )
 
-    # (H) First, collect all conflicts between these two collections of field.
+    # Compare the fields collected from the two sets.
     collect_conflicts_between(
         validation_context,
         rule_context,
@@ -760,37 +722,31 @@ def find_conflicts_between_sub_selection_sets(
         scope2,
     )
 
-    # (I) Then collect conflicts between the first collection of fields and those
-    # referenced by each fragment spread associated with the second.
-    if fragment_spreads2:
-        for fragment_spread2 in fragment_spreads2:
-            collect_conflicts_between_fields_and_fragment(
-                validation_context,
-                rule_context,
-                conflicts,
-                are_mutually_exclusive,
-                collect_fields_result1,
-                scope1,
-                fragment_spread2,
-            )
+    # Compare the first set's fields with the second set's named fragments.
+    for fragment_spread2 in fragment_spreads2:
+        collect_conflicts_between_fields_and_fragment(
+            validation_context,
+            rule_context,
+            conflicts,
+            are_mutually_exclusive,
+            collect_fields_result1,
+            scope1,
+            fragment_spread2,
+        )
 
-    # (I) Then collect conflicts between the second collection of fields and those
-    # referenced by each fragment spread associated with the first.
-    if fragment_spreads1:
-        for fragment_spread1 in fragment_spreads1:
-            collect_conflicts_between_fields_and_fragment(
-                validation_context,
-                rule_context,
-                conflicts,
-                are_mutually_exclusive,
-                collect_fields_result2,
-                scope2,
-                fragment_spread1,
-            )
+    # Compare the second set's fields with the first set's named fragments.
+    for fragment_spread1 in fragment_spreads1:
+        collect_conflicts_between_fields_and_fragment(
+            validation_context,
+            rule_context,
+            conflicts,
+            are_mutually_exclusive,
+            collect_fields_result2,
+            scope2,
+            fragment_spread1,
+        )
 
-    # (J) Also collect conflicts between any fragment spreads by the first and fragment
-    # spreads by the second. This compares each item in the first set of spreads to each
-    # item in the second set of spreads.
+    # Compare the named fragments from one set with those from the other.
     for fragment_spread1 in fragment_spreads1:
         for fragment_spread2 in fragment_spreads2:
             collect_conflicts_between_fragments(
@@ -812,7 +768,7 @@ def collect_conflicts_within(
     collect_fields_result: CollectFieldsResult,
     scope: VariableScope | None,
 ) -> None:
-    """Collect all Conflicts "within" one collection of fields."""
+    """Compare each pair of fields with the same response name once."""
     # A field map is a keyed collection, where each key represents a response name and
     # the value at that key is a list of all fields which provide that response name.
     # For every response name, if there are multiple fields, they must be compared to
@@ -850,12 +806,10 @@ def collect_conflicts_between(
     collect_fields_result2: CollectFieldsResult,
     scope2: VariableScope | None,
 ) -> None:
-    """Collect all Conflicts between two collections of fields.
+    """Compare the fields of two collections.
 
-    This is similar to, but different from the :func:`~.collect_conflicts_within`
-    function above. This check assumes that :func:`~.collect_conflicts_within` has
-    already been called on each provided collection of fields. This is true because
-    this validator traverses each individual selection set.
+    For each response name present in both collections, compare each field in the first
+    collection with every matching field in the second.
     """
     if (
         not collect_fields_result1.grouped_field_set
@@ -1035,9 +989,8 @@ def find_conflict(
             [node2],
         )
 
-    # Collect and compare sub-fields. Use the same "visited fragment spreads" list for
-    # both collections so fields in a fragment reference are never compared to
-    # themselves.
+    # Collect and compare sub-fields. If the parent fields are mutually exclusive,
+    # then their sub-fields are also mutually exclusive.
     selection_set1 = node1.selection_set
     selection_set2 = node2.selection_set
     if selection_set1 and selection_set2:
