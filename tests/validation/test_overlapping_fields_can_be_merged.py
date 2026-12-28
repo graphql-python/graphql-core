@@ -2751,6 +2751,13 @@ second line\"\"\"
             """
         )
 
+    def compares_deeply_nested_fields_within_the_default_recursion_limit():
+        # The comparison may only use a few stack frames per level of nesting.
+        depth = 198
+        schema = build_schema("type Query { child: Query name: String }")
+        fields = "child { " * depth + "name" + " }" * depth
+        assert_valid(f"{{ {fields} {fields} }}", schema=schema)
+
     def describe_complexity_budget():
         def aborts_validation_when_the_complexity_budget_is_exceeded():
             # Repeated inline fragments select the same response name, forcing O(n^2)
