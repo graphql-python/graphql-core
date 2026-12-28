@@ -262,7 +262,9 @@ def describe_subscription_initialization_phase():
             yield {"foo": "FooValue"}
 
         subscription = subscribe(
-            schema, parse("subscription { foo }"), {"foo": foo_generator}
+            schema,
+            parse("subscription { foo ... on Subscription { foo } }"),
+            {"foo": foo_generator},
         )
         assert isinstance(subscription, AsyncIterator)
 
@@ -370,6 +372,7 @@ def describe_subscription_initialization_phase():
         subscribed = []
 
         for selection in (
+            "{}",
             "{ foo bar }",
             "{ foo other: foo }",
             "{ foo @skip(if: true) }",
