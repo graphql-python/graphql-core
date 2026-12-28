@@ -56,6 +56,87 @@ def describe_print_location():
             """  # noqa: E501
         )
 
+    def prints_the_opening_chunks_and_the_chunks_around_a_distant_column():
+        a, b, c, d, e = (char * 80 for char in "abcde")
+        source = Source(
+            a + b + "-" * 1600 + c + d + e + "end", "Example", SourceLocation(12, 1)
+        )
+        result = print_source_location(source, SourceLocation(1, 1920))
+        assert result == "\n".join(
+            [
+                "Example:12:1920",
+                f"12 | {a}",
+                f"   | {b}",
+                "[...1,600 columns omitted...]",
+                f"   | {c}",
+                f"   | {d}",
+                f"   | {' ' * 79}^",
+                f"   | {e}",
+            ]
+        )
+
+    # In Python, a supplementary character counts as one column,
+    # so there are no surrogate pairs that need to be kept together.
+    def counts_supplementary_characters_as_one_column_at_the_gap_and_the_caret():
+        a, b, c = "a" * 80, "b" * 79, "c" * 79
+        source = Source(
+            a + b + "\U0001f600" + "\U0001f600" * 80 + c + "\U0001f600" + "d"
+        )
+        result = print_source_location(source, SourceLocation(1, 321))
+        assert result == "\n".join(
+            [
+                "GraphQL request:1:321",
+                f"1 | {a}",
+                f"  | {b}\U0001f600",
+                "[...80 columns omitted...]",
+                f"  | {c}\U0001f600",
+                "  | d",
+                "  | ^",
+            ]
+        )
+
+    def shortens_long_lines_on_either_side_of_the_location():
+        start, end = "a" * 160, "b" * 80
+        before = start + "-" * 1600 + end
+        after = start + "\U0001f600" * 104 + end
+        source = Source(f"{before}\n!\n{after}")
+        result = print_source_location(source, SourceLocation(2, 1))
+        assert result == "\n".join(
+            [
+                "GraphQL request:2:1",
+                f"1 | {start}[...1,600 columns omitted...]{end}",
+                "2 | !",
+                "  | ^",
+                f"3 | {start}[...104 columns omitted...]{end}",
+            ]
+        )
+
+    def prints_neighboring_lines_of_up_to_320_columns_completely():
+        source = Source(f"{'a' * 320}\n!\n{'b' * 321}")
+        result = print_source_location(source, SourceLocation(2, 1))
+        assert result == "\n".join(
+            [
+                "GraphQL request:2:1",
+                f"1 | {'a' * 320}",
+                "2 | !",
+                "  | ^",
+                f"3 | {'b' * 160}[...81 columns omitted...]{'b' * 80}",
+            ]
+        )
+
+    def prints_adjoining_chunks_without_an_omission_marker_at_eof():
+        chunk = "x" * 80
+        source = Source(chunk * 4)
+        result = print_source_location(source, SourceLocation(1, 321))
+        assert result == "\n".join(
+            [
+                "GraphQL request:1:321",
+                f"1 | {chunk}",
+                *[f"  | {chunk}"] * 3,
+                f"  | {' ' * 80}^",
+            ]
+        )
+
     def prints_minified_locations_at_80_character_boundaries():
         source = Source("a" * 80 + "b" * 80 + "c" * 40)
 
@@ -96,6 +177,19 @@ def describe_print_location():
             """
             Test:9:1
             9 | *
+              | ^
+            """
+        )
+
+    def pads_the_first_line_when_printing_it_as_context():
+        source = Source("one\r\ntwo", "Embedded", SourceLocation(1, 4))
+        result = print_source_location(source, SourceLocation(2, 1))
+
+        assert result == dedent(
+            """
+            Embedded:2:1
+            1 |    one
+            2 | two
               | ^
             """
         )

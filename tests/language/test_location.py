@@ -1,6 +1,8 @@
 from copy import copy, deepcopy
 from pickle import dumps, loads
 
+import pytest
+
 from graphql import Source, SourceLocation, get_location
 from graphql.language import source as source_module
 from graphql.language.location import get_locations
@@ -80,6 +82,12 @@ def describe_get_location():
         assert get_location(source, 0) == (1, 1)
         assert get_location(source, 2) == (2, 1)
 
+    def gets_locations_at_consecutive_line_starts_in_reverse_order():
+        source = Source("a\nb\nc")
+
+        assert get_location(source, 4) == (3, 1)
+        assert get_location(source, 2) == (2, 1)
+
     def uses_the_current_source_body_on_each_call():
         source = Source("a\nb")
 
@@ -87,6 +95,25 @@ def describe_get_location():
         source.body = "a b"
         assert get_location(source, 2) == (1, 3)
         source.body = "\r\nb"
+        assert get_location(source, 2) == (2, 1)
+
+    # In GraphQL.js, frozen sources are supported. The equivalent in Python
+    # is a source where attributes can only be set during the initialization.
+    def gets_locations_when_the_source_is_frozen():
+        class FrozenSource(Source):
+            __slots__ = ("frozen",)
+
+            def __setattr__(self, name, value):
+                if getattr(self, "frozen", False):
+                    raise AttributeError(name)
+                super().__setattr__(name, value)
+
+        source = FrozenSource("a\nb")
+        source.frozen = True
+        with pytest.raises(AttributeError):
+            source.body = "ab"
+
+        assert get_location(source, 2) == (2, 1)
         assert get_location(source, 2) == (2, 1)
 
     def scans_the_source_body_only_once_for_many_positions(monkeypatch):

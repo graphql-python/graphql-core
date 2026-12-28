@@ -120,7 +120,8 @@ class Source:
             "I" if len(body) <= 0xFFFFFFFF else "Q",
             (match.end() for match in _re_newline.finditer(body)),
         )
-        self._line_index = body, line_starts
+        # This must also work for subclasses with read-only attributes.
+        object.__setattr__(self, "_line_index", (body, line_starts))
         return line_starts
 
     def __repr__(self) -> str:
