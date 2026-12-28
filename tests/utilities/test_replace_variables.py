@@ -1,5 +1,7 @@
 from typing import Any
 
+import pytest
+
 from graphql.error import GraphQLError
 from graphql.execution.get_variable_signature import get_variable_signature
 from graphql.execution.values import (
@@ -17,7 +19,7 @@ from graphql.language import (
     parse_value,
 )
 from graphql.language.parser import Parser
-from graphql.type import GraphQLInt, GraphQLSchema
+from graphql.type import GraphQLInt, GraphQLScalarType, GraphQLSchema
 from graphql.utilities import replace_variables
 
 
@@ -31,9 +33,11 @@ def _parse_variable_definitions(variable_defs: str):
     return parser.parse_variable_definitions() or ()
 
 
-def _test_variables(variable_defs: str, inputs: dict[str, Any]):
+def _test_variables(
+    variable_defs: str, inputs: dict[str, Any], type_: GraphQLScalarType = GraphQLInt
+):
     variable_values = get_variable_values(
-        GraphQLSchema(types=[GraphQLInt]),
+        GraphQLSchema(types=[type_]),
         _parse_variable_definitions(variable_defs),
         inputs,
     )
@@ -85,6 +89,18 @@ def describe_replace_variables():
             assert replace_variables(ast, vars_) == _parse_value(
                 "{ foo: [ 123 ], bar: 123 }"
             )
+
+        def rejects_a_variable_whose_scalar_cannot_produce_a_literal():
+            scalar = GraphQLScalarType("Custom", value_to_literal=lambda _value: None)
+            vars_ = _test_variables("($var: Custom)", {"var": 123}, scalar)
+
+            with pytest.raises(GraphQLError) as exc_info:
+                replace_variables(parse_value("{ foo: $var }"), vars_)
+            assert exc_info.value == {
+                "message": "Cannot convert variable '$var'"
+                " to a literal of type 'Custom'.",
+                "locations": [(1, 8)],
+            }
 
         def replaces_missing_variables_with_null():
             ast = _parse_value("$var")

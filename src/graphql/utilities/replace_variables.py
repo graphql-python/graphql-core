@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
+from ..error import GraphQLError
 from ..language import (
     ConstValueNode,
     ListValueNode,
@@ -99,12 +100,14 @@ def replace_variables(
             if default is not None:
                 return cast("ConstValueNode", default.literal)
 
-        return cast(
-            "ConstValueNode",
-            value_to_literal(
-                variable_value_source.value, variable_value_source.signature.type
-            ),
-        )
+        type_ = variable_value_source.signature.type
+        literal = value_to_literal(variable_value_source.value, type_)
+        if literal is None:
+            msg = (
+                f"Cannot convert variable '${var_name}' to a literal of type '{type_}'."
+            )
+            raise GraphQLError(msg, value_node)
+        return literal
 
     if isinstance(value_node, ObjectValueNode):
         new_fields: list[ObjectFieldNode] = []
