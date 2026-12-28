@@ -777,6 +777,41 @@ def describe_validate_overlapping_fields_can_be_merged():
                 """
             )
 
+        def compares_every_fragment_argument_when_fields_use_a_fragment_variable():
+            # compares every supplied fragment argument when merging fields that use
+            # a fragment variable
+            schema = build_schema(
+                "type Query { child: Query, value(arg: Int): Int, f(arg: Int): Int }"
+            )
+
+            def query(inner_y):
+                return f"""
+                    {{
+                      ...F(x: 1, y: 1)
+                      child {{ ...F(x: 1, y: {inner_y}) }}
+                    }}
+                    fragment F($x: Int, $y: Int) on Query {{
+                      value(arg: $x)
+                      child {{ value(arg: $x) }}
+                      f(arg: $y)
+                    }}
+                    """
+
+            # The commandAndOwnerPets example in graphql-spec#1081 changes the
+            # argument the field uses. Here both value fields still receive $x.
+            # SameVariableScope calls SameArguments on the two spreads of F, so
+            # changing only y makes the fields at child.value conflict.
+            assert_valid(query(1), schema=schema)
+            errors = validate(
+                schema, parse(query(2), experimental_fragment_arguments=True)
+            )
+            assert len(errors) == 1
+            assert errors[0].message == (
+                "Fields 'child' conflict because subfields 'value' conflict"
+                " because they have differing arguments. Use different aliases"
+                " on the fields to fetch both if this was intentional."
+            )
+
         def compares_a_shared_selection_set_in_distinct_variable_scopes():
             schema = build_schema("type Query { child: Query, value(arg: Int): Int }")
             document = parse(
