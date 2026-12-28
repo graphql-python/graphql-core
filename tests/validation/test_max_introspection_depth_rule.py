@@ -41,6 +41,59 @@ def describe_validate_max_introspection_nodes_rule():
             )
         )
 
+    def counts_field_arguments_and_enum_values_in_the_list_depth():
+        assert_errors(
+            """
+            {
+              __type(name: "Query") {
+                fields { args { type { values: enumValues { name } } } }
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Maximum introspection depth exceeded",
+                    "locations": [(3, 15)],
+                }
+            ],
+        )
+
+    def rejects_field_arguments_as_the_third_nested_list():
+        assert_errors(
+            """
+            {
+              __type(name: "Query") {
+                fields { type { fields { args { name } } } }
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Maximum introspection depth exceeded",
+                    "locations": [(3, 15)],
+                }
+            ],
+        )
+
+    def counts_directive_arguments_in_the_list_depth():
+        assert_errors(
+            """
+            {
+              __schema {
+                directives {
+                  args { type { inputFields { type { enumValues { name } } } } }
+                }
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Maximum introspection depth exceeded",
+                    "locations": [(3, 15)],
+                }
+            ],
+        )
+
     def three_flat_fields_introspection_query():
         assert_valid(
             """
