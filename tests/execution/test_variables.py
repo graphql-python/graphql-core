@@ -723,6 +723,21 @@ def describe_execute_handles_inputs():
                     ],
                 )
 
+            def reuses_the_input_preview_for_missing_and_unknown_fields():
+                reads = 0
+
+                class Extra:
+                    def __inspect__(self):
+                        nonlocal reads
+                        reads += 1
+                        return str(reads)
+
+                result = execute_query(doc, {"input": {"extra": Extra()}})
+
+                assert result.errors
+                assert len(result.errors) == 2
+                assert reads == 1
+
     def describe_handles_custom_enum_values():
         def allows_custom_enum_values_as_inputs():
             result = execute_query(

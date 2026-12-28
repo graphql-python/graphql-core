@@ -161,15 +161,17 @@ def validate_input_value_impl(
             return
 
         field_defs = type_.fields
+        printed_value: str | None = None
 
         for field_name, field in field_defs.items():
             field_value = input_value.get(field_name, Undefined)
             if field_value is Undefined:
                 if is_required_input_field(field):
+                    printed_value = printed_value or inspect(input_value)
                     report_invalid_value(
                         on_error,
                         f"Expected value of type '{type_}' to include required"
-                        f" field '{field_name}', found: {inspect(input_value)}.",
+                        f" field '{field_name}', found: {printed_value}.",
                         path,
                     )
             else:
@@ -192,12 +194,13 @@ def validate_input_value_impl(
                     if hide_suggestions
                     else did_you_mean(suggestion_list(field_name, list(field_defs)))
                 )
+                printed_value = printed_value or inspect(input_value)
                 report_invalid_value(
                     on_error,
                     f"Expected value of type '{type_}' not to include unknown"
                     f" field '{field_name}'"
                     + (f".{suggestion} Found" if suggestion else ", found")
-                    + f": {inspect(input_value)}.",
+                    + f": {printed_value}.",
                     path,
                 )
                 continue
