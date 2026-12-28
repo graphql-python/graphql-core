@@ -97,7 +97,7 @@ def is_printable_as_block_string(value: str) -> bool:
             has_indent = False
         elif c in " \t":
             has_indent = has_indent or is_empty_line
-        elif c <= "\x0f":
+        elif c < "\x20":
             return False
         else:
             has_common_indent = has_common_indent and has_indent
