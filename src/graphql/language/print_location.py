@@ -1,6 +1,6 @@
 """Print location in GraphQL source"""
 
-from typing import Optional, Tuple, cast
+from typing import List, Optional, Tuple, cast
 
 from .ast import Location
 from .location import SourceLocation, get_location
@@ -70,39 +70,54 @@ def print_source_location(source: Source, source_location: SourceLocation) -> st
 
     # Special case for minified documents
     if len(location_line) > 120:
-        sub_line_index, sub_line_column_num = divmod(column_num, 80)
-        num_sub_lines = (len(location_line) + 79) // 80
-        # Get only the sub-lines that are printed.
-        sub_lines_end = (
-            min(len(location_line), (sub_line_index + 2) * 80)
-            if sub_line_index >= 0
-            else len(location_line)
-        )
-        sub_lines = [location_line[i : i + 80] for i in range(0, sub_lines_end, 80)]
+        # At EOF, point just after the last character, even in a full chunk.
+        last_sub_line_index = (len(location_line) + 79) // 80 - 1
+        sub_line_index = min((column_num - 1) // 80, last_sub_line_index)
 
-        return location_str + print_prefixed_lines(
-            (f"{line_num} |", sub_lines[0]),
-            *[("|", sub_line) for sub_line in sub_lines[1 : sub_line_index + 1]],
-            ("|", "^".rjust(sub_line_column_num)),
-            (
-                "|",
-                (
-                    sub_lines[sub_line_index + 1]
-                    if sub_line_index < num_sub_lines - 1
-                    else None
-                ),
-            ),
+        # Print the first two chunks and the chunks around the location.
+        last_printed_index = min(sub_line_index + 1, last_sub_line_index)
+        printed_indices = {0, 1, *range(sub_line_index - 1, sub_line_index + 2)}
+        sub_lines: List[Tuple[str, Optional[str]]] = []
+        next_index = 0
+        for i in sorted(printed_indices):
+            if not 0 <= i <= last_printed_index:
+                continue
+            if i > next_index:
+                sub_lines.append(("", omitted_columns((i - next_index) * 80)))
+            sub_line = location_line[i * 80 : (i + 1) * 80]
+            sub_lines.append(("|" if i else f"{line_num} |", sub_line))
+            if i == sub_line_index:
+                sub_lines.append(("|", "^".rjust(column_num - i * 80)))
+            next_index = i + 1
+        return location_str + print_prefixed_lines(*sub_lines)
+
+    def get_context_line(index: int) -> str:
+        """Get a neighboring line, shortened if it is minified."""
+        line = get_line(index)
+        # Keep the first two chunks and the last.
+        return (
+            line[:160] + omitted_columns(len(line) - 240) + line[-80:]
+            if len(line) > 320
+            else line
         )
 
     return location_str + print_prefixed_lines(
-        (f"{line_num - 1} |", get_line(line_index - 1) if line_index > 0 else None),
+        (
+            f"{line_num - 1} |",
+            get_context_line(line_index - 1) if line_index > 0 else None,
+        ),
         (f"{line_num} |", location_line),
         ("|", "^".rjust(column_num)),
         (
             f"{line_num + 1} |",
-            get_line(line_index + 1) if line_index < num_lines - 1 else None,
+            get_context_line(line_index + 1) if line_index < num_lines - 1 else None,
         ),
     )
+
+
+def omitted_columns(count: int) -> str:
+    """Get the marker for the given number of omitted columns."""
+    return f"[...{count:,} columns omitted...]"
 
 
 def print_prefixed_lines(*lines: Tuple[str, Optional[str]]) -> str:
@@ -112,6 +127,6 @@ def print_prefixed_lines(*lines: Tuple[str, Optional[str]]) -> str:
     ]
     pad_len = max(len(line[0]) for line in existing_lines)
     return "\n".join(
-        prefix.rjust(pad_len) + (" " + line if line else "")
+        prefix.rjust(pad_len) + (" " + line if line else "") if prefix else line
         for prefix, line in existing_lines
     )

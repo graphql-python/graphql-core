@@ -88,10 +88,6 @@ class Source:
         line_starts = self._line_starts()
         line = bisect_right(line_starts, position)
         line_start = line_starts[line - 1] if line else 0
-        # A position between CR and LF already counts the line terminator.
-        if position > 0 and self.body.startswith("\r\n", position - 1):
-            line += 1
-            line_start = position + 1
         return SourceLocation(line + 1, position + 1 - line_start)
 
     def _line_starts(self) -> array:
@@ -113,7 +109,8 @@ class Source:
             "I" if len(body) <= 0xFFFFFFFF else "Q",
             (match.end() for match in _re_newline.finditer(body)),
         )
-        self._line_index = body, line_starts
+        # This must also work for subclasses with read-only attributes.
+        object.__setattr__(self, "_line_index", (body, line_starts))
         return line_starts
 
     def __repr__(self) -> str:
