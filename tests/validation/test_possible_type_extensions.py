@@ -111,6 +111,22 @@ def describe_validate_possible_type_extensions():
             ],
         )
 
+    def extending_unknown_type_no_suggestions():
+        assert_errors(
+            """
+            type Known
+            extend type Unknown @dummy
+            """,
+            [
+                {
+                    "message": "Cannot extend type 'Unknown'"
+                    " because it is not defined.",
+                    "locations": [(3, 25)],
+                },
+            ],
+            hide_suggestions=True,
+        )
+
     def does_not_consider_non_type_definitions():
         message = "Cannot extend type 'Foo' because it is not defined."
 

@@ -235,6 +235,13 @@ def describe_validate_known_type_names():
                 ],
             )
 
+        def unknown_type_references_inside_sdl_no_suggestions():
+            assert_sdl_errors(
+                "type Query { name: Strings }",
+                [{"message": "Unknown type 'Strings'.", "locations": [(1, 20)]}],
+                hide_suggestions=True,
+            )
+
         def does_not_consider_non_type_definitions():
             assert_sdl_errors(
                 """

@@ -154,8 +154,9 @@ def assert_sdl_validation_errors(
     sdl_str: str,
     errors: list[GraphQLError | dict[str, Any]],
     schema: GraphQLSchema | None = None,
+    hide_suggestions: bool = False,
 ) -> list[GraphQLError]:
     doc = parse(sdl_str)
-    returned_errors = validate_sdl(doc, schema, [rule])
+    returned_errors = validate_sdl(doc, schema, [rule], hide_suggestions)
     assert returned_errors == errors
     return returned_errors

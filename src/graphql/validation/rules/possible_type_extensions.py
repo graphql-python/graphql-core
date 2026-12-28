@@ -86,14 +86,16 @@ class PossibleTypeExtensionsRule(SDLValidationRule):
                     )
                 )
         else:
-            all_type_names = list(self.defined_types)
-            if self.schema:
-                all_type_names.extend(self.schema.type_map)
-            suggested_types = suggestion_list(type_name, all_type_names)
+            suggestion = ""
+            if not self.context.hide_suggestions:
+                all_type_names = list(self.defined_types)
+                if schema:
+                    all_type_names.extend(schema.type_map)
+                suggestion = did_you_mean(suggestion_list(type_name, all_type_names))
             self.report_error(
                 GraphQLError(
                     f"Cannot extend type '{type_name}' because it is not defined."
-                    + did_you_mean(suggested_types),
+                    + suggestion,
                     node.name,
                 )
             )

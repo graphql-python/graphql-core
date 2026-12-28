@@ -1392,6 +1392,21 @@ def describe_extend_schema():
             extend_schema(schema, extend_ast)
         assert str(exc_info.value) == "Unknown directive '@unknown'."
 
+    def allows_hiding_sdl_validation_suggestions():
+        schema = build_schema("type Query { name: String }")
+        extension = parse("extend type QueryXYZ { other: String }")
+        with pytest.raises(TypeError) as exc_info:
+            extend_schema(schema, extension)
+        assert str(exc_info.value) == (
+            "Cannot extend type 'QueryXYZ' because it is not defined."
+            " Did you mean 'Query'?"
+        )
+        with pytest.raises(TypeError) as exc_info:
+            extend_schema(schema, extension, hide_suggestions=True)
+        assert str(exc_info.value) == (
+            "Cannot extend type 'QueryXYZ' because it is not defined."
+        )
+
     def allows_to_disable_sdl_validation():
         schema = GraphQLSchema()
         extend_ast = parse("extend schema @unknown")

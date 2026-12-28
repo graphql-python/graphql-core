@@ -87,22 +87,21 @@ class KnownTypeNamesRule(ASTValidationRule):
             if is_sdl and type_name in standard_type_names:
                 return
 
-            suggested_types: list[str] = []
+            suggestion = ""
             if not self.context.hide_suggestions:
                 type_names = self.type_names
                 if type_names is None:
                     type_names = self.type_names = list(
                         {*self.existing_types_map, *defined_type_names}
                     )
-                suggested_types = suggestion_list(
-                    type_name,
-                    [*standard_type_names, *type_names] if is_sdl else type_names,
+                suggestion = did_you_mean(
+                    suggestion_list(
+                        type_name,
+                        [*standard_type_names, *type_names] if is_sdl else type_names,
+                    )
                 )
             self.report_error(
-                GraphQLError(
-                    f"Unknown type '{type_name}'." + did_you_mean(suggested_types),
-                    node,
-                )
+                GraphQLError(f"Unknown type '{type_name}'." + suggestion, node)
             )
 
 

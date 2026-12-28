@@ -23,6 +23,7 @@ def build_ast_schema(
     document_ast: DocumentNode,
     assume_valid: bool = False,
     assume_valid_sdl: bool = False,
+    hide_suggestions: bool = False,
 ) -> GraphQLSchema:
     """Build a GraphQL Schema from a given AST.
 
@@ -45,6 +46,8 @@ def build_ast_schema(
         skip schema validation.
     :param assume_valid_sdl: Set to ``True`` to assume the SDL document is valid and
         skip SDL validation.
+    :param hide_suggestions: Whether suggestion text should be omitted from SDL
+        validation errors.
     :returns: The schema built from the provided SDL document.
 
     Build a schema from a valid parsed SDL document:
@@ -68,7 +71,7 @@ def build_ast_schema(
     if not (assume_valid or assume_valid_sdl):
         from ..validation.validate import assert_valid_sdl
 
-        assert_valid_sdl(document_ast)
+        assert_valid_sdl(document_ast, hide_suggestions)
 
     empty_schema_kwargs = GraphQLSchemaKwargs(
         query=None,
@@ -123,6 +126,7 @@ def build_schema(
     max_lexical_tokens: int | None = None,
     max_comments: int | None = None,
     max_source_length: int | None = None,
+    hide_suggestions: bool = False,
 ) -> GraphQLSchema:
     r"""Build a GraphQLSchema directly from a source document.
 
@@ -147,6 +151,8 @@ def build_schema(
     :param max_comments: The maximum number of comments allowed within the document.
     :param max_source_length: The maximum length of the source text in code points,
         checked before lexing.
+    :param hide_suggestions: Whether suggestion text should be omitted from SDL
+        validation errors.
     :returns: The schema built from the provided SDL document.
 
     Build a schema from SDL source using the default options:
@@ -182,4 +188,5 @@ def build_schema(
         ),
         assume_valid=assume_valid,
         assume_valid_sdl=assume_valid_sdl,
+        hide_suggestions=hide_suggestions,
     )

@@ -58,16 +58,15 @@ class KnownArgumentNamesOnDirectivesRule(ASTValidationRule):
             for arg_node in directive_node.arguments:
                 arg_name = arg_node.name.value
                 if arg_name not in known_args:
-                    suggestions = (
-                        []
+                    suggestion = (
+                        ""
                         if self.context.hide_suggestions
-                        else suggestion_list(arg_name, list(known_args))
+                        else did_you_mean(suggestion_list(arg_name, list(known_args)))
                     )
                     self.report_error(
                         GraphQLError(
                             f"Unknown argument '{arg_name}'"
-                            f" on directive '@{directive_name}'."
-                            + did_you_mean(suggestions),
+                            f" on directive '@{directive_name}'." + suggestion,
                             arg_node,
                         )
                     )

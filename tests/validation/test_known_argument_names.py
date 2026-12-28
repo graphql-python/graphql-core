@@ -398,6 +398,24 @@ def describe_validate_known_argument_names():
                 ],
             )
 
+        def misspelled_arg_name_is_reported_on_sdl_directive_no_suggestions():
+            assert_sdl_errors(
+                """
+                type Query {
+                  foo: String @test(agr: "")
+                }
+
+                directive @test(arg: String) on FIELD_DEFINITION
+                """,
+                [
+                    {
+                        "message": "Unknown argument 'agr' on directive '@test'.",
+                        "locations": [(3, 37)],
+                    },
+                ],
+                hide_suggestions=True,
+            )
+
         def unknown_arg_on_standard_directive():
             assert_sdl_errors(
                 """

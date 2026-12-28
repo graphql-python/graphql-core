@@ -91,6 +91,7 @@ def extend_schema(
     document_ast: DocumentNode,
     assume_valid: bool = False,
     assume_valid_sdl: bool = False,
+    hide_suggestions: bool = False,
 ) -> GraphQLSchema:
     """Extend the schema with extensions from a given document.
 
@@ -115,6 +116,8 @@ def extend_schema(
         skip schema validation.
     :param assume_valid_sdl: Set to ``True`` to assume the SDL extension is valid and
         skip SDL validation.
+    :param hide_suggestions: Whether suggestion text should be omitted from SDL
+        validation errors.
     :returns: A new schema with the extensions and definitions applied.
 
     Extend a schema with new fields and types:
@@ -161,7 +164,7 @@ def extend_schema(
     if not (assume_valid or assume_valid_sdl):
         from ..validation.validate import assert_valid_sdl_extension
 
-        assert_valid_sdl_extension(document_ast, schema)
+        assert_valid_sdl_extension(document_ast, schema, hide_suggestions)
 
     schema_kwargs = schema.to_kwargs()
     extended_kwargs = ExtendSchemaImpl.extend_schema_args(
