@@ -42,6 +42,8 @@ from graphql.type import (
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
+    assert_interface_type,
+    assert_object_type,
 )
 
 from ...fixtures import cleanup, no_leftovers
@@ -1485,6 +1487,55 @@ def describe_execute_stream_directive():
         await wait_for(anext(results), 1)
         await wait_for(results.aclose(), 1)
         await nested.check_all_closed()
+
+    @pytest.mark.parametrize("ticks", range(5))
+    @pytest.mark.parametrize("kind", ["coroutine", "future"])
+    @pytest.mark.parametrize("late", ["value", "list item", "type", "type check"])
+    async def leaves_no_leftovers_when_items_are_discarded_early(late, kind, ticks):
+        item_schema = build_schema(
+            """
+            interface Named { name: String }
+            type User implements Named { name: String }
+            type Item { user: User users: [User] named: Named }
+            type Query { items: [Item] }
+            """
+        )
+        user_type = assert_object_type(item_schema.type_map["User"])
+        named_type = assert_interface_type(item_schema.type_map["Named"])
+        user = {"name": "Luke"}
+
+        async def coroutine():
+            await Event().wait()
+
+        def deliver(*_args):
+            return ensure_future(coroutine()) if kind == "future" else coroutine()
+
+        field = "user"
+        item: dict[str, Any] = {"user": user}
+        if late == "value":
+            item = {"user": deliver}
+        elif late == "list item":
+            field, item = "users", {"users": lambda _info: [deliver(), deliver()]}
+        elif late == "type":
+            field, item = "named", {"named": user}
+            named_type.resolve_type = deliver
+        else:
+            user_type.is_type_of = deliver
+
+        selections = f"{field} {{ name }} again: {field} {{ name }}"
+        result = experimental_execute_incrementally(
+            item_schema,
+            parse(f"{{ items @stream {{ {selections} }} }}"),
+            {"items": [item, item]},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            for _ in range(ticks):
+                await sleep(0)
+            await wait_for(result.subsequent_results.aclose(), 1)
+            for _ in range(20):
+                await sleep(0)
 
     async def closes_nested_streams_when_an_item_fails():
         nested = NestedStreams()
