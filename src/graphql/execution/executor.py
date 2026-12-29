@@ -182,7 +182,10 @@ class CollectedErrors:
     For internal use only.
     """
 
-    __slots__ = "_error_positions", "_errors", "_last_live_parent"
+    __slots__ = "_error_positions", "_errors", "_last_live_parent", "ended"
+
+    ended: bool
+    """Whether the execution collecting these errors has ended or been aborted."""
 
     _error_positions: set[Path | None] | None
     _last_live_parent: Path | None
@@ -192,6 +195,7 @@ class CollectedErrors:
         self._error_positions = None
         self._last_live_parent = None
         self._errors = []
+        self.ended = False
 
     @property
     def errors(self) -> list[GraphQLError]:
@@ -1482,9 +1486,11 @@ class Executor(Generic[TContext]):
         """Close all async lists that are still being completed.
 
         When the execution ends, these can only be lists that have been discarded.
+        Lists that are still delivered after that will be closed immediately.
 
         :meta private:
         """
+        self.collected_errors.ended = True
         pending_lists = self.pending_lists
         if pending_lists:
             error = RuntimeError("Aborted!")
@@ -1998,6 +2004,8 @@ class Executor(Generic[TContext]):
                 self.pending_lists = {pending_list: None}
             else:
                 pending_lists[pending_list] = None
+            if self.collected_errors.ended:
+                pending_list.stop(RuntimeError("Aborted!"))
 
             return self.complete_async_iterator_value(
                 item_type,

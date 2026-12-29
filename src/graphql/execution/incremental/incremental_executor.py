@@ -181,6 +181,13 @@ class CollectedIncrementalWork:
         self.streams = []
 
 
+class MemoizedExecutionPlans(NamedTuple):
+    """Execution plans memoized by the original grouped field set."""
+
+    initial: RefMap[GroupedFieldSet, ExecutionPlan]
+    deferred: RefMap[GroupedFieldSet, list[tuple[DeferUsageSet, ExecutionPlan]]]
+
+
 class IncrementalExecutor(Executor[DeliveryGroupMap]):
     """Executor supporting incremental delivery via ``@defer`` and ``@stream``.
 
@@ -201,10 +208,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         self.defer_usage_set = None
         self.incremental_work = None
         # Execution plan memoization shared with all sub-executors
-        self._initial_execution_plans: RefMap[GroupedFieldSet, ExecutionPlan] = RefMap()
-        self._deferred_execution_plans: RefMap[
-            GroupedFieldSet, list[tuple[DeferUsageSet, ExecutionPlan]]
-        ] = RefMap()
+        self._execution_plans = MemoizedExecutionPlans(RefMap(), RefMap())
 
     def create_sub_executor(
         self, defer_usage_set: DeferUsageSet | None = None
@@ -339,7 +343,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         self, original_grouped_field_set: GroupedFieldSet
     ) -> ExecutionPlan:
         """Build a memoized execution plan for the root fields."""
-        execution_plans = self._initial_execution_plans
+        execution_plans = self._execution_plans.initial
         execution_plan = execution_plans.get(original_grouped_field_set)
         if execution_plan is None:
             execution_plan = build_execution_plan(original_grouped_field_set)
@@ -404,7 +408,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         defer_usage_set = self.defer_usage_set
         if defer_usage_set is None:
             return self.build_root_execution_plan(original_grouped_field_set)
-        execution_plans = self._deferred_execution_plans
+        execution_plans = self._execution_plans.deferred
         planned = execution_plans.get(original_grouped_field_set)
         if planned is None:
             planned = []

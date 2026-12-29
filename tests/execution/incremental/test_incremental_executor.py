@@ -85,6 +85,11 @@ def parked_execution_group(executor: IncrementalExecutor) -> ExecutionGroup:
 
 
 def describe_incremental_executor():
+    def has_few_enough_attributes_for_fast_access():
+        # CPython shares the attribute names of all instances of a class only if there
+        # are at most 30 of them; otherwise every attribute access would be slower.
+        assert len(vars(build_executor("{ echo }"))) < 30
+
     def rejects_defer_on_subscription_root_fields():
         result = experimental_execute_incrementally(
             schema, parse("subscription { ... @defer { echo } }")

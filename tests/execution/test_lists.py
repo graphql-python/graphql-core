@@ -897,7 +897,7 @@ def describe_execute_accepts_async_iterables_as_list_value():
 
             async def other():
                 await (Event().wait() if other_item == "pending" else sleep(0.001))
-                raise RuntimeError("other failed")
+                raise RuntimeError("other failed")  # pragma: no cover
 
             second_pull = Event()
             with no_leftovers():

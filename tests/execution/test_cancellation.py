@@ -1824,6 +1824,52 @@ def describe_execute_cancellation():
             assert await wait_for(task, 1) == ({"items": ["item"]}, None)
         assert (items.pulls, items.closed) == (2, 0)
 
+    async def closes_an_async_list_that_is_delivered_after_the_execution_has_ended():
+        async def late_row() -> Any:
+            await delivery.wait()
+            return row
+
+        delivery, finished = Event(), Event()
+        row = PendingSource(1, 2)
+        with no_leftovers():
+            result = execute(
+                build_schema("type Query { rows: [[Int!]!] }"),
+                parse("{ rows }"),
+                {"rows": [late_row(), None]},
+                hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+            )
+            assert result == (
+                {"rows": None},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Query.rows.",
+                        "locations": [(1, 3)],
+                        "path": ["rows", 1],
+                    }
+                ],
+            )
+            delivery.set()
+            await wait_for(finished.wait(), 1)
+        assert (row.pulls, row.closed) == (0, 1)
+
+    async def completes_async_lists_of_subscription_events_after_an_event_has_ended():
+        async def items(_info):
+            yield "item"
+
+        executor = Executor.build(
+            build_schema(
+                "type Query { noop: String } type Subscription { items: [String] }"
+            ),
+            parse("subscription { items }"),
+        )
+        assert isinstance(executor, Executor)
+        for _ in range(3):
+            executor = executor.build_per_event_executor({"items": items})
+            result = executor.execute_operation()
+            assert isinstance(result, Awaitable)
+            assert await wait_for(result, 1) == ({"items": ["item"]}, None)
+
     async def closes_a_pending_async_list_when_an_anyio_cancel_scope_expires():
         items = PendingSource("item")
         with no_leftovers():
@@ -1929,15 +1975,17 @@ def describe_execute_cancellation():
             reason="cancellation requests are not counted before Python 3.11",
         )
         @pytest.mark.parametrize("stop_first", [False, True])
-        @pytest.mark.parametrize("swallow", [False, True])
-        async def keeps_a_cancellation_from_outside(stop_first, swallow):
+        @pytest.mark.parametrize("source_outcome", ["cancelled", "ends", "fails"])
+        async def keeps_a_cancellation_from_outside(stop_first, source_outcome):
             class Source(PendingSource):
                 async def __anext__(self) -> Any:
                     try:
                         return await super().__anext__()
                     except CancelledError:
-                        if swallow:
+                        if source_outcome == "ends":
                             raise StopAsyncIteration from None
+                        if source_outcome == "fails":
+                            raise RuntimeError("source failed") from None
                         raise
 
             items = Source()
