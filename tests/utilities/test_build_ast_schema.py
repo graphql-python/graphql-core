@@ -1102,6 +1102,15 @@ def describe_schema_builder():
             build_schema(sdl)
         assert str(exc_info.value) == "Unknown directive '@unknown'."
 
+    def allows_hiding_sdl_validation_suggestions():
+        sdl = "type Query { name: String } schema { query: QueryXYZ }"
+        with raises(TypeError) as exc_info:
+            build_schema(sdl)
+        assert str(exc_info.value) == "Unknown type 'QueryXYZ'. Did you mean 'Query'?"
+        with raises(TypeError) as exc_info:
+            build_schema(sdl, hide_suggestions=True)
+        assert str(exc_info.value) == "Unknown type 'QueryXYZ'."
+
     def allows_to_disable_sdl_validation():
         sdl = """
             type Query {

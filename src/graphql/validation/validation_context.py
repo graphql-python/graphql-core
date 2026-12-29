@@ -387,6 +387,7 @@ class SDLValidationContext(ASTValidationContext):
     :param ast: SDL document AST being validated.
     :param schema: Schema being extended, if any.
     :param on_error: Callback invoked for each validation error.
+    :param hide_suggestions: Omit suggestions from error messages.
 
     >>> from graphql import build_schema, parse
     >>> from graphql.validation import SDLValidationContext
@@ -407,14 +408,16 @@ class SDLValidationContext(ASTValidationContext):
         ast: DocumentNode,
         schema: Optional[GraphQLSchema],
         on_error: Callable[[GraphQLError], None],
+        hide_suggestions: bool = False,
     ) -> None:
         super().__init__(ast, on_error)
         self.schema = schema
+        self._hide_suggestions = hide_suggestions
 
     @property
     def hide_suggestions(self) -> bool:
         """Whether suggestions should be omitted from validation errors."""
-        return False
+        return self._hide_suggestions
 
 
 class ValidationContext(ASTValidationContext):

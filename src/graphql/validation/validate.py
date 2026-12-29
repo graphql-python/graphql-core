@@ -283,13 +283,16 @@ def validate_sdl(
     document_ast: DocumentNode,
     schema_to_extend: Optional[GraphQLSchema] = None,
     rules: Optional[Collection[Type[ASTValidationRule]]] = None,
+    hide_suggestions: bool = False,
 ) -> List[GraphQLError]:
     """Validate an SDL document.
 
     For internal use only.
     """
     errors: List[GraphQLError] = []
-    context = SDLValidationContext(document_ast, schema_to_extend, errors.append)
+    context = SDLValidationContext(
+        document_ast, schema_to_extend, errors.append, hide_suggestions
+    )
     if rules is None:
         rules = specified_sdl_rules
     visitors = [rule(context) for rule in rules]
@@ -297,25 +300,29 @@ def validate_sdl(
     return errors
 
 
-def assert_valid_sdl(document_ast: DocumentNode) -> None:
+def assert_valid_sdl(
+    document_ast: DocumentNode, hide_suggestions: bool = False
+) -> None:
     """Assert document is valid SDL.
 
     Utility function which asserts a SDL document is valid by throwing an error if it
     is invalid.
     """
-    errors = validate_sdl(document_ast)
+    errors = validate_sdl(document_ast, hide_suggestions=hide_suggestions)
     if errors:
         raise TypeError("\n\n".join(error.message for error in errors))
 
 
 def assert_valid_sdl_extension(
-    document_ast: DocumentNode, schema: GraphQLSchema
+    document_ast: DocumentNode,
+    schema: GraphQLSchema,
+    hide_suggestions: bool = False,
 ) -> None:
     """Assert document is a valid SDL extension.
 
     Utility function which asserts a SDL document is valid by throwing an error if it
     is invalid.
     """
-    errors = validate_sdl(document_ast, schema)
+    errors = validate_sdl(document_ast, schema, hide_suggestions=hide_suggestions)
     if errors:
         raise TypeError("\n\n".join(error.message for error in errors))

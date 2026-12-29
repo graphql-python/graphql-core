@@ -79,10 +79,14 @@ class PossibleTypeExtensionsRule(SDLValidationRule):
                     )
                 )
         else:
-            suggested_types = suggestion_list(
-                type_name,
-                chain(self.defined_types, schema.type_map if schema else ()),
-                self.context.suggestion_budget,
+            suggested_types = (
+                []
+                if self.context.hide_suggestions
+                else suggestion_list(
+                    type_name,
+                    chain(self.defined_types, schema.type_map if schema else ()),
+                    self.context.suggestion_budget,
+                )
             )
             self.report_error(
                 GraphQLError(
