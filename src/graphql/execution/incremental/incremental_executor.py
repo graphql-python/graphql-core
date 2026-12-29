@@ -684,6 +684,11 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                         raw_error, to_nodes(field_details_list), stream_path.as_list()
                     ) from raw_error
 
+                if queue.is_aborted():
+                    # the source has yielded although the pull has been cancelled
+                    self.discard_value(item_type, item)
+                    return
+
                 item_path = stream_path.add_key(index, None)
 
                 sub_executor = self.create_sub_executor()

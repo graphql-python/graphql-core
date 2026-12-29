@@ -163,6 +163,39 @@ def modified_args(args: dict[str, Any], **modifications: Any) -> dict[str, Any]:
     return args | modifications
 
 
+async def cancel_stream_during_pull(
+    late_outcome: Any, hooks: ExecutionHooks | None = None
+) -> None:
+    """Close the response stream while an item is pulled that is then yielded late"""
+    started = Event()
+
+    class Source:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            started.set()
+            try:
+                await Event().wait()
+            except CancelledError:
+                if isinstance(late_outcome, Exception):
+                    raise late_outcome from None
+                return late_outcome
+
+    result = experimental_execute_incrementally(
+        schema,
+        parse("{ scalarList @stream }"),
+        {"scalarList": Source()},
+        enable_early_execution=True,
+        hooks=hooks,
+    )
+    assert isinstance(result, Awaitable)
+    result = await wait_for(result, 1)
+    assert isinstance(result, ExperimentalIncrementalExecutionResults)
+    await wait_for(started.wait(), 1)
+    await wait_for(result.subsequent_results.aclose(), 1)
+
+
 def describe_execute_stream_directive():
     """Execute: stream directive"""
 
@@ -1179,6 +1212,45 @@ def describe_execute_stream_directive():
             {"friendList": Source()},
         )
         assert calls == {"anext": 0, "aclose": 1}
+
+    async def waits_for_an_outstanding_stream_pull_and_its_item_after_cancellation():
+        release, finished = Event(), Event()
+        events: list[str] = []
+
+        async def item():
+            await release.wait()
+            events.append("settled")
+
+        def async_work_finished(_info):
+            events.append("finished")
+            finished.set()
+
+        with no_leftovers():
+            await cancel_stream_during_pull(
+                item(), ExecutionHooks(async_work_finished=async_work_finished)
+            )
+            for _ in range(5):
+                await sleep(0)
+            assert events == []
+            release.set()
+            await wait_for(finished.wait(), 1)
+        assert events == ["settled", "finished"]
+
+    async def observes_an_item_yielded_after_stream_cancellation():
+        observed = Event()
+
+        async def item():
+            observed.set()
+
+        with no_leftovers():
+            await cancel_stream_during_pull(item())
+            await wait_for(observed.wait(), 1)
+            await sleep(0)
+
+    async def ignores_how_the_source_ends_after_stream_cancellation():
+        with no_leftovers():
+            await cancel_stream_during_pull(StopAsyncIteration())
+            await cancel_stream_during_pull(RuntimeError("late failure"))
 
     async def does_not_execute_early_by_default_when_streaming_async_iterable():
         """Does not execute early if unspecified, when streaming from async iterable"""

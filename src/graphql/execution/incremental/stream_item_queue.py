@@ -99,6 +99,8 @@ class StreamItemQueue:
         try:
             await self._produce(self)
         except Exception as error:
+            if self._aborted:
+                return  # the source failed while it was being cancelled
             # settle the pending item futures and clean up the source
             # before delivering the failure
             self._aborted = True
@@ -111,6 +113,8 @@ class StreamItemQueue:
             self._producer_parked = True  # may park on the full queue
             await entries.put(_ErrorEntry(error))
         else:
+            if self._aborted:
+                return  # the source ignored that it was being cancelled
             self._finished = True
             self._producer_parked = True  # may park on the full queue
             await entries.put(_END)
@@ -179,6 +183,10 @@ class StreamItemQueue:
     def is_stopped(self) -> bool:
         """Check whether the stream is known to have stopped normally."""
         return self._stopped
+
+    def is_aborted(self) -> bool:
+        """Check whether the stream has been aborted or has failed."""
+        return self._aborted
 
     def abort(self, reason: BaseException | None = None) -> Awaitable[None] | None:
         """Abort the stream with an optional reason.

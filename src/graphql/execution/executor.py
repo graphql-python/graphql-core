@@ -1318,9 +1318,7 @@ class Executor(Generic[TContext]):
             try:
                 await wait({task, abort}, return_when=FIRST_COMPLETED)
             except CancelledError:
-                task.cancel()
-                with suppress(BaseException):
-                    await task
+                await self.cancel_and_discard(task, on_discard, discard_type)
                 raise
             finally:
                 if not abort.done():
@@ -1329,17 +1327,37 @@ class Executor(Generic[TContext]):
                 return task.result()
         # The abort signal fired (possibly in the same tick the task settled);
         # discard any task result and reject with the abort reason.
-        task.cancel()
-        try:
-            discarded = await task
-        except BaseException:  # noqa: S110
-            pass
-        else:
-            if on_discard is not None:
-                on_discard(discarded)
-            elif discard_type is not None:
-                self.discard_value(discard_type, discarded)
+        await self.cancel_and_discard(task, on_discard, discard_type)
         raise self.abort_error()
+
+    async def cancel_and_discard(
+        self,
+        task: Future[T],
+        on_discard: Callable[[T], Any] | None,
+        discard_type: GraphQLOutputType | None,
+    ) -> None:
+        """Cancel a task and discard the value if it still produces one.
+
+        :meta private:
+        """
+
+        def discard(task: Future[T]) -> None:
+            if task.cancelled() or task.exception() is not None:
+                return
+            if on_discard is not None:
+                on_discard(task.result())
+            elif discard_type is not None:
+                self.discard_value(discard_type, task.result())
+
+        task.cancel()
+        if task.done():
+            discard(task)
+            return
+        # Use a callback, since the value would be lost here if we were cancelled
+        # when the task has just finished.
+        task.add_done_callback(discard)
+        with suppress(BaseException):
+            await task
 
     def abort_error(self) -> Exception:
         """Return the exception to raise when execution has been aborted.
@@ -1611,14 +1629,19 @@ class Executor(Generic[TContext]):
         # keep a reference to the task so that it is not garbage collected
         self.async_work_finished_hook_task = ensure_future(wait_and_run_hook())
 
-    def cancellable_iterable(self, iterable: AsyncIterable[T]) -> AsyncIterable[T]:
+    def cancellable_iterable(
+        self,
+        iterable: AsyncIterable[T],
+        item_type: GraphQLOutputType | None = None,
+    ) -> AsyncIterable[T]:
         """Wrap an async iterable so pending iteration is cancelled on abort.
 
         When the abort signal is triggered, any pending ``__anext__`` call returns
         immediately by raising the abort reason. This mirrors the JavaScript
         ``cancellableIterable``; GraphQL-core needs no ``AbortSignalListener``
         class since ``with_abort_signal()`` already provides the cancellation
-        mechanism.
+        mechanism. An item that is still yielded after the abort is discarded
+        following the given ``item_type``.
 
         :meta private:
         """
@@ -1632,7 +1655,7 @@ class Executor(Generic[TContext]):
                 return self
 
             def __anext__(self) -> Awaitable[T]:
-                return with_abort_signal(iterator.__anext__())
+                return with_abort_signal(iterator.__anext__(), None, item_type)
 
             async def aclose(self) -> None:
                 aclose = getattr(iterator, "aclose", None)
@@ -1809,7 +1832,12 @@ class Executor(Generic[TContext]):
                     ) from raw_error
 
                 if pending_list.error is not None:
+                    # the source has yielded although the pull has been cancelled
+                    self.discard_value(item_type, item)
                     raise pending_list.error  # noqa: TRY301
+                if cancelling is not None and cancelling() > cancelled_before:
+                    self.discard_value(item_type, item)
+                    raise CancelledError  # noqa: TRY301
 
                 if is_awaitable(item):
                     append_completed(
@@ -1896,7 +1924,7 @@ class Executor(Generic[TContext]):
         item_type = return_type.of_type
 
         if self.is_async_iterable(result):
-            async_iterator = self.cancellable_iterable(result).__aiter__()
+            async_iterator = self.cancellable_iterable(result, item_type).__aiter__()
 
             pending_list = PendingList(self, async_iterator)
             pending_lists = self.pending_lists

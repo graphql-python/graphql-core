@@ -135,6 +135,61 @@ class PendingSource:
         self.pending.set_exception(StopAsyncIteration())
 
 
+class LateSource(PendingSource):
+    """An async iterator that yields a late item when its pending pull is cancelled."""
+
+    def __init__(self, late_item: Any) -> None:
+        super().__init__()
+        self.late_item = late_item
+
+    async def __anext__(self) -> Any:
+        try:
+            return await super().__anext__()
+        except CancelledError:
+            return self.late_item
+
+
+async def expect_pending_list_cleanup(cause: str) -> None:
+    observed = Event()
+
+    async def late_item() -> str:
+        observed.set()
+        raise RuntimeError("late item")
+
+    controller = AbortController()
+    items = LateSource(late_item())
+
+    async def required(_info) -> str:
+        await items.pulling.wait()
+        if cause == "sibling failure":
+            raise RuntimeError("required")
+        controller.abort()
+        return "ok"
+
+    with no_leftovers():
+        result = execute(
+            build_schema("type Query { items: [String!] required: String! }"),
+            parse("{ items required }"),
+            {"items": items, "required": required},
+            abort_signal=controller.signal if cause != "sibling failure" else None,
+        )
+        assert isinstance(result, Awaitable)
+        if cause == "sibling failure":
+            assert await wait_for(result, 1) == (
+                None,
+                [{"message": "required", "locations": [(1, 9)], "path": ["required"]}],
+            )
+        else:
+            with pytest.raises(
+                AbortedGraphQLExecutionError, match="This operation was aborted"
+            ):
+                await wait_for(result, 1)
+        await wait_for(observed.wait(), 1)
+        for _ in range(3):
+            await sleep(0)
+    assert (items.pulls, items.closed) == (1, 1)
+
+
 async def expect_late_list_tracked(source: str) -> None:
     loop = get_running_loop()
     late: Future[Any] = loop.create_future()
@@ -1498,6 +1553,16 @@ def describe_execute_cancellation():
         with pytest.raises(AbortError, match="This operation was aborted"):
             await anext(subscription)
 
+    @pytest.mark.skipif(
+        sys.version_info < (3, 11),
+        reason="a cancellation swallowed by the source is not noticed before 3.11",
+    )
+    async def closes_a_pending_async_list_and_observes_late_item_after_sibling_fails():
+        await expect_pending_list_cleanup("sibling failure")
+
+    async def closes_a_pending_async_list_and_observes_late_item_after_external_abort():
+        await expect_pending_list_cleanup("external abort")
+
     async def closes_a_discarded_list_when_its_deferred_group_ends():
         items = PendingSource()
         other = get_running_loop().create_future()
@@ -1573,6 +1638,66 @@ def describe_execute_cancellation():
                 await wait_for(result, 1)
             await wait_for(finished.wait(), 1)
         assert (source.pulls, source.closed) == (0, 1)
+
+    async def skips_child_fields_when_a_pending_list_pull_cancels_execution():
+        controller = AbortController()
+
+        async def todos(_info):
+            controller.abort()
+            yield {"id": must_not_be_called}
+
+        result = execute(
+            build_schema("type Query { todos: [Todo] } type Todo { id: ID }"),
+            parse("{ todos { id } }"),
+            {"todos": todos},
+            abort_signal=controller.signal,
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            with pytest.raises(
+                AbortedGraphQLExecutionError, match="This operation was aborted"
+            ):
+                await wait_for(result, 1)
+            await sleep(0)
+
+    async def waits_for_an_outstanding_list_pull_after_cancellation():
+        class Source(PendingSource):
+            async def __anext__(self) -> Any:
+                try:
+                    return await super().__anext__()
+                finally:
+                    await cleaned_up.wait()
+                    events.append("pulled")
+
+        controller = AbortController()
+        cleaned_up, finished = Event(), Event()
+        events: list[str] = []
+        items = Source()
+
+        def async_work_finished(_info) -> None:
+            events.append("finished")
+            finished.set()
+
+        result = execute(
+            schema,
+            parse("{ todo { items } }"),
+            {"todo": {"items": items}},
+            abort_signal=controller.signal,
+            hooks=ExecutionHooks(async_work_finished=async_work_finished),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            await wait_for(items.pulling.wait(), 1)
+            controller.abort()
+            with pytest.raises(AbortedGraphQLExecutionError):
+                await wait_for(task, 1)
+            for _ in range(5):
+                await sleep(0)
+            assert events == []
+            cleaned_up.set()
+            await wait_for(finished.wait(), 1)
+        assert events == ["pulled", "finished"]
 
     async def closes_a_pending_async_list_when_a_sibling_fails():
         items = PendingSource("item")
@@ -1770,14 +1895,7 @@ def describe_execute_cancellation():
                     await wait_for(task, 1)
 
         async def stops_even_if_the_source_ignores_the_cancellation():
-            class Source(PendingSource):
-                async def __anext__(self) -> Any:
-                    try:
-                        return await super().__anext__()
-                    except CancelledError:
-                        return "late"
-
-            items = Source()
+            items = LateSource("late")
             with no_leftovers():
                 executor, task = await _start(items)
                 executor.abort()
