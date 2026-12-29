@@ -1243,8 +1243,9 @@ class Executor(Generic[TContext]):
         # Get the resolve function, regardless of if its result is normal or abrupt
         # (error).
         try:
-            # Build a dictionary of arguments from the field.arguments AST, using the
-            # variables scope to fulfill any variable references.
+            # TODO: Document that resolvers should treat arguments and all nested
+            # values, including custom scalar values, as read-only because field
+            # argument coercion may be memoized in the future.
             args = (
                 get_argument_values(
                     field_def,

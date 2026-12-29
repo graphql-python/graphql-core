@@ -73,6 +73,120 @@ def all_maps(value: Any) -> list[Any]:
 
 
 def describe_execute_handles_basic_execution_tasks():
+    def coerces_a_custom_scalar_literal_for_each_field_invocation():
+        coercions = 0
+
+        def coerce_input_literal(_node, *_args):
+            nonlocal coercions
+            coercions += 1
+            return coercions
+
+        counted = GraphQLScalarType(
+            "Counted",
+            coerce_input_value=lambda value: value,
+            coerce_input_literal=coerce_input_literal,
+        )
+        item = GraphQLObjectType(
+            "Item",
+            {
+                "value": GraphQLField(
+                    GraphQLInt,
+                    {"n": GraphQLArgument(counted)},
+                    resolve=lambda _source, _info, n: n,
+                )
+            },
+        )
+        schema = GraphQLSchema(
+            GraphQLObjectType(
+                "Query", {"item": GraphQLField(item, resolve=lambda *_args: {})}
+            )
+        )
+        document = parse(
+            """
+            { left: item { ...Value } right: item { ...Value } }
+            fragment Value on Item { value(n: 1) }
+            """
+        )
+        assert execute_sync(schema, document) == (
+            {"left": {"value": 1}, "right": {"value": 2}},
+            None,
+        )
+
+    def reports_a_field_argument_coercion_error_at_each_response_path():
+        schema = build_schema("type Query { items: [Query] value(ns: [Int!]): Int }")
+        document = parse("query ($n: Int = 1) { items { value(ns: [$n]) } }")
+        root_value = {"items": [{"value": 1}, {"value": 2}]}
+
+        errors = execute_sync(
+            schema, document, root_value, variable_values={"n": None}
+        ).errors
+        assert errors
+        assert [error.path for error in errors] == [
+            ["items", 0, "value"],
+            ["items", 1, "value"],
+        ]
+        assert isinstance(errors[0].original_error, Exception)
+        assert errors[1].original_error is not errors[0].original_error
+
+        assert execute_sync(schema, document, root_value) == (
+            {"items": [{"value": 1}, {"value": 2}]},
+            None,
+        )
+
+    def uses_the_concrete_field_definition_for_argument_defaults():
+        schema = build_schema(
+            """
+            interface Item { value(n: Int): Int }
+            type A implements Item { value(n: Int = 1): Int }
+            type B implements Item { value(n: Int = 2): Int }
+            type Query { items: [Item] }
+            """
+        )
+
+        def value(_info, n):
+            return n
+
+        root_value = {
+            "items": [
+                {"__typename": "A", "value": value},
+                {"__typename": "B", "value": value},
+            ]
+        }
+        assert execute_sync(schema, parse("{ items { value } }"), root_value) == (
+            {"items": [{"value": 1}, {"value": 2}]},
+            None,
+        )
+
+    def gives_each_list_item_its_own_field_arguments():
+        schema = build_schema("type Query { items: [Query] value(n: Int): Int }")
+
+        def value(_info, **args):
+            args["n"] += 1
+            return args["n"]
+
+        item = {"value": value}
+        assert execute_sync(
+            schema, parse("{ items { value(n: 10) } }"), {"items": [item, item]}
+        ) == ({"items": [{"value": 11}, {"value": 11}]}, None)
+
+    def coerces_a_list_literal_per_item_in_each_fragment_variable_scope():
+        schema = build_schema("type Query { items: [Query] value(ns: [Int]): Int }")
+        document = parse(
+            """
+            { left: items { ...Value(n: 1) } right: items { ...Value(n: 2) } }
+            fragment Value($n: Int) on Query { value(ns: [$n]) }
+            """,
+            experimental_fragment_arguments=True,
+        )
+        item = {"value": lambda _info, ns: ns.pop(0)}
+        assert execute_sync(schema, document, {"items": [item, item]}) == (
+            {
+                "left": [{"value": 1}, {"value": 1}],
+                "right": [{"value": 2}, {"value": 2}],
+            },
+            None,
+        )
+
     def accepts_positional_arguments():
         schema = GraphQLSchema(
             GraphQLObjectType(
