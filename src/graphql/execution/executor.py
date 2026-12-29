@@ -2396,9 +2396,6 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
-        # This is specified as a simple map, however we're optimizing the path
-        # where the list contains no awaitable routine objects by avoiding creating
-        # another awaitable object.
         is_awaitable = self.is_awaitable
         complete_list_item_value = self.complete_list_item_value
         complete_awaitable_list_item_value = self.complete_awaitable_list_item_value
@@ -2495,6 +2492,7 @@ class Executor(Generic[TContext]):
                 self.settle_in_background(maybe_awaitables, cancellable=True)
             raise
 
+        # Return the list directly if every collected item completed synchronously.
         if not awaitable_indices:
             return completed_results
 
