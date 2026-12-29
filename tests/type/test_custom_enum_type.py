@@ -180,3 +180,10 @@ def describe_custom_enum_types_with_support_for_hiding_suggestions():
             "Value 'REDD' does not exist in 'E' enum."
             " Did you mean the enum value 'RED'?"
         ]
+
+    def supports_methods_replaced_on_an_instance():
+        color = GraphQLEnumType("Color", {"RED": 1})
+        color.parse_value = lambda value: value.lower()  # type: ignore
+        color.parse_literal = lambda node: node.value.lower()  # type: ignore
+        assert coerce_input_value("RED", color) == "red"
+        assert value_from_ast(parse_value("RED"), color) == "red"
