@@ -145,6 +145,46 @@ async def close_queue(
 
 
 def describe_work_queue():
+    async def cancels_a_shared_task_when_its_only_registered_group_fails():
+        group = Group(name="group")
+        missing = Group(name="missing")
+
+        async def never() -> Any:
+            await Event().wait()
+
+        def fail() -> Any:
+            raise RuntimeError("group failed")
+
+        on_abort = Spy(lambda _reason: None)
+        shared_task = WorkTask([group, missing], Computation(never, on_abort))
+        await wait_for(
+            collect_work_run(
+                Work(groups=[group], tasks=[shared_task, make_task([group], fail)])
+            ),
+            1,
+        )
+        assert on_abort.call_count == 1
+
+    async def cancels_shared_work_once_when_the_queue_is_closed():
+        groups = [Group(name="first"), Group(name="second")]
+        stream = Stream(FakeStreamQueue())
+
+        async def never() -> Any:
+            await Event().wait()
+
+        slow_tasks = [make_task([group], never) for group in groups]
+        shared_task = make_task(groups, "shared", Work(streams=[stream]))
+        work_queue = WorkQueue(Work(groups=groups, tasks=[shared_task, *slow_tasks]))
+        next_batch = ensure_future(anext(work_queue.events()))
+        for _ in range(3):
+            await sleep(0)
+        assert not next_batch.done()  # the result of the shared task is buffered
+        await wait_for(close_queue(work_queue), 1)
+        with pytest.raises(StopAsyncIteration):
+            await wait_for(next_batch, 1)
+        assert isinstance(stream.queue, FakeStreamQueue)
+        assert stream.queue.aborted_with == [None]
+
     async def cancels_a_primed_task_discovered_after_its_parent_group_was_removed():
         parent = Group(name="parent")
         child = Group(parent, name="child")

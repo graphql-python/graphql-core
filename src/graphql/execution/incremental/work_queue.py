@@ -199,13 +199,24 @@ WorkQueueEvent: TypeAlias = (
 )
 
 
+class _TaskRegistration:
+    """The number of live groups to which a task belongs, shared by these groups."""
+
+    __slots__ = ("remaining_groups",)
+
+    remaining_groups: int
+
+    def __init__(self) -> None:
+        self.remaining_groups = 0
+
+
 class _GroupNode:
     """Bookkeeping for a group in the work graph."""
 
     __slots__ = "child_groups", "pending", "tasks"
 
     child_groups: list[Group]
-    tasks: dict[WorkTask, None]  # used as ordered set
+    tasks: dict[WorkTask, _TaskRegistration]
     pending: int
 
     def __init__(self) -> None:
@@ -310,7 +321,7 @@ class WorkQueue:
             # defensive guard mirroring the JS version; while pending groups are
             # never cancelled twice, their nodes always exist
             if group_node:  # pragma: no branch
-                for task in group_node.tasks:
+                for task in list(group_node.tasks):
                     cleanups.extend(self._cancel_task(task, reason))
                 for child_group in group_node.child_groups:
                     cancel_group(child_group)
@@ -333,8 +344,12 @@ class WorkQueue:
     def _cancel_task(
         self, task: WorkTask, reason: BaseException | None
     ) -> list[Awaitable[Any]]:
-        """Cancel a task or the streams of its result, returning the cleanups."""
+        """Cancel a task or the streams of its result, returning the cleanups.
+
+        The task is also removed from the graph, so that it is only cancelled once.
+        """
         task_result = self._task_results.get(task)
+        self._remove_task(task)
         if task_result:
             # the new tasks have already been added to the graph
             work = task_result.work
@@ -414,16 +429,16 @@ class WorkQueue:
 
     def _add_task(self, task: WorkTask) -> None:
         """Add a new task to the graph, starting it if its group is a root."""
-        owned = False
+        registration = _TaskRegistration()
         for group in task.groups:
             group_node = self._group_nodes.get(group)
             if group_node:
-                owned = True
-                group_node.tasks[task] = None
+                registration.remaining_groups += 1
+                group_node.tasks[task] = registration
                 group_node.pending += 1
                 if group in self._root_groups:
                     self._start_task(task)
-        if not owned:
+        if not registration.remaining_groups:
             self._cancel_task_in_background(task)
 
     def _prune_empty_groups(
@@ -667,10 +682,10 @@ class WorkQueue:
         self._root_groups.pop(group, None)
         group_nodes = self._group_nodes
         del group_nodes[group]
-        for task in list(group_node.tasks):
-            if all(task_group not in group_nodes for task_group in task.groups):
+        for task, registration in list(group_node.tasks.items()):
+            registration.remaining_groups -= 1
+            if not registration.remaining_groups:
                 self._cancel_task_in_background(task, reason)
-                self._remove_task(task)
         for child_group in group_node.child_groups:
             child_group_node = group_nodes.get(child_group)
             # defensive guard mirroring the JS version; only root groups
