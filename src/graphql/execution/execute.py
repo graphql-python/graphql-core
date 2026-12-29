@@ -125,9 +125,8 @@ def execute(  # noqa: PLR0913, PLR0917
 
     Implements the "Executing requests" section of the GraphQL specification.
 
-    Returns either a synchronous ExecutionResult (if all encountered resolvers
-    are synchronous), or an awaitable of an ExecutionResult that will eventually
-    be resolved and never raise an exception.
+    Returns an ExecutionResult for synchronous execution, or an awaitable resolving
+    to one when the execution is asynchronous.
 
     If the schema is invalid, an error will be raised immediately. GraphQL request
     errors, including missing operations and variable coercion errors, are returned
@@ -1111,6 +1110,10 @@ def execute_subscription(
     # It differs from "ResolveFieldValue" due to providing a different `resolveFn`.
 
     try:
+        abort_signal = executor.abort_signal
+        if abort_signal is not None and abort_signal.aborted:
+            raise executor.abort_error()  # noqa: TRY301
+
         # Build a dictionary of arguments from the field.arguments AST, using the
         # variables scope to fulfill any variable references.
         args = get_argument_values(

@@ -1055,11 +1055,17 @@ class Executor(Generic[TContext]):
         """
         results: dict[str, Any] = {}
         is_awaitable = self.is_awaitable
+        abort_signal = self.abort_signal
         awaitable_fields: list[str] = []
         append_awaitable = awaitable_fields.append
         try:
             for response_name, field_details_list in grouped_field_set.items():
                 field_path = Path(path, response_name, parent_type.name)
+                if abort_signal is not None and abort_signal.aborted:
+                    self.skip_field(
+                        parent_type, field_details_list, field_path, results
+                    )
+                    continue
                 result = self.execute_field(
                     parent_type,
                     source_value,
@@ -1102,6 +1108,25 @@ class Executor(Generic[TContext]):
             return results
 
         return get_results()
+
+    def skip_field(
+        self,
+        parent_type: GraphQLObjectType,
+        field_details_list: FieldDetailsList,
+        path: Path,
+        results: dict[str, Any],
+    ) -> None:
+        """Skip a field because the execution has been aborted.
+
+        :meta private:
+        """
+        field_name = field_details_list[0].node.name.value
+        field_def = self.schema.get_field(parent_type, field_name)
+        if field_def:
+            self.handle_field_error(
+                ExecutionEndedError(), field_def.type, field_details_list, path
+            )
+            results[cast("str", path.key)] = None
 
     def execute_field(
         self,
@@ -2164,10 +2189,14 @@ class Executor(Generic[TContext]):
             self.discard_value(GraphQLList(item_type), items)
             raise
         iterator = iter(items)
+        abort_signal = self.abort_signal
         index = 0
         read_failed = False
         try:
             while True:
+                if abort_signal is not None and abort_signal.aborted:
+                    raise ExecutionEndedError  # noqa: TRY301
+
                 if (
                     stream_usage
                     and index == stream_usage.initial_count
@@ -2191,6 +2220,11 @@ class Executor(Generic[TContext]):
                 except Exception:
                     read_failed = True
                     raise
+
+                if abort_signal is not None and abort_signal.aborted:
+                    # the iterator itself has aborted the execution
+                    self.discard_value(item_type, item)
+                    continue
 
                 # No need to modify the info object containing the path,
                 # since from here on it is not ever accessed by resolver functions.

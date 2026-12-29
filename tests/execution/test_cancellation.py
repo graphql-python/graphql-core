@@ -527,6 +527,70 @@ def describe_execute_cancellation():
                 await wait_for(result, 1)
             await wait_for(finished.wait(), 1)
 
+    def skips_remaining_sibling_resolvers_after_a_field_cancels_execution():
+        controller = AbortController()
+
+        def aborter(_info) -> str:
+            controller.abort()
+            return "done"
+
+        with pytest.raises(AbortedGraphQLExecutionError) as exc_info:
+            execute(
+                schema,
+                parse("{ aborter blocker unknownField }"),
+                {"aborter": aborter, "blocker": must_not_be_called},
+                abort_signal=controller.signal,
+            )
+        assert exc_info.value.aborted_result == (
+            {"aborter": "done", "blocker": None},
+            [{"message": "Aborted!", "locations": [(1, 11)], "path": ["blocker"]}],
+        )
+
+    def nulls_the_parent_when_a_non_null_field_is_skipped_after_cancellation():
+        controller = AbortController()
+
+        def aborter(_info) -> str:
+            controller.abort()
+            return "done"
+
+        with pytest.raises(AbortedGraphQLExecutionError) as exc_info:
+            execute(
+                schema,
+                parse("{ aborter nonNullableTodo { id } }"),
+                {"aborter": aborter, "nonNullableTodo": must_not_be_called},
+                abort_signal=controller.signal,
+            )
+        assert exc_info.value.aborted_result == (
+            None,
+            [
+                {
+                    "message": "Aborted!",
+                    "locations": [(1, 11)],
+                    "path": ["nonNullableTodo"],
+                }
+            ],
+        )
+
+    def skips_the_subscription_source_resolver_when_setup_starts_after_abort():
+        controller = AbortController()
+        controller.abort(RuntimeError("cancelled before setup"))
+        result = subscribe(
+            schema,
+            parse("subscription { foo }"),
+            {"foo": must_not_be_called},
+            abort_signal=controller.signal,
+        )
+        assert result == (
+            None,
+            [
+                {
+                    "message": "cancelled before setup",
+                    "locations": [(1, 16)],
+                    "path": ["foo"],
+                }
+            ],
+        )
+
     async def completes_the_execution_normally_when_never_aborted():
         abort_controller = AbortController()
         document = parse("{ todo { id } }")
@@ -1898,6 +1962,80 @@ def describe_execute_cancellation():
             ):
                 await wait_for(result, 1)
             await sleep(0)
+
+    async def observes_the_value_yielded_by_a_sync_producer_that_aborts():
+        controller = AbortController()
+        settled: list[str] = []
+        closed: list[str] = []
+
+        async def item() -> str:
+            settled.append("settled")
+            raise RuntimeError("late")
+
+        class Items:
+            def __init__(self) -> None:
+                self.items = [item()]
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                controller.abort()
+                return self.items.pop()
+
+            def close(self) -> None:
+                closed.append("closed")
+
+        with no_leftovers():
+            with pytest.raises(
+                AbortedGraphQLExecutionError, match="This operation was aborted"
+            ):
+                execute(
+                    schema,
+                    parse("{ todo { items } }"),
+                    {"todo": {"items": Items()}},
+                    abort_signal=controller.signal,
+                )
+            for _ in range(3):
+                await sleep(0)
+        assert settled == ["settled"]
+        assert closed == ["closed"]
+
+    def skips_child_fields_of_list_items_after_a_sync_pull_aborts_execution():
+        controller = AbortController()
+
+        def todos(_info):
+            yield {"id": "1"}
+            controller.abort()
+            yield {"id": must_not_be_called}
+
+        with pytest.raises(AbortedGraphQLExecutionError) as exc_info:
+            execute(
+                build_schema("type Query { todos: [Todo] } type Todo { id: ID }"),
+                parse("{ todos { id } }"),
+                {"todos": todos},
+                abort_signal=controller.signal,
+            )
+        assert exc_info.value.aborted_result == (
+            {"todos": None},
+            [{"message": "Aborted!", "locations": [(1, 3)], "path": ["todos"]}],
+        )
+
+    def retains_the_completed_list_when_its_final_pull_aborts_execution():
+        controller = AbortController()
+
+        def items(_info):
+            yield "item"
+            controller.abort()
+
+        with pytest.raises(AbortedGraphQLExecutionError) as exc_info:
+            execute(
+                schema,
+                parse("{ todo { items } }"),
+                {"todo": {"items": items}},
+                abort_signal=controller.signal,
+            )
+        assert exc_info.value.aborted_result == ({"todo": {"items": ["item"]}}, None)
 
     async def does_not_close_a_sync_stream_that_aborts_on_its_final_pull():
         class Items:
