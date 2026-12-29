@@ -276,6 +276,8 @@ class WorkQueue:
                     graph_event = channel.get_nowait()
                 except QueueEmpty:
                     break
+            if self._stopped:
+                return
             if not self._root_groups and not self._root_streams:
                 self._stopped = True
                 work_queue_events.append(WorkQueueTerminationEvent())
@@ -306,9 +308,12 @@ class WorkQueue:
                 for child_group in group_node.child_groups:
                     cancel_group(child_group)
 
-        for group in list(self._root_groups):
+        # A first pull after this still runs the startup loops over the roots.
+        root_groups, self._root_groups = self._root_groups, {}
+        for group in root_groups:
             cancel_group(group)
-        for stream in list(self._root_streams):
+        root_streams, self._root_streams = self._root_streams, {}
+        for stream in root_streams:
             cleanup = stream.queue.abort(reason)
             if is_awaitable(cleanup):
                 cleanups.append(cleanup)

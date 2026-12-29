@@ -1899,6 +1899,36 @@ def describe_execute_cancellation():
                 await wait_for(result, 1)
             await sleep(0)
 
+    async def does_not_close_a_sync_stream_that_aborts_on_its_final_pull():
+        class Items:
+            pulls = closed = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                self.pulls += 1
+                if self.pulls > 1:
+                    controller.abort()
+                    raise StopIteration
+                return "item"
+
+            def close(self) -> None:  # pragma: no cover
+                self.closed += 1
+
+        controller = AbortController()
+        items = Items()
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ todo { items @stream(initialCount: 1) } }"),
+            {"todo": {"items": items}},
+            abort_signal=controller.signal,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers(), pytest.raises(AbortError):
+            await wait_for(anext(result.subsequent_results), 1)
+        assert (items.pulls, items.closed) == (2, 0)
+
     async def waits_for_an_outstanding_list_pull_after_cancellation():
         class Source(PendingSource):
             async def __anext__(self) -> Any:

@@ -161,6 +161,30 @@ def describe_work_queue():
         assert closed == ["closed"]
         assert computation.pending_future is None
 
+    async def keeps_a_stream_lazy_when_the_consumer_pulls_after_abort():
+        class LazyQueue(FakeStreamQueue):
+            async def batches(self) -> AsyncIterator[Sequence[WorkResult]]:
+                raise AssertionError("must not be started")  # pragma: no cover
+                yield
+
+        group = Group()
+        run_spy = Spy(lambda: WorkResult("group"))
+        reason = RuntimeError("delivery cancelled")
+        queue = LazyQueue()
+        work_queue = WorkQueue(
+            Work(
+                groups=[group],
+                tasks=[make_task([group], run_spy)],
+                streams=[Stream(queue)],
+            )
+        )
+        await wait_for(work_queue.cancel(reason), 1)
+        with pytest.raises(StopAsyncIteration):
+            await wait_for(anext(work_queue.events()), 1)
+        await sleep(0)
+        assert queue.aborted_with == [reason]
+        assert run_spy.call_count == 0
+
     async def closes_a_buffered_child_stream_when_its_last_group_fails():
         group = Group()
         failed: Future[WorkResult] = Future()

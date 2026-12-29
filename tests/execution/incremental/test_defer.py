@@ -4473,6 +4473,23 @@ def describe_execute_defer_directive():
                 pass  # pragma: no cover
         assert author_calls == 0
 
+    async def reports_cancellation_on_the_next_pull_even_after_cleanup_has_finished():
+        controller = AbortController()
+        result = experimental_execute_incrementally(
+            cancellation_schema,
+            parse("{ ... @defer { scalarList } }"),
+            abort_signal=controller.signal,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        controller.abort(RuntimeError("delivery cancelled"))
+        await sleep(0)
+
+        results = result.subsequent_results
+        with pytest.raises(RuntimeError, match="delivery cancelled"):
+            await anext(results)
+        with pytest.raises(StopAsyncIteration):
+            await anext(results)
+
     async def cancels_pending_deferred_execution_groups():
         """Cancels pending deferred execution groups"""
         abort_controller = AbortController()
