@@ -1,5 +1,6 @@
 from typing import Any, cast
 
+from graphql import build_schema, graphql_sync
 from graphql.error import GraphQLError, located_error
 from graphql.language import Source, parse
 
@@ -72,6 +73,100 @@ def describe_located_error():
         assert located_error(e, None, ["g"]) is e
         assert e.nodes
         assert len(e.nodes) == 50
+
+    def supports_nodes_of_other_exceptions():
+        nodes = parse("{ f g }").definitions[0].selection_set.selections  # type: ignore
+
+        class CustomError(Exception):
+            def __init__(self, nodes: Any) -> None:
+                super().__init__("failed")
+                self.nodes = nodes
+
+        node, other_node = nodes
+        for own_nodes in (node, [node], (node,), {node}, {node: 1}.keys()):
+            e = located_error(CustomError(own_nodes), [other_node], ["g"])
+            assert e.message == "failed"
+            assert e.nodes == [node]
+            assert e.locations == [(1, 3)]
+            assert e.path == ["g"]
+        e = located_error(CustomError([node] * 11), [other_node], ["g"])
+        assert e.nodes == [node] * 10
+
+    def ignores_a_different_nodes_attribute_of_an_exception():
+        nodes = parse("{ f g }").definitions[0].selection_set.selections  # type: ignore
+        node, other_node = nodes
+
+        class CustomError(Exception):
+            def __init__(self, nodes: Any) -> None:
+                super().__init__("failed")
+                self.nodes = nodes
+
+        class WithLoc:
+            def __init__(self, loc: Any) -> None:
+                self.loc = loc
+
+        class Unreadable(list):
+            def __iter__(self) -> Any:
+                raise RuntimeError("Cannot iterate")
+
+        for nodes in (
+            None,
+            0,
+            3,
+            "ab",
+            [],
+            ["a"],
+            [None],
+            [node, "a"],
+            {"x": 1},
+            object(),
+            WithLoc("somewhere"),
+            [WithLoc("somewhere")],
+            # Only AST nodes are used, even if other objects have a proper location.
+            [WithLoc(other_node.loc)],
+            Unreadable([other_node]),
+        ):
+            original_error = CustomError(nodes)
+            e = located_error(original_error, [node], ["f"])
+            assert e.message == "failed"
+            assert e.nodes == [node]
+            assert e.locations == [(1, 3)]
+            assert e.path == ["f"]
+            assert e.original_error is original_error
+
+        # Iterators are ignored as well, and they are not consumed.
+        for iterator in (iter([other_node]), (n for n in [other_node])):
+            e = located_error(CustomError(iterator), [node], ["f"])
+            assert e.nodes == [node]
+            assert e.locations == [(1, 3)]
+            assert next(iterator) is other_node
+
+    def ignores_a_nodes_attribute_of_an_exception_that_cannot_be_read():
+        node = parse("{ f }").definitions[0].selection_set.selections[0]  # type: ignore
+
+        class CustomError(Exception):
+            @property
+            def nodes(self) -> Any:
+                raise RuntimeError("Cannot read")
+
+        e = located_error(CustomError("failed"), [node], ["f"])
+        assert e.message == "failed"
+        assert e.nodes == [node]
+        assert e.locations == [(1, 3)]
+
+    def reports_a_field_error_if_an_exception_has_a_different_nodes_attribute():
+        class CustomError(Exception):
+            nodes = 3
+
+        def resolve(_info: Any) -> None:
+            raise CustomError("failed")
+
+        schema = build_schema("type Query { f: String }")
+        result = graphql_sync(schema, "{ f }", root_value={"f": resolve})
+        assert result == (
+            {"f": None},
+            [{"message": "failed", "locations": [(1, 3)], "path": ["f"]}],
+        )
 
     def ignores_a_different_positions_attribute_of_an_exception():
         node = parse("{ f }").definitions[0].selection_set.selections[0]  # type: ignore
