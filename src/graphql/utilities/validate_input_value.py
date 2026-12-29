@@ -16,7 +16,7 @@ from ..language import (
     ValueNode,
     VariableNode,
 )
-from ..language.printer import print_for_error
+from ..language.printer import MAX_ERROR_LENGTH, print_for_error
 from ..pyutils import (
     Path,
     SuggestionBudget,
@@ -177,7 +177,7 @@ def validate_input_value_impl(
             report_invalid_value(
                 on_error,
                 f"Expected value of type '{type_}' to be an object,"
-                f" found: {inspect(input_value)}.",
+                f" found: {print_input_value(input_value)}.",
                 path,
             )
             return
@@ -189,7 +189,7 @@ def validate_input_value_impl(
             field_value = input_value.get(field_name, Undefined)
             if field_value is Undefined:
                 if is_required_input_field(field):
-                    printed_value = printed_value or inspect(input_value)
+                    printed_value = printed_value or print_input_value(input_value)
                     report_invalid_value(
                         on_error,
                         f"Expected value of type '{type_}' to include required"
@@ -223,7 +223,7 @@ def validate_input_value_impl(
                     hide_suggestions or not is_name,
                     suggestion_budget,
                 )
-                printed_value = printed_value or inspect(input_value)
+                printed_value = printed_value or print_input_value(input_value)
                 report_invalid_value(
                     on_error,
                     f"Expected value of type '{type_}' not to include unknown"
@@ -275,7 +275,9 @@ def validate_input_value_impl(
         if result is Undefined:
             report_invalid_value(
                 on_error,
-                get_invalid_scalar_message(type_, inspect(input_value), caught_error),
+                get_invalid_scalar_message(
+                    type_, print_input_value(input_value), caught_error
+                ),
                 path,
                 caught_error,
             )
@@ -292,6 +294,11 @@ def suggest_input_field(
         if hide_suggestions or budget.exhausted
         else did_you_mean(suggestion_list(field_name, fields, budget))
     )
+
+
+def print_input_value(input_value: Any) -> str:
+    # The same value can be shown in many errors, so limit its size like for literals.
+    return truncate_string(inspect(input_value), MAX_ERROR_LENGTH)
 
 
 def report_invalid_value(

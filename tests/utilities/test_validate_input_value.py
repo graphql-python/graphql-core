@@ -14,7 +14,7 @@ from graphql.execution.values import (
 from graphql.language import Node, TokenKind, parse_value
 from graphql.language.parser import Parser
 from graphql.language.printer import print_for_error
-from graphql.pyutils import SuggestionBudget, Undefined
+from graphql.pyutils import SuggestionBudget, Undefined, inspect
 from graphql.type import (
     GraphQLDefaultInput,
     GraphQLEnumType,
@@ -357,6 +357,20 @@ def describe_validate_input_value():
                     }
                 ],
             )
+
+        def limits_the_size_of_the_printed_object_in_each_error():
+            unknown = {f"field{i}": ["x" * 200] * 10 for i in range(10)}
+            messages: list[str] = []
+            validate_input_value(
+                unknown,
+                TestInputObject,
+                lambda error, _path: messages.append(error.message),
+            )
+            assert len(messages) == 11
+            preview = inspect(unknown)
+            assert len(preview) > 10_000
+            for message in messages:
+                assert message.endswith(f"found: {preview[:1000]}....")
 
         def returns_error_for_an_unknown_field_that_is_not_a_string():
             _test(
