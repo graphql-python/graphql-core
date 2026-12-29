@@ -1,10 +1,21 @@
-from asyncio import Event, new_event_loop, sleep, wait_for
+import asyncio
+import sys
+from asyncio import (
+    CancelledError,
+    Event,
+    current_task,
+    ensure_future,
+    get_running_loop,
+    new_event_loop,
+    sleep,
+    wait_for,
+)
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from typing import Any, TypeGuard
 
 import pytest
 
-from graphql.execution import ExecutionResult, execute, execute_sync
+from graphql.execution import ExecutionResult, Executor, execute, execute_sync
 from graphql.language import parse
 from graphql.pyutils import is_awaitable
 from graphql.type import (
@@ -740,6 +751,279 @@ def describe_execute_accepts_async_iterables_as_list_value():
         await sleep(0)
         await sleep(0)
         assert awaited == ["bad"]
+
+    def describe_failing_items():
+        def _errors(message: str, index: int = 0) -> list[dict[str, Any]]:
+            return [
+                {
+                    "message": message,
+                    "locations": [(1, 3)],
+                    "path": ["listField", index],
+                }
+            ]
+
+        async def closes_the_list_when_a_non_null_item_fails_during_the_next_pull():
+            class ListField:
+                pulls = closed = 0
+
+                def __aiter__(self):
+                    return self
+
+                async def __anext__(self):
+                    self.pulls += 1
+                    if self.pulls == 1:
+                        return item()
+                    second_pull.set()
+                    return await Event().wait()
+
+                async def aclose(self):
+                    self.closed += 1
+
+            async def item():
+                await second_pull.wait()
+                raise RuntimeError("item failed")
+
+            second_pull = Event()
+            list_field = ListField()
+            with no_leftovers():
+                result = await wait_for(_complete(list_field, "[String!]"), 1)
+            assert result == ({"listField": None}, _errors("item failed"))
+            assert result.errors
+            assert isinstance(result.errors[0].original_error, RuntimeError)
+            assert (list_field.pulls, list_field.closed) == (2, 1)
+
+        async def closes_a_generator_when_an_item_fails_during_the_next_pull():
+            closed: list[str] = []
+
+            async def list_field():
+                try:
+                    yield item()
+                    second_pull.set()
+                    await Event().wait()
+                finally:
+                    closed.append("closed")
+
+            async def item():
+                await second_pull.wait()
+                raise RuntimeError("item failed")
+
+            second_pull = Event()
+            with no_leftovers():
+                result = await wait_for(_complete(list_field(), "[String!]"), 1)
+            assert result == ({"listField": None}, _errors("item failed"))
+            assert closed == ["closed"]
+
+        async def reports_the_first_of_two_failing_items():
+            async def list_field():
+                yield item(1)
+                yield item(0)
+                second_pull.set()
+                await Event().wait()
+
+            async def item(ticks):
+                await second_pull.wait()
+                for _ in range(ticks):
+                    await sleep(0)
+                raise RuntimeError(f"failed after {ticks}")
+
+            second_pull = Event()
+            with no_leftovers():
+                result = await wait_for(_complete(list_field(), "[String!]"), 1)
+            assert result == ({"listField": None}, _errors("failed after 0", 1))
+
+        async def observes_items_failing_at_the_same_time():
+            async def list_field():
+                yield item(0)
+                yield item(1)
+                second_pull.set()
+                await Event().wait()
+
+            async def item(index):
+                await second_pull.wait()
+                raise RuntimeError(f"failed {index}")
+
+            second_pull = Event()
+            with no_leftovers():
+                result = await wait_for(_complete(list_field(), "[String!]"), 1)
+            assert result == ({"listField": None}, _errors("failed 0"))
+
+        async def cancels_other_items_when_an_item_fails_after_the_last_pull():
+            events: list[str] = []
+
+            async def list_field():
+                yield pending()
+                yield failing()
+
+            async def pending():
+                try:
+                    await Event().wait()
+                finally:
+                    events.append("cancelled")
+
+            async def failing():
+                await sleep(0)
+                raise RuntimeError("item failed")
+
+            with no_leftovers():
+                result = await wait_for(_complete(list_field(), "[String!]"), 1)
+                assert events == ["cancelled"]
+            assert result == ({"listField": None}, _errors("item failed", 1))
+
+        async def raises_when_an_item_is_cancelled():
+            async def list_field():
+                yield item
+
+            item = get_running_loop().create_future()
+            get_running_loop().call_soon(item.cancel)
+            with no_leftovers(), pytest.raises(CancelledError):
+                await wait_for(_complete(list_field(), "[String!]"), 1)
+
+        @pytest.mark.parametrize("other_item", ["pending", "failing"])
+        async def does_not_wait_for_other_items_when_the_source_ends_on_cancel(
+            other_item,
+        ):
+            async def list_field():
+                try:
+                    yield failing()
+                    yield other()
+                    second_pull.set()
+                    await Event().wait()
+                except CancelledError:
+                    return
+
+            async def failing():
+                await second_pull.wait()
+                raise RuntimeError("item failed")
+
+            async def other():
+                await (Event().wait() if other_item == "pending" else sleep(0.001))
+                raise RuntimeError("other failed")
+
+            second_pull = Event()
+            with no_leftovers():
+                result = await wait_for(_complete(list_field(), "[String!]"), 1)
+            assert result == ({"listField": None}, _errors("item failed"))
+
+        async def closes_the_source_when_cancelled_while_items_are_cleaned_up():
+            class ListField:
+                pulls = closed = 0
+
+                def __aiter__(self):
+                    return self
+
+                async def __anext__(self):
+                    self.pulls += 1
+                    if self.pulls == 1:
+                        return item()
+                    await started.wait()
+                    raise RuntimeError("source failed")
+
+                async def aclose(self):
+                    self.closed += 1
+
+            async def item():
+                started.set()
+                try:
+                    await Event().wait()
+                finally:
+                    cleaning_up.set()
+                    await Event().wait()
+
+            started, cleaning_up = Event(), Event()
+            list_field = ListField()
+            with no_leftovers():
+                task = ensure_future(_complete(list_field, "[String]"))
+                await wait_for(cleaning_up.wait(), 1)
+                task.cancel()
+                with pytest.raises(CancelledError):
+                    await wait_for(task, 1)
+            assert (list_field.pulls, list_field.closed) == (2, 1)
+
+        async def completes_items_during_the_next_pull():
+            async def list_field():
+                yield item()
+                await completed.wait()
+                await sleep(0)
+                yield "last"
+
+            async def item():
+                completed.set()
+                return "first"
+
+            completed = Event()
+            with no_leftovers():
+                result = await wait_for(_complete(list_field(), "[String!]"), 1)
+            assert result == ({"listField": ["first", "last"]}, None)
+
+        @pytest.mark.parametrize("item_state", ["pending", "completed"])
+        async def stops_waiting_for_items_when_the_executor_is_aborted(item_state):
+            async def list_field():
+                yield item()
+
+            async def item():
+                if item_state == "completed":
+                    # abort when the item is completed, but not yet the list
+                    task = current_task()
+                    assert task is not None
+                    task.add_done_callback(lambda _task: executor.abort())
+                    await sleep(0)
+                    return "item"
+                get_running_loop().call_later(0.001, executor.abort)
+                get_running_loop().call_later(0.001, executor.abort)
+                return await Event().wait()
+
+            executor: Any = Executor.build(
+                build_schema("type Query { listField: [String] }"),
+                parse("{ listField }"),
+                {"listField": list_field()},
+            )
+            with no_leftovers():
+                result = await wait_for(executor.execute_operation(), 1)
+            assert result == (
+                {"listField": None},
+                [
+                    {
+                        "message": "Aborted!",
+                        "locations": [(1, 3)],
+                        "path": ["listField"],
+                    }
+                ],
+            )
+
+        @pytest.mark.skipif(
+            sys.version_info < (3, 12), reason="needs an eager task factory"
+        )
+        @pytest.mark.parametrize("outcome", ["value", "failure", "cancellation"])
+        async def handles_items_completed_by_an_eager_task_factory(outcome):
+            async def list_field():
+                yield item(None)
+                yield item(outcome)
+                yield "last"
+
+            async def item(outcome):
+                if outcome == "failure":
+                    raise RuntimeError("item failed")
+                if outcome == "cancellation":
+                    raise CancelledError
+                return "done"
+
+            loop = get_running_loop()
+            loop.set_task_factory(getattr(asyncio, "eager_task_factory"))  # noqa: B009
+            try:
+                with no_leftovers():
+                    task = ensure_future(_complete(list_field(), "[String!]"))
+                    if outcome == "cancellation":
+                        with pytest.raises(CancelledError):
+                            await wait_for(task, 1)
+                        return
+                    result = await wait_for(task, 1)
+            finally:
+                loop.set_task_factory(None)
+            assert result == (
+                ({"listField": ["done", "done", "last"]}, None)
+                if outcome == "value"
+                else ({"listField": None}, _errors("item failed", 1))
+            )
 
     async def handles_nulls_yielded_by_async_generator():
         async def list_field():

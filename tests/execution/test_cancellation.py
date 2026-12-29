@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator, Awaitable
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import pytest
 
 from graphql import (
@@ -1823,6 +1824,62 @@ def describe_execute_cancellation():
             assert await wait_for(task, 1) == ({"items": ["item"]}, None)
         assert (items.pulls, items.closed) == (2, 0)
 
+    async def closes_a_pending_async_list_when_an_anyio_cancel_scope_expires():
+        items = PendingSource("item")
+        with no_leftovers():
+            with anyio.move_on_after(0.01) as scope:
+                result = execute(
+                    build_schema("type Query { items: [String] }"),
+                    parse("{ items }"),
+                    {"items": items},
+                )
+                assert isinstance(result, Awaitable)
+                await result
+            assert scope.cancelled_caught
+            await sleep(0)
+        assert (items.pulls, items.closed) == (2, 1)
+
+    async def continues_an_async_list_after_a_timeout_handled_by_its_source():
+        async def items(_info):
+            for index in range(3):
+                with anyio.move_on_after(0.001):
+                    await Event().wait()
+                with suppress(asyncio.TimeoutError):
+                    await wait_for(Event().wait(), 0.001)
+                yield index
+
+        async def failing_later():
+            with anyio.move_on_after(0.001):
+                await Event().wait()
+            yield "item"
+            with anyio.CancelScope():
+                yield failing_item()
+                pulling.set()
+                await Event().wait()
+
+        async def failing_item():
+            await pulling.wait()
+            raise RuntimeError("item failed")
+
+        pulling = Event()
+        with no_leftovers():
+            result = execute(
+                build_schema("type Query { items: [Int] later: [String!] }"),
+                parse("{ items later }"),
+                {"items": items, "later": failing_later()},
+            )
+            assert isinstance(result, Awaitable)
+            assert await wait_for(result, 1) == (
+                {"items": [0, 1, 2], "later": None},
+                [
+                    {
+                        "message": "item failed",
+                        "locations": [(1, 9)],
+                        "path": ["later", 1],
+                    }
+                ],
+            )
+
     def describe_stopping_a_pending_async_list():
         list_schema = build_schema("type Query { items: [String] }")
 
@@ -1893,6 +1950,29 @@ def describe_execute_cancellation():
                     executor.abort()
                 with pytest.raises(CancelledError):
                     await wait_for(task, 1)
+
+        @pytest.mark.skipif(
+            sys.version_info < (3, 11),
+            reason="cancellation requests are not counted before Python 3.11",
+        )
+        async def keeps_only_the_cancellation_from_outside_during_the_cleanup():
+            class Source(PendingSource):
+                async def aclose(self) -> None:
+                    await super().aclose()
+                    closing.set()
+                    await Event().wait()
+
+            closing = Event()
+            items = Source()
+            with no_leftovers():
+                executor, task = await _start(items)
+                executor.abort()
+                await wait_for(closing.wait(), 1)
+                assert task.cancelling() == 0
+                task.cancel()
+                with pytest.raises(CancelledError):
+                    await wait_for(task, 1)
+            assert (items.pulls, items.closed) == (1, 1)
 
         async def stops_even_if_the_source_ignores_the_cancellation():
             items = LateSource("late")

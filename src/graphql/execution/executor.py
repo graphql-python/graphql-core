@@ -239,7 +239,16 @@ class PendingList:
     For internal use only.
     """
 
-    __slots__ = "closed", "error", "executor", "interrupted", "iterator", "task"
+    __slots__ = (
+        "closed",
+        "error",
+        "executor",
+        "interrupted",
+        "iterator",
+        "pending_items",
+        "task",
+        "waiter",
+    )
 
     executor: Executor
     iterator: AsyncIterator[Any]
@@ -251,6 +260,10 @@ class PendingList:
     """The error with which the list has been stopped."""
     interrupted: bool
     """Whether the task has been cancelled in order to stop the list."""
+    pending_items: int
+    """The number of items that are still being completed."""
+    waiter: Future[None] | None
+    """The future on which the task waits for these items after the last pull."""
 
     def __init__(self, executor: Executor, iterator: AsyncIterator[Any]) -> None:
         self.executor = executor
@@ -259,6 +272,8 @@ class PendingList:
         self.closed = False
         self.error = None
         self.interrupted = False
+        self.pending_items = 0
+        self.waiter = None
 
     def finish(self) -> None:
         """Unregister the list when it does not need to be stopped any more."""
@@ -271,16 +286,35 @@ class PendingList:
 
         This must not be called by the task completing the list itself.
         """
+        if self.closed:
+            return
         self.finish()
         self.error = error
-        task = self.task
+        task, waiter = self.task, self.waiter
         if task is None:
             self.executor.settle_in_background([close_async_iterator(self.iterator)])
+        elif waiter is not None:
+            if not waiter.done():
+                waiter.set_result(None)
         else:
             # The task is waiting for the next item. As with asyncio.timeout(), it is
             # cancelled and will convert the cancellation to the given error.
             self.interrupted = True
             task.cancel()
+
+    def on_item_done(self, item_task: Future[Any]) -> None:
+        """Handle that an item has been completed or has failed.
+
+        A failing item stops the list even if the next pull is still pending.
+        """
+        self.pending_items -= 1
+        error = CancelledError() if item_task.cancelled() else item_task.exception()
+        if error is not None:
+            self.stop(error)
+        elif not self.pending_items:
+            waiter = self.waiter
+            if waiter is not None and not waiter.done():
+                waiter.set_result(None)
 
 
 class Executor(Generic[TContext]):
@@ -1787,8 +1821,11 @@ class Executor(Generic[TContext]):
             raise pending_list.error
         task = pending_list.task = cast("Task[Any]", current_task())
         # Tasks can count their cancellation requests since Python 3.11.
-        cancelling = getattr(task, "cancelling", None)
-        cancelled_before = cancelling() if cancelling is not None else 0
+        # Otherwise, only the cancellation by the pending list itself is known.
+        cancelling: Callable[[], int] = getattr(
+            task, "cancelling", lambda: pending_list.interrupted
+        )
+        cancelled_before = cancelling()
         is_awaitable = self.is_awaitable
         complete_list_item_value = self.complete_list_item_value
         complete_awaitable_list_item_value = self.complete_awaitable_list_item_value
@@ -1820,7 +1857,7 @@ class Executor(Generic[TContext]):
                     early_return = None  # the stream owns the iterator now
                     break
 
-                item_path = path.add_key(index, None)
+                item_path = Path(path, index, None)
                 try:
                     item = await anext(async_iterator)
                 except StopAsyncIteration:
@@ -1831,16 +1868,14 @@ class Executor(Generic[TContext]):
                         raw_error, to_nodes(field_details_list), path.as_list()
                     ) from raw_error
 
-                if pending_list.error is not None:
+                if cancelling() > cancelled_before:
                     # the source has yielded although the pull has been cancelled
-                    self.discard_value(item_type, item)
-                    raise pending_list.error  # noqa: TRY301
-                if cancelling is not None and cancelling() > cancelled_before:
                     self.discard_value(item_type, item)
                     raise CancelledError  # noqa: TRY301
 
+                item_task: Future[Any]
                 if is_awaitable(item):
-                    append_completed(
+                    item_task = ensure_future(
                         complete_awaitable_list_item_value(
                             item,
                             item_type,
@@ -1850,7 +1885,7 @@ class Executor(Generic[TContext]):
                             position_context,
                         )
                     )
-                    append_awaitable(index)
+                    append_completed(item_task)
 
                 elif complete_list_item_value(
                     item,
@@ -1861,50 +1896,81 @@ class Executor(Generic[TContext]):
                     item_path,
                     position_context,
                 ):
-                    append_awaitable(index)
+                    item_task = ensure_future(completed_results[index])
+                    completed_results[index] = item_task
 
+                else:
+                    index += 1
+                    continue
+
+                append_awaitable(index)
                 index += 1
+                if item_task.done():
+                    item_task.result()  # completed eagerly, raise if it failed
+                else:
+                    pending_list.pending_items += 1
+                    item_task.add_done_callback(pending_list.on_item_done)
 
-            if pending_list.error is not None:
-                raise pending_list.error  # noqa: TRY301
+            if cancelling() > cancelled_before:
+                # the source has ended because the pull has been cancelled
+                raise CancelledError  # noqa: TRY301
+
+            if pending_list.pending_items:
+                waiter = pending_list.waiter = get_running_loop().create_future()
+                await waiter
+                if pending_list.error is not None:
+                    raise pending_list.error  # noqa: TRY301
         except (Exception, CancelledError) as raw_error:
             pending_list.finish()
-            if awaitable_indices:
-                # Settle any awaitable items already collected in the background,
-                # so that the current error is not delayed.
-                self.settle_in_background(
-                    [completed_results[index] for index in awaitable_indices]
-                )
-            if early_return is not None:
-                with suppress_exceptions:
-                    await early_return()
+            error: BaseException = raw_error
             if pending_list.interrupted:
-                # Take back our own cancellation of the task. In Python 3.10, it
-                # cannot be told apart from another one requested meanwhile.
+                # Take back our own cancellation of the task before it can be
+                # cancelled again. In Python 3.10, it cannot be told apart from
+                # another cancellation that has been requested at the same time.
                 uncancel = getattr(task, "uncancel", None)
                 if uncancel is None or uncancel() <= cancelled_before:
-                    raise cast("BaseException", pending_list.error) from None
-                if not isinstance(raw_error, CancelledError):
-                    raise CancelledError from None
-            raise
-        pending_list.finish()
-
-        if not awaitable_indices:
-            return completed_results
-
-        if len(awaitable_indices) == 1:
-            # If there is only one index, avoid the overhead of parallelization.
-            index = awaitable_indices[0]
-            completed_results[index] = await completed_results[index]
+                    error = cast("BaseException", pending_list.error)
+                elif not isinstance(raw_error, CancelledError):
+                    error = CancelledError()
+            try:
+                await self.discard_item_tasks(
+                    [completed_results[index] for index in awaitable_indices]
+                )
+            finally:
+                if early_return is not None:
+                    with suppress_exceptions:
+                        await early_return()
+            if error is raw_error:
+                raise
         else:
-            awaited_results = await gather_with_cancel(
-                *(completed_results[index] for index in awaitable_indices)
-            )
-            for index, sub_result in zip(
-                awaitable_indices, awaited_results, strict=True
-            ):
-                completed_results[index] = sub_result
-        return completed_results
+            pending_list.finish()
+            for index in awaitable_indices:
+                completed_results[index] = completed_results[index].result()
+            return completed_results
+        # Raised here in order to keep the cause and the context of the error.
+        raise error
+
+    async def discard_item_tasks(self, item_tasks: list[Future[Any]]) -> None:
+        """Discard the given tasks completing the items of a list that has failed.
+
+        :meta private:
+        """
+        started: list[Future[Any]] = []
+        unstarted: list[Awaitable[Any]] = []
+        for task in item_tasks:
+            if not task.done():
+                get_coro = getattr(task, "get_coro", None)
+                if get_coro is not None and is_unstarted_coroutine(get_coro()):
+                    # If this was cancelled, the awaitables held by the coroutine
+                    # would never be awaited.
+                    unstarted.append(task)
+                else:
+                    task.cancel()
+                    started.append(task)
+        if unstarted:
+            self.settle_in_background(unstarted)
+        if started:
+            await gather(*started, return_exceptions=True)
 
     def complete_list_value(
         self,
