@@ -1803,6 +1803,28 @@ second line\"\"\"
         for error in errors:
             assert "they have overlapping stream directives. See" in error.message
 
+    def compares_forwarded_variables_through_distinct_written_callers():
+        schema = build_schema("type Query { child: Query value(arg: Int): Int }")
+        document = parse(
+            """
+            {
+              equal: child { ...Outer(x: 1) child { ...Outer(x: 1) } }
+              different: child { ...Outer(x: 1) child { ...Outer(x: 2) } }
+            }
+            fragment Outer($x: Int) on Query { ...Middle(x: $x) }
+            fragment Middle($x: Int) on Query { ...Inner(x: $x) }
+            fragment Inner($x: Int) on Query {
+              value(arg: $x)
+              child { value(arg: $x) }
+            }
+            """,
+            experimental_fragment_arguments=True,
+        )
+        errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
+        assert [error.locations for error in errors] == [
+            [(4, 49), (10, 23), (10, 15), (9, 15)]
+        ]
+
     def keeps_variable_scopes_separate_when_fields_share_their_argument_nodes():
         schema = build_schema("type Query { value(arg: Int): Int }")
         document = parse(
