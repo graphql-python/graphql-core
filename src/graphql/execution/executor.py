@@ -2094,8 +2094,8 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
-        # validation only allows equivalent streams on multiple fields, so it is
-        # safe to only check the first field_node for the stream directive
+        # Validation rejects overlapping fields with @stream, so we only need to check
+        # the first field node for the directive.
         stream = get_directive_values(
             GraphQLStreamDirective,
             field_details_list[0].node,

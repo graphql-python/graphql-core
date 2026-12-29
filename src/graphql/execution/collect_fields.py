@@ -304,25 +304,16 @@ def visit_selection_sets(
                 defer_usage,
             )
 
-            if new_defer_usage is None:
-                visit_selection_sets(
-                    context,
-                    selection.selection_set,
-                    grouped_field_set,
-                    new_defer_usages,
-                    defer_usage,
-                    fragment_variable_values,
-                )
-            else:
+            if new_defer_usage is not None:
                 new_defer_usages.append(new_defer_usage)
-                visit_selection_sets(
-                    context,
-                    selection.selection_set,
-                    grouped_field_set,
-                    new_defer_usages,
-                    new_defer_usage,
-                    fragment_variable_values,
-                )
+            visit_selection_sets(
+                context,
+                selection.selection_set,
+                grouped_field_set,
+                new_defer_usages,
+                defer_usage if new_defer_usage is None else new_defer_usage,
+                fragment_variable_values,
+            )
         elif isinstance(selection, FragmentSpreadNode):  # pragma: no branch
             frag_name = selection.name.value
 
