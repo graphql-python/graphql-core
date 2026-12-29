@@ -194,6 +194,42 @@ async def expect_pending_list_cleanup(cause: str) -> None:
     assert (items.pulls, items.closed) == (1, 1)
 
 
+async def expect_unpublished_work_closed(source: str) -> None:
+    async def author(_info) -> Any:
+        started.set()
+        try:
+            await Event().wait()
+        finally:
+            events.append("author")
+
+    items = PendingSource()
+    started = Event()
+    events: list[str] = []
+    row = {"items": items, "author": author}
+    result = experimental_execute_incrementally(
+        build_schema(
+            """
+            type Query { row: Row rows: [Row] }
+            type Row { items: [String] author: Author }
+            type Author { name: String }
+            """
+        ),
+        parse(source),
+        {"row": row, "rows": [row]},
+        enable_early_execution=True,
+        hooks=ExecutionHooks(async_work_finished=lambda _info: events.append("hook")),
+    )
+    assert isinstance(result, ExperimentalIncrementalExecutionResults)
+    with no_leftovers():
+        # let the eager parent finish while the nested stream is waiting
+        await wait_for(gather(items.pulling.wait(), started.wait()), 1)
+        await sleep(0)
+        assert items.pulls == 1
+        await wait_for(result.subsequent_results.aclose(), 1)
+        assert (items.pulls, items.closed) == (1, 1)
+        assert events == ["author", "hook"]
+
+
 async def expect_deferred_resolver_stopped(source: str) -> None:
     controller = AbortController()
     started, finished = Event(), Event()
@@ -321,6 +357,116 @@ def describe_abort_controller():
 
 
 def describe_execute_cancellation():
+    def describe_cancelling_unpublished_nested_work():
+        async def closes_nested_work_in_a_buffered_stream_item():
+            await expect_unpublished_work_closed(
+                "{ rows @stream { items @stream ... @defer { author { name } } } }"
+            )
+
+        async def closes_nested_work_in_a_deferred_fragment():
+            await expect_unpublished_work_closed(
+                "{ ... @defer { row {"
+                " items @stream ... @defer { author { name } } } } }"
+            )
+
+    async def keeps_a_published_nested_stream_running_when_the_outer_stream_fails():
+        loop = get_running_loop()
+        fail_rows, item = loop.create_future(), loop.create_future()
+
+        async def rows(_info):
+            yield {"items": [item]}
+            await fail_rows
+
+        result = experimental_execute_incrementally(
+            build_schema("type Query { rows: [Row] } type Row { items: [String] }"),
+            parse("{ rows @stream { items @stream } }"),
+            {"rows": rows},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, Awaitable)
+        result = await wait_for(result, 1)
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        results = result.subsequent_results
+        with no_leftovers():
+            # publish the row and its nested stream
+            await wait_for(anext(results), 1)
+            fail_rows.set_exception(RuntimeError("outer stream failed"))
+            # deliver the outer stream error
+            failed = await wait_for(anext(results), 1)
+            assert failed.completed
+            assert failed.completed[0].errors
+            item.set_result("item")
+            assert (await wait_for(anext(results), 1)).formatted == {
+                "incremental": [{"id": "1", "items": ["item"]}],
+                "completed": [{"id": "1"}],
+                "hasNext": False,
+            }
+
+    async def closes_the_nested_stream_of_a_buffered_row_when_an_earlier_row_fails():
+        loop = get_running_loop()
+        first_item, second_row = loop.create_future(), loop.create_future()
+        items = PendingSource()
+        result = experimental_execute_incrementally(
+            build_schema("type Query { rows: [Row!] } type Row { items: [String] }"),
+            parse("{ rows @stream { items @stream } }"),
+            {"rows": [{"items": [first_item]}, second_row, {"items": items}]},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        results = result.subsequent_results
+        with no_leftovers():
+            await wait_for(items.pulling.wait(), 1)
+            # only the first row can be delivered
+            await wait_for(anext(results), 1)
+
+            second_row.set_exception(RuntimeError("second row failed"))
+            failed = await wait_for(anext(results), 1)
+            assert failed.completed
+            assert items.closed == 1
+
+            first_item.set_result("item")
+            assert (await wait_for(anext(results), 1)).formatted == {
+                "incremental": [{"id": "1", "items": ["item"]}],
+                "completed": [{"id": "1"}],
+                "hasNext": False,
+            }
+
+    async def stops_a_pending_stream_item_when_its_source_iterator_throws():
+        async def row() -> Any:
+            with suppress(CancelledError):
+                await Event().wait()
+            return {"name": must_not_be_called}
+
+        def rows(_info):
+            yield row()
+            raise RuntimeError("source failed")
+
+        result = experimental_execute_incrementally(
+            build_schema("type Query { rows: [Row] } type Row { name: String }"),
+            parse("{ rows @stream { name } }"),
+            {"rows": rows},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            for _ in range(5):
+                await sleep(0)
+            assert (await wait_for(anext(result.subsequent_results), 1)).formatted == {
+                "completed": [
+                    {
+                        "id": "0",
+                        "errors": [
+                            {
+                                "message": "source failed",
+                                "locations": [{"line": 1, "column": 3}],
+                                "path": ["rows"],
+                            }
+                        ],
+                    }
+                ],
+                "hasNext": False,
+            }
+
     def describe_cancellation_during_deferred_resolver_startup():
         async def stops_a_resolver_deferred_inside_an_object():
             await expect_deferred_resolver_stopped(

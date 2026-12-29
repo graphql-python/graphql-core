@@ -169,14 +169,15 @@ def describe_computation():
         assert on_abort_spy.call_count == 0
         assert run_spy.call_count == 0
 
-    def cannot_be_aborted_after_running_synchronously():
+    def runs_cleanup_once_and_keeps_a_completed_result():
         on_abort_spy = Spy(lambda _reason: None)
         computation = Computation(lambda: {"value": 123}, on_abort_spy)
 
         computation.prime()
         computation.abort()
+        computation.abort()
         assert computation.result() == {"value": 123}
-        assert on_abort_spy.call_count == 0
+        assert on_abort_spy.call_count == 1
 
     def cannot_be_aborted_after_erroring_synchronously():
         def run() -> None:
@@ -345,7 +346,7 @@ def describe_computation():
             computation.result()
         await sleep(0)  # let the cancelled future settle
 
-    async def cannot_be_aborted_after_completing_asynchronously():
+    async def runs_cleanup_once_and_keeps_an_asynchronously_completed_result():
         async def run() -> dict[str, int]:
             return {"value": 123}
 
@@ -355,8 +356,9 @@ def describe_computation():
         computation.prime()
         assert await computation.result() == {"value": 123}
         computation.abort()
+        computation.abort()
         assert computation.result() == {"value": 123}
-        assert on_abort_spy.call_count == 0
+        assert on_abort_spy.call_count == 1
 
     async def rejects_when_the_pending_future_is_cancelled_externally():
         async def run() -> None:

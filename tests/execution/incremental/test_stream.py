@@ -1424,6 +1424,69 @@ def describe_execute_stream_directive():
         await wait_for(results.aclose(), 1)
         await nested.check_all_closed(5 if ticks > 4 else None)
 
+    @pytest.mark.parametrize("ticks", range(8))
+    @pytest.mark.parametrize("requested", [False, True])
+    @pytest.mark.parametrize("rows", [1, 1000])
+    async def closes_nested_streams_of_buffered_items_when_the_response_is_closed(
+        ticks, requested, rows
+    ):
+        nested = NestedStreams(rows)
+        results = await nested.execute(
+            "{ items @stream { slow live @stream } }",
+            {"items": [nested.item(slow=index == 0) for index in range(5)]},
+        )
+        if requested:
+            next_task = ensure_future(anext(results))
+        for _ in range(ticks):
+            await sleep(0)
+        if requested:
+            next_task.cancel()
+            await gather(next_task, return_exceptions=True)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed(5 if ticks > 4 else None)
+
+    @pytest.mark.parametrize("requested", [False, True])
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "{ ... @defer { item { live @stream } } ... @defer { slow } }",
+            """
+            {
+              ... @defer { item { id ... @defer { live @stream } } }
+              ... @defer { slow }
+            }
+            """,
+            "{ ... @defer { item { live @stream } slow } }",
+        ],
+        ids=["completed", "nested", "pending"],
+    )
+    async def closes_nested_streams_of_deferred_groups_when_the_response_is_closed(
+        source, requested
+    ):
+        nested = NestedStreams()
+        results = await nested.execute(
+            source, {"item": nested.item(), "slow": nested.slow}
+        )
+        if requested:
+            next_task = ensure_future(anext(results))
+        for _ in range(8):
+            await sleep(0)
+        if requested:
+            next_task.cancel()
+            await gather(next_task, return_exceptions=True)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed(1)
+
+    async def closes_nested_streams_of_delivered_items_when_the_response_is_closed():
+        nested = NestedStreams()
+        results = await nested.execute(
+            "{ items @stream { live @stream } }",
+            {"items": [nested.item() for _ in range(5)]},
+        )
+        await wait_for(anext(results), 1)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed()
+
     async def closes_nested_streams_when_an_item_fails():
         nested = NestedStreams()
 

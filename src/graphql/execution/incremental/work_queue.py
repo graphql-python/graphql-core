@@ -284,8 +284,16 @@ class WorkQueue:
     async def cancel(self, reason: BaseException | None = None) -> None:
         """Cancel all pending work, awaiting any asynchronous cleanup."""
         self._stopped = True
-        self._channel.put_nowait(_STOP)  # wake up a parked event consumer
         cleanups: list[Awaitable[Any]] = []
+
+        # Discard stream items that have been delivered, but have not been handled.
+        channel = self._channel
+        while not channel.empty():
+            graph_event = channel.get_nowait()
+            if isinstance(graph_event, _StreamItems):
+                for item in graph_event.items:
+                    cleanups.extend(self._cancel_work(item.work, reason))
+        channel.put_nowait(_STOP)  # wake up a parked event consumer
 
         def cancel_group(group: Group) -> None:
             group_node = self._group_nodes.get(group)
@@ -313,18 +321,26 @@ class WorkQueue:
         self, task: WorkTask, reason: BaseException | None
     ) -> list[Awaitable[Any]]:
         """Cancel a task or the streams of its result, returning the cleanups."""
-        cleanups: list[Any] = []
         task_result = self._task_results.get(task)
         if task_result:
-            if task_result.work:
-                cleanups.extend(
-                    child_stream.queue.abort(reason)
-                    for child_stream in task_result.work.streams
-                )
-        else:
+            # the new tasks have already been added to the graph
+            work = task_result.work
+            return self._cancel_work(Work(streams=work.streams), reason) if work else []
+        return self._cancel_work(Work(tasks=[task]), reason)
+
+    @staticmethod
+    def _cancel_work(
+        work: Work | None, reason: BaseException | None
+    ) -> list[Awaitable[Any]]:
+        """Cancel all tasks and streams of the given work, returning the cleanups."""
+        if not work:
+            return []
+        cleanups: list[Any] = []
+        for task in work.tasks:
             # not in GraphQL.js: also settle the future that abort() cancels
             cleanups.append(task.computation.pending_future)
             cleanups.append(task.computation.abort(reason))
+        cleanups.extend(stream.queue.abort(reason) for stream in work.streams)
         return [cleanup for cleanup in cleanups if is_awaitable(cleanup)]
 
     def _push(self, graph_event: Any) -> None:

@@ -36,7 +36,9 @@ class Computation(Generic[T]):
     Aborting an unprimed computation poisons it so that the function never
     runs. Aborting a computation that has been started, but has not yet settled,
     cancels its future, invokes the optional abort callback and returns its result.
-    Aborting a settled computation has no effect. Requesting the result of a
+    Aborting a computation with a completed result invokes the abort callback once
+    as well, but keeps the result. Aborting a computation that has failed or that
+    was already aborted has no effect. Requesting the result of a
     computation that was aborted without a reason raises a CancelledError.
 
     For internal use only.
@@ -126,19 +128,22 @@ class Computation(Generic[T]):
     def abort(self, reason: BaseException | None = None) -> AwaitableOrValue[None]:
         """Abort the computation with an optional reason.
 
-        Returns the result of the abort callback when the computation had been
-        started and had not yet settled, None otherwise.
+        Returns the result of the abort callback when it has been invoked, None
+        otherwise.
         """
         status = self._status
-        if status is _FULFILLED or status is _REJECTED:
+        if status is _REJECTED:
             return None
-        self._reject(reason)
+        # Discarding a fulfilled result runs the cleanup and preserves its value.
+        if status is not _FULFILLED:
+            self._reject(reason)
         future = self._future
-        if future is not None:
+        if future is not None and not future.done():
             cancel_once(future)
-        on_abort = self._on_abort
-        if self._started and on_abort is not None:
-            return on_abort(reason)
+        if self._started:
+            on_abort, self._on_abort = self._on_abort, None
+            if on_abort is not None:
+                return on_abort(reason)
         return None
 
     def _settle(self, future: Future[T]) -> None:

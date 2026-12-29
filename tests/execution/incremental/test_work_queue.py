@@ -136,6 +136,41 @@ async def collect_work_run(work: Work) -> tuple[Any, Any, list[Any]]:
 
 
 def describe_work_queue():
+    async def discards_a_completed_task_result_once_when_two_groups_are_cancelled():
+        groups = [Group(name="first"), Group(name="second")]
+        on_abort = Spy(lambda _reason: None)
+        task = WorkTask(groups, Computation(lambda: WorkResult("done"), on_abort))
+        result = task.computation.result()
+        work_queue = WorkQueue(Work(groups=groups, tasks=[task]))
+
+        await wait_for(work_queue.cancel(), 1)
+        assert on_abort.call_count == 1
+        assert task.computation.result() is result
+
+    async def cancels_the_work_of_stream_items_that_have_not_been_handled():
+        async def never() -> Any:
+            await Event().wait()
+
+        abort_task = Spy(lambda _reason: None)
+        task = WorkTask([Group()], Computation(never, abort_task))
+        task.computation.prime()
+        child_queue = FakeStreamQueue()
+        work = Work(tasks=[task], streams=[Stream(child_queue)])
+        first = Group(name="first")
+        stream = stream_from([WorkResult("item", work), WorkResult("other")])
+        work_queue = WorkQueue(
+            Work(groups=[first], tasks=[make_task([first], "first")], streams=[stream])
+        )
+        # the item is delivered, but the events after the first one are not requested
+        await wait_for(anext(work_queue.events()), 1)
+        for _ in range(3):
+            await sleep(0)
+
+        reason = RuntimeError("closed")
+        await wait_for(work_queue.cancel(reason), 1)
+        assert abort_task.call_count == 1
+        assert child_queue.aborted_with == [reason]
+
     async def cancels_the_child_after_the_queue_accepts_its_parent_result():
         group = Group()
         started = Event()
