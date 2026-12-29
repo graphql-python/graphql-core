@@ -462,7 +462,11 @@ def coerce_id_from_number(value: float) -> str:
     if isinstance(value, float) and (not isfinite(value) or int(value) != value):
         msg = "ID cannot represent value: " + inspect(value)
         raise GraphQLError(msg)
-    return str(int(value))
+    try:
+        return str(int(value))
+    except ValueError as error:  # too many digits for the Python interpreter
+        msg = "ID cannot represent value: " + inspect(value)
+        raise GraphQLError(msg) from error
 
 
 def is_numeric_object(value: Any) -> bool:

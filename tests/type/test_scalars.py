@@ -19,6 +19,7 @@ from graphql.type import (
     GraphQLInt,
     GraphQLScalarType,
     GraphQLString,
+    scalars,
 )
 
 
@@ -995,6 +996,25 @@ def describe_type_system_specified_scalar_types():
             _coerce_input_value_raises(
                 {"value": "1"}, "ID cannot represent value: {'value': '1'}"
             )
+
+        def rejects_integers_with_too_many_digits_for_a_string_conversion(
+            monkeypatch,
+        ):
+            class LimitedStr(str):
+                def __new__(cls, _value: Any):
+                    raise ValueError("Exceeds the limit for string conversion")
+
+            # The limit does not exist in Python 3.10 and can be changed or disabled.
+            monkeypatch.setattr(scalars, "str", LimitedStr, raising=False)
+            for coerce in (
+                GraphQLID.coerce_input_value,
+                GraphQLID.coerce_output_value,
+            ):
+                with pytest.raises(GraphQLError) as exc_info:
+                    coerce(10**5000)
+                assert exc_info.value.message == (
+                    "ID cannot represent value: <very large int>"
+                )
 
         def coerce_input_literal():
             def _parse_literal(s: str):
