@@ -502,6 +502,52 @@ def describe_execute_handles_inputs():
                     ],
                 )
 
+            def reuses_the_input_preview_for_missing_and_unknown_fields():
+                reads = 0
+
+                class Extra:
+                    def __inspect__(self):
+                        nonlocal reads
+                        reads += 1
+                        return str(reads)
+
+                result = execute_query(doc, {"input": {"extra": Extra()}})
+
+                assert result.errors
+                assert len(result.errors) == 2
+                assert reads == 1
+
+            def shortens_the_variable_name_in_a_nested_coercion_error():
+                prefix = "v" * 100
+                name = prefix + "x"
+                result = execute_query(
+                    f"query (${name}: TestInputObject)"
+                    f" {{ fieldWithObjectInput(input: ${name}) }}",
+                    {name: {"a": 1, "c": "ok"}},
+                )
+
+                assert result.errors
+                assert [error.message for error in result.errors] == [
+                    f"Variable '${prefix}...' got invalid value 1 at '{prefix}....a';"
+                    " String cannot represent a non string value: 1"
+                ]
+
+            def shortens_long_keys_and_values_in_input_object_errors():
+                key_prefix = "k" * 100
+                key, value = key_prefix + "y" * 200, "v" * 300
+                result = execute_query(doc, {"input": {"a": value, "c": "foo", key: 1}})
+
+                # Values are cut in the middle in GraphQL-core.
+                printed_key = f"'{key[:117]}...{'y' * 118}'"
+                printed_value = f"'{value[:117]}...{value[:118]}'"
+                assert result.errors
+                assert [error.message for error in result.errors] == [
+                    "Variable '$input' got invalid value"
+                    f" {{'a': {printed_value}, 'c': 'foo', {printed_key}: 1}};"
+                    f" Field '{key_prefix}...' is not defined"
+                    " by type 'TestInputObject'."
+                ]
+
     def describe_handles_custom_enum_values():
         def allows_custom_enum_values_as_inputs():
             result = execute_query("""
@@ -707,6 +753,19 @@ def describe_execute_handles_inputs():
             errors = result.errors
             assert errors
             assert errors[0].original_error
+
+        def shortens_a_missing_variable_name_in_a_required_argument_error():
+            prefix = "v" * 100
+            result = execute_query(
+                f"{{ fieldWithNonNullableStringInput(input: ${prefix}x) }}"
+            )
+
+            assert result.errors
+            assert [error.message for error in result.errors] == [
+                "Argument 'input' of required type 'String!'"
+                f" was provided the variable '${prefix}...'"
+                " which was not provided a runtime value."
+            ]
 
         def reports_error_for_non_provided_variables_for_non_nullable_inputs():
             # Note: this test would typically fail validation before

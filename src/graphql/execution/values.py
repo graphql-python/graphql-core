@@ -22,7 +22,13 @@ from ..language import (
 )
 from ..language.parser import MAX_NESTING_DEPTH
 from ..language.printer import print_for_error
-from ..pyutils import SuggestionBudget, Undefined, inspect, print_path_list
+from ..pyutils import (
+    SuggestionBudget,
+    Undefined,
+    inspect,
+    print_path_list,
+    truncate_string,
+)
 from ..type import (
     GraphQLDirective,
     GraphQLField,
@@ -181,6 +187,7 @@ def coerce_variable_values(
     suggestion_budget = SuggestionBudget()
     for var_def_node in var_def_nodes:
         var_name = var_def_node.variable.name.value
+        printed_name = truncate_string(var_name)
         var_type = type_from_ast(schema, var_def_node.type)
         if not is_input_type(var_type):
             # Must use input types for variables. This should be caught during
@@ -188,7 +195,8 @@ def coerce_variable_values(
             var_type_str = print_for_error(var_def_node.type)
             on_error(
                 GraphQLError(
-                    f"Variable '${var_name}' expected value of type '{var_type_str}'"
+                    f"Variable '${printed_name}'"
+                    f" expected value of type '{var_type_str}'"
                     " which cannot be used as an input type.",
                     var_def_node.type,
                 )
@@ -205,7 +213,7 @@ def coerce_variable_values(
                 var_type_str = inspect(var_type)
                 on_error(
                     GraphQLError(
-                        f"Variable '${var_name}' of required type '{var_type_str}'"
+                        f"Variable '${printed_name}' of required type '{var_type_str}'"
                         " was not provided.",
                         var_def_node,
                     )
@@ -217,24 +225,31 @@ def coerce_variable_values(
             var_type_str = inspect(var_type)
             on_error(
                 GraphQLError(
-                    f"Variable '${var_name}' of non-null type '{var_type_str}'"
+                    f"Variable '${printed_name}' of non-null type '{var_type_str}'"
                     " must not be null.",
                     var_def_node,
                 )
             )
             continue
 
+        # Missing and unknown fields can produce several errors at one input path.
+        previous_path: Optional[List[Union[str, int]]] = None
+        prefix = ""
+
         def on_input_value_error(
             path: List[Union[str, int]],
             invalid_value: Any,
             error: GraphQLError,
-            var_name: str = var_name,
+            printed_name: str = printed_name,
             var_def_node: VariableDefinitionNode = var_def_node,
         ) -> None:
-            invalid_str = inspect(invalid_value)
-            prefix = f"Variable '${var_name}' got invalid value {invalid_str}"
-            if path:
-                prefix += f" at '{var_name}{print_path_list(path)}'"
+            nonlocal previous_path, prefix
+            if path != previous_path:
+                invalid_str = inspect(invalid_value)
+                prefix = f"Variable '${printed_name}' got invalid value {invalid_str}"
+                if path:
+                    prefix += f" at '{printed_name}{print_path_list(path)}'"
+                previous_path = path
             on_error(
                 GraphQLError(
                     prefix + "; " + error.message,
@@ -344,7 +359,8 @@ def get_argument_values(
                 elif is_non_null_type(arg_type):  # pragma: no cover else
                     raise GraphQLError(
                         f"Argument '{name}' of required type '{arg_type}'"
-                        f" was provided the variable '${variable_name}'"
+                        " was provided the variable"
+                        f" '${truncate_string(variable_name)}'"
                         " which was not provided a runtime value.",
                         value_node,
                     )

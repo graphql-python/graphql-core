@@ -10,6 +10,7 @@ from ..pyutils import (
     inspect,
     is_iterable,
     print_path_list,
+    truncate_string,
     Undefined,
 )
 from ..type import (
@@ -210,8 +211,8 @@ def coerce_input_value_impl(
                     path.as_list() if path else [],
                     input_value,
                     GraphQLError(
-                        f"Field '{field_name}' is not defined by type '{type_.name}'."
-                        + suggestion
+                        f"Field '{truncate_string(field_name)}'"
+                        f" is not defined by type '{type_.name}'." + suggestion
                     ),
                 )
 
