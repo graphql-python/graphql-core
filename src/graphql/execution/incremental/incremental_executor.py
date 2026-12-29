@@ -15,7 +15,7 @@ from ..executor import (
     CollectedErrors,
     Executor,
     collect_iterator_awaitables,
-    to_nodes,
+    to_error_nodes,
 )
 from .build_execution_plan import build_execution_plan
 from .computation import Computation
@@ -699,7 +699,9 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                     return
                 except Exception as raw_error:
                     raise located_error(
-                        raw_error, to_nodes(field_details_list), stream_path.as_list()
+                        raw_error,
+                        to_error_nodes(field_details_list),
+                        stream_path.as_list(),
                     ) from raw_error
 
                 if queue.is_aborted():

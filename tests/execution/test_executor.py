@@ -11,6 +11,7 @@ from graphql.error import GraphQLError
 from graphql.execution import (
     ExecutionResult,
     Executor,
+    ExperimentalIncrementalExecutionResults,
     create_source_event_stream,
     execute,
     execute_root_selection_set,
@@ -1541,6 +1542,133 @@ def describe_base_executor_without_incremental_delivery():
         result = executor.execute_operation()
         assert is_awaitable(result)
         assert await result == ({"obj": {"echo": "hello"}}, None)
+
+
+def describe_execute_fields_that_are_selected_many_times():
+    repeated = " ".join(["field"] * 50)
+
+    def _check(errors: Any) -> None:
+        assert len(errors) == 3
+        for error in errors:
+            assert len(error.nodes) == len(error.locations) == 10
+            assert [node.name.value for node in error.nodes] == ["field"] * 10
+            columns = [location.column for location in error.locations]
+            assert columns == [columns[0] + 6 * i for i in range(10)]
+
+    def _fail(_info: GraphQLResolveInfo) -> Any:
+        raise RuntimeError("failed")
+
+    async def _fail_later(_info: GraphQLResolveInfo) -> Any:
+        raise RuntimeError("failed later")
+
+    def _failing_list() -> Any:
+        yield None
+        raise RuntimeError("list failed")
+
+    async def _failing_async_list() -> Any:
+        yield None
+        raise RuntimeError("async list failed")
+
+    @pytest.mark.parametrize(
+        ("type_", "value"),
+        [
+            ("Int", _fail),
+            ("Int", _fail_later),
+            ("Int", "invalid"),
+            ("Int!", None),
+            ("[Int!]", [None]),
+            ("[Int]", 1),
+            ("[Int]", lambda _info: _failing_list()),
+            ("[Int]", lambda _info: _failing_async_list()),
+            ("Named", {}),
+            ("Named", {"__typename": "Missing"}),
+            ("Named", {"__typename": "Named"}),
+            ("Named", {"__typename": "Query"}),
+        ],
+    )
+    async def limits_the_number_of_nodes_in_errors(type_, value):
+        schema = build_schema(
+            f"""
+            interface Named {{ name: String }}
+            type Item {{ field: {type_} }}
+            type Query {{ items: [Item] }}
+            """
+        )
+        selection = " { name }" if type_ == "Named" else ""
+        source = f"{{ items {{ {repeated.replace('field', 'field' + selection)} }} }}"
+        result = execute(schema, parse(source), {"items": [{"field": value}] * 3})
+        if is_awaitable(result):
+            result = await result
+        assert isinstance(result, ExecutionResult)
+        if selection:
+            assert result.errors
+            assert [len(error.nodes or []) for error in result.errors] == [10] * 3
+        else:
+            _check(result.errors)
+
+    async def limits_the_number_of_nodes_in_errors_of_subscriptions():
+        schema = build_schema(
+            "type Query { field: Int } type Subscription { field: Int }"
+        )
+        document = parse(f"subscription {{ {repeated} }}")
+        unknown = parse(f"subscription {{ {repeated.replace('field', 'other')} }}")
+        for doc, resolver in (
+            (document, _fail),
+            (document, _fail_later),
+            (unknown, _fail),
+        ):
+            executor = Executor.build(schema, doc, {"field": resolver})
+            assert isinstance(executor, Executor)
+            stream: Any = create_source_event_stream(executor)
+            if is_awaitable(stream):
+                stream = await stream
+            assert [len(error.nodes) for error in stream.errors] == [10]
+
+    async def limits_the_number_of_nodes_in_errors_of_streams():
+        schema = build_schema("type Query { field: [Int] }")
+        schema = GraphQLSchema(
+            schema.query_type, directives=[*schema.directives, GraphQLStreamDirective]
+        )
+        streamed = " ".join(["field @stream(initialCount: 1)"] * 50)
+        for value in (_failing_list, _failing_async_list):
+            result = experimental_execute_incrementally(
+                schema,
+                parse(f"{{ {streamed} }}"),
+                {"field": lambda _info, value=value: value()},
+            )
+            if is_awaitable(result):
+                result = await result
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            errors = [
+                error
+                async for payload in result.subsequent_results
+                for completed in payload.completed or []
+                for error in completed.errors or []
+            ]
+            assert [len(error.nodes or []) for error in errors] == [10]
+
+    def passes_all_nodes_to_the_resolvers():
+        infos: list[GraphQLResolveInfo] = []
+
+        def resolve(info: GraphQLResolveInfo) -> int:
+            infos.append(info)
+            return 1
+
+        schema = build_schema(
+            "type Item { field: Int, other: Int } type Query { items: [Item] }"
+        )
+        result = execute_sync(
+            schema,
+            parse(f"{{ items {{ {repeated} other }} }}"),
+            {"items": [{"field": resolve, "other": resolve}] * 3},
+        )
+        assert result == ({"items": [{"field": 1, "other": 1}] * 3}, None)
+        assert [len(info.field_nodes) for info in infos] == [50, 1] * 3
+        assert all(
+            node.name.value == info.field_name
+            for info in infos
+            for node in info.field_nodes
+        )
 
 
 def describe_execute_suggestion_budget():

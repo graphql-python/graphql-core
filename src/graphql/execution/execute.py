@@ -33,6 +33,7 @@ from .executor import (
     default_field_resolver,
     default_type_resolver,
     discard_awaitable,
+    to_error_nodes,
 )
 from .executor_throwing_on_incremental import ExecutorThrowingOnIncremental
 from .incremental.incremental_executor import IncrementalExecutor
@@ -1101,7 +1102,7 @@ def execute_subscription(
     field_nodes = [field_details.node for field_details in field_details_list]
     if not field_def:
         msg = f"The subscription field '{field_name}' is not defined."
-        raise GraphQLError(msg, field_nodes)
+        raise GraphQLError(msg, to_error_nodes(field_details_list))
 
     path = Path(None, response_name, root_type.name)
     info = executor.build_resolve_info(field_def, field_nodes, root_type, path)
@@ -1145,14 +1146,18 @@ def execute_subscription(
                         await executor.with_abort_signal(result, close_event_stream)
                     )
                 except Exception as error:
-                    raise located_error(error, field_nodes, path.as_list()) from error
+                    raise located_error(
+                        error, to_error_nodes(field_details_list), path.as_list()
+                    ) from error
 
             return await_result()
 
         return assert_event_stream(result)
 
     except Exception as error:
-        raise located_error(error, field_nodes, path.as_list()) from error
+        raise located_error(
+            error, to_error_nodes(field_details_list), path.as_list()
+        ) from error
 
 
 def assert_event_stream(result: Any) -> AsyncIterable:

@@ -338,6 +338,10 @@ class PendingList:
                 waiter.set_result(None)
 
 
+# The maximum number of field nodes in an error that is raised during execution.
+MAX_ERROR_NODES = 10
+
+
 class SharedExecutionState:
     """The caches and allowances of one execution or subscription event.
 
@@ -347,19 +351,27 @@ class SharedExecutionState:
     For internal use only.
     """
 
-    __slots__ = "relevant_sub_fields", "stream_usages", "suggestion_budget"
+    __slots__ = (
+        "field_nodes",
+        "relevant_sub_fields",
+        "stream_usages",
+        "suggestion_budget",
+    )
 
     # The caches are keyed by field details lists.
     relevant_sub_fields: dict[
         tuple[GraphQLObjectType, int], tuple[FieldDetailsList, CollectedFields]
     ]
     stream_usages: RefMap[FieldDetailsList, StreamUsage]
+    # The nodes of fields that have been selected many times.
+    field_nodes: RefMap[FieldDetailsList, list[FieldNode]]
     # The work allowance for error suggestions.
     suggestion_budget: SuggestionBudget
 
     def __init__(self) -> None:
         self.relevant_sub_fields = {}
         self.stream_usages = RefMap()
+        self.field_nodes = RefMap()
         self.suggestion_budget = SuggestionBudget()
 
 
@@ -1123,9 +1135,17 @@ class Executor(Generic[TContext]):
         if self.middleware_manager:
             resolve_fn = self.middleware_manager.get_field_resolver(resolve_fn)
 
-        info = self.build_resolve_info(
-            field_def, to_nodes(field_details_list), parent_type, path
-        )
+        if len(field_details_list) <= MAX_ERROR_NODES:
+            field_nodes = to_nodes(field_details_list)
+        else:
+            # Do not collect many nodes again for every item of a list.
+            nodes_cache = self._shared_state.field_nodes
+            field_nodes = nodes_cache.get(field_details_list) or to_nodes(
+                field_details_list
+            )
+            nodes_cache[field_details_list] = field_nodes
+
+        info = self.build_resolve_info(field_def, field_nodes, parent_type, path)
 
         # Get the resolve function, regardless of if its result is normal or abrupt
         # (error).
@@ -1243,7 +1263,9 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
-        error = located_error(raw_error, to_nodes(field_details_list), path.as_list())
+        error = located_error(
+            raw_error, to_error_nodes(field_details_list), path.as_list()
+        )
 
         # If the field type is non-nullable, then it is resolved without any protection
         # from errors, however it still properly locates the error.
@@ -1942,7 +1964,7 @@ class Executor(Generic[TContext]):
                     break
                 except Exception as raw_error:
                     raise located_error(
-                        raw_error, to_nodes(field_details_list), path.as_list()
+                        raw_error, to_error_nodes(field_details_list), path.as_list()
                     ) from raw_error
 
                 if pending_list.error is not None:
@@ -2426,7 +2448,7 @@ class Executor(Generic[TContext]):
                 " a 'resolve_type' function or each possible type should provide"
                 " an 'is_type_of' function."
             )
-            raise GraphQLError(msg, to_nodes(field_details_list))
+            raise GraphQLError(msg, to_error_nodes(field_details_list))
 
         if not isinstance(runtime_type_name, str):
             msg = (
@@ -2436,7 +2458,7 @@ class Executor(Generic[TContext]):
                 f" {inspect(result)}, received '{inspect(runtime_type_name)}',"
                 " which is not a valid Object type name."
             )
-            raise GraphQLError(msg, to_nodes(field_details_list))
+            raise GraphQLError(msg, to_error_nodes(field_details_list))
 
         runtime_type = self.schema.get_type(runtime_type_name)
 
@@ -2445,21 +2467,21 @@ class Executor(Generic[TContext]):
                 f"Abstract type '{return_type}' was resolved to a type"
                 f" '{runtime_type_name}' that does not exist inside the schema."
             )
-            raise GraphQLError(msg, to_nodes(field_details_list))
+            raise GraphQLError(msg, to_error_nodes(field_details_list))
 
         if not is_object_type(runtime_type):
             msg = (
                 f"Abstract type '{return_type}' was resolved"
                 f" to a non-object type '{runtime_type_name}'."
             )
-            raise GraphQLError(msg, to_nodes(field_details_list))
+            raise GraphQLError(msg, to_error_nodes(field_details_list))
 
         if not self.schema.is_sub_type(return_type, runtime_type):
             msg = (
                 f"Runtime Object type '{runtime_type}' is not a possible"
                 f" type for '{return_type}'."
             )
-            raise GraphQLError(msg, to_nodes(field_details_list))
+            raise GraphQLError(msg, to_error_nodes(field_details_list))
 
         return runtime_type
 
@@ -2602,13 +2624,22 @@ def to_nodes(field_details_list: FieldDetailsList) -> list[FieldNode]:
     return [field_details.node for field_details in field_details_list]
 
 
+def to_error_nodes(field_details_list: FieldDetailsList) -> list[FieldNode]:
+    """Convert a field group to the list of field nodes that is used in errors.
+
+    The same field can be selected many times, and it can fail for many items of a list.
+    Therefore, only the first nodes are used.
+    """
+    return to_nodes(field_details_list[:MAX_ERROR_NODES])
+
+
 def invalid_return_type_error(
     return_type: GraphQLObjectType, result: Any, field_details_list: FieldDetailsList
 ) -> GraphQLError:
     """Create a GraphQLError for an invalid return type."""
     return GraphQLError(
         f"Expected value of type '{return_type}' but got: {inspect(result)}.",
-        to_nodes(field_details_list),
+        to_error_nodes(field_details_list),
     )
 
 
