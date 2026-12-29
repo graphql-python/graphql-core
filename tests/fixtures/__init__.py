@@ -5,6 +5,7 @@ from asyncio import get_running_loop
 from contextlib import contextmanager, suppress
 from gc import collect
 from pathlib import Path
+from platform import python_implementation
 from warnings import catch_warnings, simplefilter
 
 import pytest
@@ -43,7 +44,9 @@ def no_leftovers():
         loop.set_exception_handler(
             lambda _loop, context: messages.append(context["message"])
         )
-    cleanup()  # do not report what other tests have left behind
+    # Do not report what other tests have left behind. In PyPy, coroutines held by other
+    # coroutines are only collected in the next round.
+    cleanup(20 if python_implementation() == "PyPy" else 2)
     messages.clear()
     try:
         with catch_warnings(record=True) as caught:

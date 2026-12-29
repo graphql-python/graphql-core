@@ -541,6 +541,11 @@ class WorkQueue:
                     # that work spawned by them is scheduled before the next
                     # batch and before the success of this stream.
                     await handled.wait()
+            except CancelledError as error:
+                if self._stopped:
+                    raise
+                # not this pump has been cancelled, but a stream item
+                self._push(_StreamFailure(stream, error))
             except Exception as error:
                 self._push(_StreamFailure(stream, error))
             else:

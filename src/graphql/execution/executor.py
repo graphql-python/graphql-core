@@ -234,6 +234,16 @@ class CollectedErrors:
         return True
 
 
+class ExecutionEndedError(RuntimeError):
+    """Internal error stopping work that is not needed any more.
+
+    It is not reported, since the execution that would report it has ended.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Aborted!")
+
+
 class PendingList:
     """An async list that is being completed and can be stopped from outside.
 
@@ -1514,14 +1524,14 @@ class Executor(Generic[TContext]):
         """Close all async lists that are still being completed.
 
         When the execution ends, these can only be lists that have been discarded.
-        Lists that are still delivered after that will be closed immediately.
+        Values that are still delivered after that will be discarded.
 
         :meta private:
         """
         self.collected_errors.ended = True
         pending_lists = self.pending_lists
         if pending_lists:
-            error = RuntimeError("Aborted!")
+            error = ExecutionEndedError()
             for pending_list in list(pending_lists):
                 pending_list.stop(error)
 
@@ -1747,6 +1757,9 @@ class Executor(Generic[TContext]):
         """
         try:
             resolved = await self.with_abort_signal(result, None, return_type)
+            if self.collected_errors.ended:
+                self.discard_value(return_type, resolved)
+                raise ExecutionEndedError  # noqa: TRY301
             completed = self.complete_value(
                 return_type,
                 field_details_list,
@@ -2032,8 +2045,6 @@ class Executor(Generic[TContext]):
                 self.pending_lists = {pending_list: None}
             else:
                 pending_lists[pending_list] = None
-            if self.collected_errors.ended:
-                pending_list.stop(RuntimeError("Aborted!"))
 
             return self.complete_async_iterator_value(
                 item_type,
@@ -2259,6 +2270,9 @@ class Executor(Generic[TContext]):
         """
         try:
             resolved = await self.with_abort_signal(item, None, item_type)
+            if self.collected_errors.ended:
+                self.discard_value(item_type, resolved)
+                raise ExecutionEndedError  # noqa: TRY301
             completed = self.complete_value(
                 item_type,
                 field_details_list,
@@ -2320,9 +2334,12 @@ class Executor(Generic[TContext]):
         if self.is_awaitable(runtime_type):
 
             async def await_complete_object_value() -> Any:
+                resolved_type = await self.with_abort_signal(runtime_type)  # type: ignore
+                if self.collected_errors.ended:
+                    raise ExecutionEndedError
                 value = self.complete_object_value(
                     self.ensure_valid_runtime_type(
-                        await self.with_abort_signal(runtime_type),  # type: ignore
+                        resolved_type,
                         return_type,
                         field_details_list,
                         info,
@@ -2432,7 +2449,10 @@ class Executor(Generic[TContext]):
             if self.is_awaitable(is_type_of):
 
                 async def execute_subfields_async() -> dict[str, Any]:
-                    if not await self.with_abort_signal(is_type_of):
+                    is_valid_type = await self.with_abort_signal(is_type_of)
+                    if self.collected_errors.ended:
+                        raise ExecutionEndedError
+                    if not is_valid_type:
                         raise invalid_return_type_error(
                             return_type, result, field_details_list
                         )

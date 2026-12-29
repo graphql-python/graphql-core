@@ -29,11 +29,14 @@ from graphql import (
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
+    assert_interface_type,
+    assert_object_type,
     build_schema,
 )
 from graphql.execution import (
     AbortedGraphQLExecutionError,
     ExecutionHooks,
+    ExecutionResult,
     Executor,
     ExperimentalIncrementalExecutionResults,
     execute,
@@ -346,10 +349,8 @@ def describe_execute_cancellation():
                 """
                 {
                   blocker
-                  todo {
-                    ... @defer { author { name } }
-                    ... @defer { id }
-                  }
+                  ... @defer { todo { author { name } } }
+                  ... @defer { todo { id } }
                 }
                 """
             ),
@@ -1933,6 +1934,51 @@ def describe_execute_cancellation():
             delivery.set()
             await wait_for(finished.wait(), 1)
         assert (row.pulls, row.closed) == (0, 1)
+
+    @pytest.mark.parametrize("late", ["value", "list item", "type", "type check"])
+    async def discards_values_that_are_delivered_after_the_execution_has_ended(late):
+        late_schema = build_schema(
+            """
+            interface Named { name: String }
+            type User implements Named { name: String }
+            type Query { user: User users: [User] named: Named required: String! }
+            """
+        )
+        user_type = assert_object_type(late_schema.type_map["User"])
+        named_type = assert_interface_type(late_schema.type_map["Named"])
+        user = {"name": must_not_be_called}
+
+        async def deliver(value: Any) -> Any:
+            await delivery.wait()
+            return value
+
+        delivery, finished = Event(), Event()
+        root_value: dict[str, Any] = {"user": user, "required": None}
+        field = "user"
+        if late == "value":
+            root_value["user"] = deliver(user)
+        elif late == "list item":
+            field, root_value["users"] = "users", [deliver(user)]
+        elif late == "type":
+            field, root_value["named"] = "named", user
+            named_type.resolve_type = lambda *_args: deliver("User")
+        else:
+            user_type.is_type_of = lambda *_args: deliver(True)
+
+        with no_leftovers():
+            result = execute(
+                late_schema,
+                parse(f"{{ {field} {{ name }} required }}"),
+                root_value,
+                hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+            )
+            assert isinstance(result, ExecutionResult)
+            assert result.data is None
+            assert result.errors
+            assert len(result.errors) == 1
+            delivery.set()
+            await wait_for(finished.wait(), 1)
+            assert len(result.errors) == 1
 
     async def completes_async_lists_of_subscription_events_after_an_event_has_ended():
         async def items(_info):

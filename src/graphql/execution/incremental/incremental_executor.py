@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import ensure_future, gather
+from asyncio import CancelledError, ensure_future, gather
 from contextlib import suppress
 from copy import copy
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -24,6 +24,7 @@ from .stream_item_queue import StreamItemQueue
 from .work_queue import Work, WorkResult, WorkTask
 
 if TYPE_CHECKING:
+    from asyncio import Future
     from collections.abc import AsyncIterator, Iterator, Sequence
 
     from ...pyutils import AwaitableOrValue, Path, SetMap
@@ -240,7 +241,11 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         awaitables: list[Any] = []
         is_awaitable = self.is_awaitable
         for task in work.tasks:
+            # also settle the future that abort() cancels
+            pending_future = task.computation.pending_future
             abort_result = task.computation.abort(reason)
+            if pending_future is not None:
+                awaitables.append(pending_future)
             if is_awaitable(abort_result):
                 awaitables.append(abort_result)
         for stream in work.streams:
@@ -264,6 +269,11 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         abort_result = self.abort(reason)
         if self.is_awaitable(abort_result):
             self.settle_in_background([abort_result])
+
+    def abort_if_failed(self, future: Future[Any]) -> None:
+        """Abort the produced incremental work if its future has not succeeded."""
+        if future.cancelled() or future.exception() is not None:
+            self.abort_in_background()
 
     def build_response(
         self, data: dict[str, Any] | None
@@ -706,11 +716,20 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                 )
                 if is_awaitable(result):
                     if enable_early_execution:
-                        await queue.push(ensure_future(result))
+                        future = ensure_future(result)
+                        # An item can also be cancelled from outside, even before it
+                        # has been started, and then could not abort its own work.
+                        future.add_done_callback(sub_executor.abort_if_failed)
+                        await queue.push(future, sub_executor.abort)
                     else:
-                        await queue.push(await result)
+                        try:
+                            result = await result
+                        except CancelledError:
+                            sub_executor.abort_in_background()
+                            raise
+                        await queue.push(result, sub_executor.abort)
                 else:
-                    await queue.push(cast("WorkResult", result))
+                    await queue.push(cast("WorkResult", result), sub_executor.abort)
 
                 index += 1
 

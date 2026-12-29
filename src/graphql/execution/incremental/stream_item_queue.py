@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from asyncio import (
+    CancelledError,
     Event,
     Future,
     Queue,
     QueueEmpty,
+    current_task,
     ensure_future,
     gather,
     get_running_loop,
     isfuture,
+    shield,
+    wait,
 )
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...pyutils.is_awaitable import is_awaitable
 
@@ -20,17 +24,38 @@ if TYPE_CHECKING:
     from asyncio import Task
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 
+    from ...pyutils import AwaitableOrValue
     from .work_queue import WorkResult
+
+    AbortFn = Callable[[BaseException | None], AwaitableOrValue[None]]
 
 __all__ = ["StreamItemQueue"]
 
 _END: Any = object()  # sentinel marking the normal end of the stream
 
 
+class _Entry(NamedTuple):
+    """An entry with the result of a stream item."""
+
+    result: WorkResult | Future[WorkResult]
+    abort: AbortFn | None
+
+
 class _ErrorEntry(NamedTuple):
     """An entry marking the failure of the stream."""
 
     error: BaseException
+
+
+def cancel_once(future: Future[Any]) -> None:
+    """Cancel a future or task if it is not already being cancelled.
+
+    Another cancellation would interrupt the cleanup that it runs when it is cancelled.
+    Tasks can only tell this since Python 3.11.
+    """
+    cancelling = getattr(future, "cancelling", None)
+    if cancelling is None or not cancelling():
+        future.cancel()
 
 
 class StreamItemQueue:
@@ -50,9 +75,11 @@ class StreamItemQueue:
     In eager mode, the producer is started as soon as possible; otherwise it
     is started lazily when the batches are first consumed.
 
-    Aborting the queue cancels the producer and all pending item futures and
-    awaits their cancellation before running the cleanup callback, so that no
-    asynchronous work is left behind unsettled.
+    Aborting the queue discards all results that have not been delivered: the
+    work belonging to them is aborted, and pending item futures are cancelled.
+    The producer is cancelled as well, and the cleanup callback is run after
+    these cancellations have settled. This is done only once and will also be
+    finished when the consumer waiting for it is cancelled.
 
     For internal use only.
     """
@@ -60,8 +87,7 @@ class StreamItemQueue:
     def __init__(
         self,
         produce: Callable[[StreamItemQueue], Coroutine[Any, Any, None]],
-        on_abort: Callable[[BaseException | None], Awaitable[None] | None]
-        | None = None,
+        on_abort: AbortFn | None = None,
         eager: bool = False,
         capacity: int = 100,
     ) -> None:
@@ -70,12 +96,15 @@ class StreamItemQueue:
         self._on_abort = on_abort
         self._eager = eager
         self._entries: Queue[Any] = Queue(capacity)
+        self._held_entry: Any = None
         self._started = Event()
         self._producer_task: Task[None] | None = None
-        self._producer_parked = False
-        self._producer_cancelled = False
-        self._pending_futures: set[Future[WorkResult]] = set()
+        self._cleanup_task: Task[None] | None = None
+        self._pending_futures: dict[Future[WorkResult], AbortFn | None] = {}
+        self._discarded_work: list[Awaitable[Any]] = []
+        self._failure: BaseException | None = None
         self._aborted = False
+        self._discarded = False
         self._finished = False
         self._stopped = False
         if eager:
@@ -95,40 +124,57 @@ class StreamItemQueue:
         """Run the producer, finishing the queue when it is done."""
         if not self._eager:
             await self._started.wait()
-        entries = self._entries
+        last_entry = _END
         try:
             await self._produce(self)
-        except Exception as error:
+        except (Exception, CancelledError) as error:
             if self._aborted:
+                if isinstance(error, CancelledError):
+                    raise
                 return  # the source failed while it was being cancelled
             # settle the pending item futures and clean up the source
             # before delivering the failure
             self._aborted = True
-            await self._settle_pending()
-            on_abort = self._on_abort
-            if on_abort is not None:
-                cleanup = on_abort(error)
-                if is_awaitable(cleanup):
-                    await cleanup
-            self._producer_parked = True  # may park on the full queue
-            await entries.put(_ErrorEntry(error))
+            self._failure = error
+            self._discard_pending(error)
+            await self._clean_up(error)
+            if isinstance(error, CancelledError):
+                # Usually, not this task has been cancelled, but the current item.
+                # In Python 3.10, only make sure that this task will not be parked.
+                is_cancelled = getattr(current_task(), "cancelling", self._entries.full)
+                if is_cancelled():
+                    raise
+            last_entry = _ErrorEntry(error)
         else:
             if self._aborted:
                 return  # the source ignored that it was being cancelled
             self._finished = True
-            self._producer_parked = True  # may park on the full queue
-            await entries.put(_END)
+        if not self._discarded:
+            await self._entries.put(last_entry)  # may park on the full queue
 
-    async def push(self, result: WorkResult | Future[WorkResult]) -> None:
+    async def push(
+        self, result: WorkResult | Future[WorkResult], abort: AbortFn | None = None
+    ) -> None:
         """Push a settled or still pending stream item result onto the queue.
+
+        If the result is discarded before it has been delivered, the given function
+        is called to abort the work belonging to the item.
 
         Blocks when the queue has reached its capacity, pacing the producer.
         """
         if isfuture(result):
-            pending_futures = self._pending_futures
-            pending_futures.add(result)
-            result.add_done_callback(pending_futures.discard)
-        await self._entries.put(result)
+            self._pending_futures[result] = abort
+            result.add_done_callback(self._forget_future)
+        entry = _Entry(result, abort)
+        try:
+            await self._entries.put(entry)
+        except CancelledError:
+            self._discard_entry(entry, None)
+            raise
+
+    def _forget_future(self, future: Future[WorkResult]) -> None:
+        """Forget an item future that is done."""
+        self._pending_futures.pop(future, None)
 
     async def batches(self) -> AsyncIterator[Sequence[WorkResult]]:
         """Iterate over the batches of settled stream item results in order.
@@ -140,44 +186,53 @@ class StreamItemQueue:
         self._start()
         self._started.set()
         entries = self._entries
-        held: Any = None
         while True:
-            entry = await entries.get() if held is None else held
-            held = None
-            if isfuture(entry):
-                try:
-                    entry = await entry
-                except Exception:
-                    await self._cleanup()
-                    raise
+            entry, self._held_entry = self._held_entry, None
+            if entry is None:
+                entry = await entries.get()
             if entry is _END:
                 self._stopped = True
                 return
             if isinstance(entry, _ErrorEntry):
                 raise entry.error
-            batch = [entry]
+            result = entry.result
+            if isfuture(result):
+                if not result.done():
+                    self._held_entry = entry  # can still be discarded
+                    await wait([result])
+                    if self._held_entry is None:
+                        return
+                    self._held_entry = None
+                error = get_error(result)
+                if error is not None:
+                    # If the source has failed, the item has been cancelled for this.
+                    error = self._failure or error
+                    cleanup = self.abort(error)
+                    if cleanup is not None:
+                        await cleanup
+                    raise error
+                result = result.result()
+            batch = [result]
             while True:
                 try:
-                    next_entry = entries.get_nowait()
+                    entry = entries.get_nowait()
                 except QueueEmpty:
                     break
-                if next_entry is _END:
+                if entry is _END:
                     # allow peeking ahead to see that the stream has stopped
                     self._stopped = True
-                    held = next_entry  # finish after delivering this batch
+                    self._held_entry = entry  # finish after delivering this batch
                     break
-                if isinstance(next_entry, _ErrorEntry) or (
-                    isfuture(next_entry) and not next_entry.done()
-                ):
-                    held = next_entry  # deliver the current batch first
+                if isinstance(entry, _ErrorEntry):
+                    self._held_entry = entry  # deliver the current batch first
                     break
-                if isfuture(next_entry):
-                    try:
-                        next_entry = next_entry.result()
-                    except Exception:
-                        held = next_entry  # re-raise when delivered as head
+                result = entry.result
+                if isfuture(result):
+                    if not result.done() or get_error(result) is not None:
+                        self._held_entry = entry  # deliver the current batch first
                         break
-                batch.append(next_entry)
+                    result = result.result()
+                batch.append(result)
             yield batch
 
     def is_stopped(self) -> bool:
@@ -188,76 +243,90 @@ class StreamItemQueue:
         """Check whether the stream has been aborted or has failed."""
         return self._aborted
 
-    def abort(self, reason: BaseException | None = None) -> Awaitable[None] | None:
+    def abort(self, reason: BaseException | None = None) -> Awaitable[Any] | None:
         """Abort the stream with an optional reason.
 
-        Cancels the producer and the pending item futures and returns an
-        awaitable for the asynchronous part of the cleanup, or None when the
-        whole cleanup could be run synchronously.
+        Discards everything that has not been delivered and returns an awaitable
+        for the asynchronous part of the cleanup, or None when the whole cleanup
+        could be run synchronously or has already been finished.
         """
-        producer_task = self._producer_task
-        running = producer_task is not None and not producer_task.done()
-        parked = running and self._producer_parked and not self._producer_cancelled
-        if parked:
-            # release the producer parked on the back-pressured queue
-            # while trying to deliver its final entry
-            producer_task.cancel()  # type: ignore[union-attr]
-            self._producer_cancelled = True
-        if self._aborted:
-            # Aborted (or failed) before, so the cleanup has already run; only
-            # release a producer that was still parked.
-            return self._settle_parked() if parked else None
-        self._aborted = True
-        if self._finished:
-            # The source finished normally, so it must not be cleaned up; only
-            # release a producer that was still parked and settle any still
-            # pending early executed item futures.
-            if not parked and not self._pending_futures:
-                return None
-            for future in self._pending_futures:
-                future.cancel()
-            return self._settle_parked()
-        if running and not self._producer_cancelled:
-            producer_task.cancel()  # type: ignore[union-attr]
-            self._producer_cancelled = True
-        for future in self._pending_futures:
-            future.cancel()
-        if not running and not self._pending_futures:
-            # nothing to cancel asynchronously, just run the cleanup callback
-            on_abort = self._on_abort
-            if on_abort is not None:
-                cleanup = on_abort(reason)
-                if is_awaitable(cleanup):
-                    return cleanup
-            return None
-        return self._cleanup(reason)
-
-    async def _settle_parked(self) -> None:
-        """Await the cancelled parked producer and settle pending item futures."""
-        # the callers guarantee that the producer task has been created
-        producer_task = cast("Task[None]", self._producer_task)
-        await gather(producer_task, return_exceptions=True)
-        await self._settle_pending()
-
-    async def _settle_pending(self) -> None:
-        """Cancel and settle all still pending item futures."""
-        pending = [future for future in self._pending_futures if not future.done()]
-        if pending:
-            for future in pending:
-                future.cancel()
-            await gather(*pending, return_exceptions=True)
-
-    async def _cleanup(self, reason: BaseException | None = None) -> None:
-        """Cancel all pending work, awaiting it, and run the abort callback."""
+        self._discarded = True
+        self._discard_entries(reason)
+        self._discard_pending(reason)
+        # If the source finished normally or failed, it must not be cleaned up again.
+        # A producer parked while delivering its last entry has now been released.
+        clean_up_source = not self._aborted and not self._finished
         self._aborted = True
         producer_task = self._producer_task
-        if producer_task is not None and not producer_task.done():
-            producer_task.cancel()
-            self._producer_cancelled = True
+        if producer_task is not None and producer_task.done():
+            producer_task = None
+        if clean_up_source:
+            if producer_task is None:
+                # nothing to settle asynchronously, just run the cleanup callback
+                on_abort = self._on_abort
+                cleanup = None if on_abort is None else on_abort(reason)
+                return cleanup if is_awaitable(cleanup) else None
+            cancel_once(producer_task)
+            self._cleanup_task = ensure_future(self._clean_up(reason, producer_task))
+        elif self._discarded_work and self._cleanup_task is None:
+            self._cleanup_task = ensure_future(self._settle_discarded())
+        tasks = [
+            task
+            for task in (producer_task, self._cleanup_task)
+            if task is not None and not task.done()
+        ]
+        # The cleanup shall be finished even if nobody waits for it any more.
+        return shield(gather(*tasks, return_exceptions=True)) if tasks else None
+
+    def _discard_entries(self, reason: BaseException | None) -> None:
+        """Discard all buffered entries."""
+        entries = self._entries
+        held_entry, self._held_entry = self._held_entry, None
+        if held_entry is not None:
+            self._discard_entry(held_entry, reason)
+        while not entries.empty():
+            self._discard_entry(entries.get_nowait(), reason)
+
+    def _discard_entry(self, entry: Any, reason: BaseException | None) -> None:
+        """Discard an entry, aborting the work belonging to it."""
+        if isinstance(entry, _Entry) and entry.abort is not None:
+            self._abort_work(entry.abort, reason)
+
+    def _discard_pending(self, reason: BaseException | None) -> None:
+        """Cancel all pending item futures and abort the work belonging to them."""
+        pending_futures, self._pending_futures = self._pending_futures, {}
+        for future, abort in pending_futures.items():
+            cancel_once(future)
+            self._discarded_work.append(future)
+            if abort is not None:
+                self._abort_work(abort, reason)
+
+    def _abort_work(self, abort: AbortFn, reason: BaseException | None) -> None:
+        """Abort the work belonging to a discarded item."""
+        cleanup = abort(reason)
+        if is_awaitable(cleanup):
+            self._discarded_work.append(ensure_future(cleanup))
+
+    async def _settle_discarded(self) -> None:
+        """Wait until all discarded work has settled."""
+        while self._discarded_work:
+            discarded_work, self._discarded_work = self._discarded_work, []
+            await gather(*discarded_work, return_exceptions=True)
+
+    async def _clean_up(
+        self, reason: BaseException | None, producer_task: Task[None] | None = None
+    ) -> None:
+        """Wait until all work has settled, then run the abort callback."""
+        if producer_task is not None:
             await gather(producer_task, return_exceptions=True)
-        await self._settle_pending()
+        await self._settle_discarded()
         on_abort = self._on_abort
         if on_abort is not None:
             cleanup = on_abort(reason)
             if is_awaitable(cleanup):
                 await cleanup
+
+
+def get_error(future: Future[Any]) -> BaseException | None:
+    """Get the error of a future that is done, if it has failed or was cancelled."""
+    return CancelledError() if future.cancelled() else future.exception()

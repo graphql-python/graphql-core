@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import sys
 from asyncio import (
     CancelledError,
     Event,
     Future,
     Lock,
+    all_tasks,
     ensure_future,
     gather,
     get_running_loop,
+    run,
     sleep,
     wait_for,
 )
 from collections.abc import Awaitable
+from contextlib import suppress
 from typing import Any, NamedTuple
 
 import pytest
@@ -41,7 +45,7 @@ from graphql.type import (
     GraphQLString,
 )
 
-from ...fixtures import no_leftovers
+from ...fixtures import cleanup, no_leftovers
 
 pytestmark = [
     pytest.mark.anyio,
@@ -166,6 +170,63 @@ def modified_args(args: dict[str, Any], **modifications: Any) -> dict[str, Any]:
 
 def must_not_be_called(*_args, **_kwargs):
     pytest.fail("Should not be called")  # pragma: no cover
+
+
+class NestedStreams:
+    """Items with a nested stream, counting how many of these are opened and closed."""
+
+    schema = build_schema(
+        """
+        type Item { id: Int slow: Int live: [Int] }
+        type Query { items: [Item] item: Item slow: Int }
+        """
+    )
+
+    def __init__(self, rows: int = 1, close_ticks: int = 0) -> None:
+        self.rows = rows
+        self.close_ticks = close_ticks
+        self.opened = self.closed = 0
+        self.tasks_before = all_tasks()
+
+    async def live(self, _info):
+        self.opened += 1
+        try:
+            for row in range(self.rows):
+                yield row
+            await Event().wait()
+        finally:
+            for _ in range(self.close_ticks):
+                await sleep(0)
+            self.closed += 1
+
+    async def slow(self, _info):
+        await Event().wait()
+
+    def item(self, slow: bool = False) -> dict[str, Any]:
+        return {"slow": self.slow if slow else 1, "live": self.live}
+
+    async def execute(
+        self, source: str, root_value: Any, early_execution: bool = True
+    ) -> Any:
+        result = experimental_execute_incrementally(
+            self.schema,
+            parse(source),
+            root_value,
+            enable_early_execution=early_execution,
+        )
+        if isinstance(result, Awaitable):
+            result = await wait_for(result, 1)
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        return result.subsequent_results
+
+    async def check_all_closed(self, opened: int | None = None) -> None:
+        for _ in range(20 + self.close_ticks):
+            await sleep(0)
+        if opened is not None:
+            assert self.opened == opened
+        assert self.opened - self.closed == 0
+        assert all_tasks() == self.tasks_before
+        cleanup()  # items cancelled before their first step leave unawaited coroutines
 
 
 async def cancel_stream_during_pull(
@@ -1264,7 +1325,7 @@ def describe_execute_stream_directive():
             started.set()
             return late_child()
 
-        async def blocker(_info):
+        async def blocker(_info):  # pragma: no cover
             await finished.wait()
 
         result = experimental_execute_incrementally(
@@ -1342,6 +1403,183 @@ def describe_execute_stream_directive():
                 await sleep(0)
             await wait_for(result.subsequent_results.aclose(), 1)
             assert cancelled.is_set()
+
+    @pytest.mark.parametrize("ticks", range(8))
+    @pytest.mark.parametrize("requested", [False, True])
+    async def closes_nested_streams_of_pending_items_when_the_response_is_closed(
+        ticks, requested
+    ):
+        nested = NestedStreams()
+        results = await nested.execute(
+            "{ items @stream { slow live @stream } }",
+            {"items": [nested.item(slow=True) for _ in range(5)]},
+        )
+        if requested:
+            next_task = ensure_future(anext(results))
+        for _ in range(ticks):
+            await sleep(0)
+        if requested:
+            next_task.cancel()
+            await gather(next_task, return_exceptions=True)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed(5 if ticks > 4 else None)
+
+    async def closes_nested_streams_when_an_item_fails():
+        nested = NestedStreams()
+
+        async def failing(_info):
+            await sleep(0)
+            await sleep(0)
+            raise RuntimeError("item failed")
+
+        nested.schema = build_schema(
+            """
+            type Item { id: Int! live: [Int] }
+            type Query { items: [Item!] }
+            """
+        )
+        results = await nested.execute(
+            "{ items @stream { id live @stream } }",
+            {"items": [{"id": failing, "live": nested.live}]},
+        )
+        result = await wait_for(anext(results), 1)
+        assert result.completed[0].errors[0].message == "item failed"
+        assert not result.has_next
+        await nested.check_all_closed(1)
+
+    async def closes_nested_streams_when_pending_items_fail():
+        nested = NestedStreams()
+
+        async def items(_info):
+            yield nested.item(slow=True)
+            await sleep(0)
+            await sleep(0)
+            raise RuntimeError("no more items")
+
+        results = await nested.execute(
+            "{ items @stream { slow live @stream } }", {"items": items}
+        )
+        assert (await wait_for(anext(results), 1)).formatted == {
+            "completed": [
+                {
+                    "id": "0",
+                    "errors": [
+                        {
+                            "message": "no more items",
+                            "locations": [{"line": 1, "column": 3}],
+                            "path": ["items"],
+                        }
+                    ],
+                }
+            ],
+            "hasNext": False,
+        }
+        await nested.check_all_closed()
+
+    @pytest.mark.parametrize("early_execution", [False, True])
+    async def closes_nested_streams_when_a_running_item_is_cancelled(early_execution):
+        nested = NestedStreams()
+        started = Event()
+
+        async def slow(_info):
+            started.set()
+            await Event().wait()
+
+        class Live:
+            def __aiter__(self):
+                nested.opened += 1
+                return self
+
+            async def aclose(self):
+                nested.closed += 1
+
+        results = await nested.execute(
+            "{ items @stream { live @stream slow } }",
+            {"items": [{"slow": slow, "live": Live()}]},
+            early_execution,
+        )
+        next_task = ensure_future(anext(results))
+        await wait_for(started.wait(), 1)
+        next_task.cancel()
+        await gather(next_task, return_exceptions=True)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed(1)
+
+    @pytest.mark.parametrize("kind", ["resolver", "wait_for"])
+    async def stops_pending_items_that_have_ignored_their_cancellation(kind):
+        nested = NestedStreams()
+        ready = get_running_loop().create_future()
+
+        async def item(_info=None):
+            if kind == "wait_for":
+                # can swallow a cancellation in the same tick before Python 3.12
+                await wait_for(ready, 1)
+            else:
+                with suppress(CancelledError):
+                    await Event().wait()
+            return {"slow": nested.slow}
+
+        results = await nested.execute(
+            "{ items @stream { slow } item { id ... @defer { slow } } }",
+            {"items": [item()], "item": {"id": 1, "slow": item}},
+        )
+        for _ in range(5):
+            await sleep(0)
+        ready.set_result(None)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed()
+
+    @pytest.mark.parametrize("early_execution", [False, True])
+    async def delivers_an_error_when_an_item_is_cancelled(early_execution):
+        item = get_running_loop().create_future()
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ scalarList @stream }"),
+            {"scalarList": [item]},
+            enable_early_execution=early_execution,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        next_task = ensure_future(anext(result.subsequent_results))
+        for _ in range(5):
+            await sleep(0)
+        item.cancel()
+        assert (await wait_for(next_task, 1)).formatted == {
+            "completed": [{"id": "0", "errors": [{"message": "CancelledError()"}]}],
+            "hasNext": False,
+        }
+
+    def closes_nested_streams_when_the_event_loop_is_shut_down():
+        nested: Any = None
+
+        async def main():
+            nonlocal nested
+            nested = NestedStreams(close_ticks=5)
+
+            async def items(_info):
+                for _ in range(3):
+                    yield nested.item(slow=True)
+                await Event().wait()
+
+            await nested.execute(
+                "{ items @stream { live @stream slow } }", {"items": items}
+            )
+            for _ in range(8):
+                await sleep(0)
+
+        run(main())
+        # In Python 3.10, the cleanup can be interrupted by another cancellation.
+        closed = 3 if sys.version_info >= (3, 11) else nested.closed
+        assert (nested.opened, nested.closed) == (3, closed)
+
+    async def does_not_interrupt_the_cleanup_of_pending_items():
+        nested = NestedStreams(close_ticks=5)
+        results = await nested.execute(
+            "{ items @stream { live } }", {"items": [nested.item()]}
+        )
+        for _ in range(5):
+            await sleep(0)
+        await wait_for(results.aclose(), 1)
+        await nested.check_all_closed(1)
 
     async def ignores_how_the_source_ends_after_stream_cancellation():
         with no_leftovers():

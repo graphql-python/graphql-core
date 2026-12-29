@@ -10,7 +10,7 @@ from asyncio import (
     sleep,
     wait_for,
 )
-from collections.abc import AsyncGenerator, AsyncIterable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable
 from typing import Any, TypeGuard
 
 import pytest
@@ -1070,6 +1070,26 @@ def describe_execute_accepts_async_iterables_as_list_value():
 
         assert await _complete(list_field, "[Int!]") == ({"listField": None}, errors)
         assert list_field.closed
+
+
+def describe_execute_handles_nested_awaitables_in_lists():
+    async def completes_awaitable_items_with_awaitable_fields():
+        async def name(_info):
+            return "Luke"
+
+        async def item():
+            return {"name": name}
+
+        result = execute(
+            build_schema("type Query { items: [Item] } type Item { name: String }"),
+            parse("{ items { name } }"),
+            {"items": [item(), {"name": "Han"}, item()]},
+        )
+        assert isinstance(result, Awaitable)
+        assert await result == (
+            {"items": [{"name": "Luke"}, {"name": "Han"}, {"name": "Luke"}]},
+            None,
+        )
 
 
 def describe_execute_handles_list_nullability():
