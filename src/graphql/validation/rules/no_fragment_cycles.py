@@ -10,6 +10,8 @@ from . import ASTValidationContext, ASTValidationRule
 
 __all__ = ["NoFragmentCyclesRule"]
 
+MAX_CYCLE_NODES = 10
+
 
 class NoFragmentCyclesRule(ASTValidationRule):
     """No fragment cycles
@@ -88,21 +90,25 @@ class NoFragmentCyclesRule(ASTValidationRule):
             spread_name = spread_node.name.value
             cycle_index = spread_path_index.get(spread_name)
 
-            spread_path.append(spread_node)
             if cycle_index is None:
                 spread_fragment = get_fragment(spread_name)
                 if spread_fragment:
+                    spread_path.append(spread_node)
                     self.detect_cycle_recursive(spread_fragment)
+                    spread_path.pop()
             else:
-                cycle_path = spread_path[cycle_index:]
-                via_path = ", ".join("'" + s.name.value + "'" for s in cycle_path[:-1])
+                # Reserve the last location for the spread that closes the cycle.
+                end = cycle_index + MAX_CYCLE_NODES - 1
+                via = spread_path[cycle_index:end]
+                truncated = len(spread_path) > end
+                via_path = ", ".join(f"'{s.name.value}'" for s in via)
                 self.report_error(
                     GraphQLError(
                         f"Cannot spread fragment '{spread_name}' within itself"
-                        + (f" via {via_path}." if via_path else "."),
-                        cycle_path,
+                        + (f" via {via_path}" if via_path else "")
+                        + (", ..." if truncated else "."),
+                        [*via, spread_node],
                     )
                 )
-            spread_path.pop()
 
         del spread_path_index[fragment_name]
