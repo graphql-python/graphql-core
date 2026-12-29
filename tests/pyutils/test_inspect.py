@@ -5,7 +5,7 @@ from typing import Any, Dict, FrozenSet, List, Set, Tuple
 
 from pytest import mark
 
-from graphql.pyutils import inspect, Undefined
+from graphql.pyutils import inspect, truncate_string, Undefined
 from graphql.type import (
     GraphQLDirective,
     GraphQLField,
@@ -113,6 +113,21 @@ def describe_inspect():
             pass
 
         assert inspect(test_func) == "<function test_func>"
+
+    def shortens_names_of_functions_classes_and_types():
+        prefix = "a" * 100
+        name = prefix + "b"
+        cls = type(name, (), {})
+        assert inspect(cls) == f"<class {prefix}...>"
+        assert inspect(cls()) == f"<{prefix}... instance>"
+
+        def test_func():
+            pass
+
+        test_func.__name__ = name
+        assert inspect(test_func) == f"<function {prefix}...>"
+        type_ = GraphQLObjectType("a" * 300, {})
+        assert inspect(type_) == "a" * 118 + "..." + "a" * 119
 
     def inspect_exception():
         assert inspect(ValueError) == "<exception class ValueError>"
@@ -262,6 +277,59 @@ def describe_inspect():
         )
         with increased_list_size():
             assert inspect(s) == repr(s)
+
+    def reads_only_the_shown_items_of_dicts():
+        class CountingItems:
+            def __init__(self, items: Any) -> None:
+                self.items = items
+
+            def __len__(self) -> int:
+                return len(self.items)
+
+            def __iter__(self):
+                return map(count, self.items)
+
+            def __reversed__(self):
+                return map(count, reversed(self.items))
+
+        class CountingDict(dict):
+            def items(self) -> Any:
+                return CountingItems(super().items())
+
+        reads = 0
+
+        def count(item):
+            nonlocal reads
+            reads += 1
+            return item
+
+        d = CountingDict.fromkeys(range(10))
+        assert inspect(d) == repr(dict(d))
+        assert reads == 10
+        reads = 0
+        d = CountingDict.fromkeys(range(100), 0)
+        assert (
+            inspect(d) == "{0: 0, 1: 0, 2: 0, 3: 0, 4: 0,"
+            " ..., 96: 0, 97: 0, 98: 0, 99: 0}"
+        )
+        assert reads == 9
+
+    def inspects_dicts_with_items_that_are_only_iterable():
+        class GeneratorDict(dict):
+            def items(self) -> Any:
+                yield from super().items()
+
+        assert inspect(GeneratorDict(a=1)) == "{'a': 1}"
+        assert (
+            inspect(GeneratorDict.fromkeys(range(20), 0))
+            == "{0: 0, 1: 0, 2: 0, 3: 0, 4: 0, ..., 16: 0, 17: 0, 18: 0, 19: 0}"
+        )
+
+    def shortens_keys_and_values_of_dicts():
+        long = "a" * 300
+        r = repr(long)
+        s = r[:118] + "..." + r[-119:]
+        assert inspect({long: long}) == f"{{{s}: {s}}}"
 
     def inspect_overly_nested_dict():
         s: Dict[str, Dict[str, Dict]] = {"a": {"b": {}}}
@@ -441,6 +509,18 @@ def describe_inspect():
         assert inspect([AlwaysEqualWithInspect()]) == "[<custom>]"
         assert inspect(AlwaysEqualWithInspect(AlwaysEqualWithInspect())) == "<custom>"
 
+    def limits_custom_inspect_methods_that_keep_returning_new_objects():
+        calls = 0
+
+        class TestClass:
+            def __inspect__(self):
+                nonlocal calls
+                calls += 1
+                return TestClass()
+
+        assert inspect(TestClass()) == "<TestClass instance>"
+        assert calls == 2
+
     def falls_back_when_a_custom_inspect_method_raises():
         class TestClass:
             def __inspect__(self):
@@ -448,3 +528,11 @@ def describe_inspect():
 
         assert inspect(TestClass()) == "<unavailable>"
         assert inspect([TestClass()]) == "<unavailable>"
+
+
+def describe_truncate_string():
+    def truncates_strings_only_when_they_exceed_the_maximum_length():
+        assert truncate_string("a" * 100) == "a" * 100
+        assert truncate_string("a" * 101) == "a" * 100 + "..."
+        assert truncate_string("abc", 3) == "abc"
+        assert truncate_string("abcd", 3) == "abc..."

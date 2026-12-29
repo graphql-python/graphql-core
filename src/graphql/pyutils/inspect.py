@@ -1,21 +1,23 @@
 """Value inspection for error messages"""
 
+from collections import deque
 from inspect import (
-    isclass,
-    ismethod,
-    isfunction,
-    isgeneratorfunction,
-    isgenerator,
-    iscoroutinefunction,
-    iscoroutine,
-    isasyncgenfunction,
     isasyncgen,
+    isasyncgenfunction,
+    isclass,
+    iscoroutine,
+    iscoroutinefunction,
+    isfunction,
+    isgenerator,
+    isgeneratorfunction,
+    ismethod,
 )
-from typing import Any, List
+from itertools import islice
+from typing import Any, Iterable, List
 
 from .undefined import Undefined
 
-__all__ = ["inspect"]
+__all__ = ["inspect", "truncate_string"]
 
 max_recursive_depth = 2
 max_str_size = 240
@@ -44,9 +46,17 @@ def inspect(value: Any) -> str:
         return "<unavailable>"
 
 
+def truncate_string(value: str, max_length: int = 100) -> str:
+    """Truncate the given string at the end if it exceeds the maximum length.
+
+    For internal use only.
+    """
+    return value if len(value) <= max_length else value[:max_length] + "..."
+
+
 def inspect_recursive(value: Any, seen_values: List) -> str:
     if value is None or value is Undefined or isinstance(value, (bool, float, complex)):
-        return repr(value)
+        return trunc_str(repr(value))
     if isinstance(value, int) and value.bit_length() > max_int_bits:
         return "<very large int>"
     if isinstance(value, (int, str, bytes, bytearray)):
@@ -65,15 +75,11 @@ def inspect_recursive(value: Any, seen_values: List) -> str:
         # recursively inspect collections
         if isinstance(value, (list, tuple, dict, set, frozenset)):
             if not value:
-                return repr(value)
+                return trunc_str(repr(value))
             seen_values = [*seen_values, value]
-            if isinstance(value, list):
-                items = value
-            elif isinstance(value, dict):
-                items = list(value.items())
-            else:
-                items = list(value)
-            items = trunc_list(items)
+            items = trunc_list(
+                value.items() if isinstance(value, dict) else value, len(value)
+            )
             if isinstance(value, dict):
                 s = ", ".join(
                     (
@@ -99,20 +105,18 @@ def inspect_recursive(value: Any, seen_values: List) -> str:
             if isinstance(value, frozenset):
                 return f"frozenset({{{s}}})"
             return f"[{s}]"
-    else:
-        # handle collections that are nested too deep
-        if isinstance(value, (list, tuple, dict, set, frozenset)):
-            if not value:
-                return repr(value)
-            if isinstance(value, list):
-                return "[...]"
-            if isinstance(value, tuple):
-                return "(...)"
-            if isinstance(value, dict):
-                return "{...}"
-            if isinstance(value, set):
-                return "set(...)"
-            return "frozenset(...)"
+    elif isinstance(value, (list, tuple, dict, set, frozenset)):
+        if not value:
+            return trunc_str(repr(value))
+        if isinstance(value, list):
+            return "[...]"
+        if isinstance(value, tuple):
+            return "(...)"
+        if isinstance(value, dict):
+            return "{...}"
+        if isinstance(value, set):
+            return "set(...)"
+        return "frozenset(...)"
     if isinstance(value, Exception):
         type_ = "exception"
         value = type(value)
@@ -152,7 +156,7 @@ def inspect_recursive(value: Any, seen_values: List) -> str:
                 GraphQLWrappingType,
             ),
         ):
-            return str(value)
+            return trunc_str(str(value))
         try:
             name = type(value).__name__
             if not name or "<" in name or ">" in name:
@@ -160,7 +164,7 @@ def inspect_recursive(value: Any, seen_values: List) -> str:
         except AttributeError:
             return "<object>"
         else:
-            return f"<{name} instance>"
+            return f"<{truncate_string(name)} instance>"
     try:
         name = value.__name__
         if not name or "<" in name or ">" in name:
@@ -168,7 +172,7 @@ def inspect_recursive(value: Any, seen_values: List) -> str:
     except AttributeError:
         return f"<{type_}>"
     else:
-        return f"<{type_} {name}>"
+        return f"<{type_} {truncate_string(name)}>"
 
 
 def trunc_str(s: str) -> str:
@@ -180,13 +184,18 @@ def trunc_str(s: str) -> str:
     return s
 
 
-def trunc_list(s: List) -> List:
-    """Truncate lists to maximum length."""
-    if len(s) > max_list_size:
-        i = max_list_size // 2
-        j = i - 1
-        s = s[:i] + [ELLIPSIS] + s[-j:]
-    return s
+def trunc_list(s: Iterable, size: int) -> List:
+    """Truncate iterables to maximum length, without copying the omitted items."""
+    if size <= max_list_size:
+        return list(s)
+    i = max_list_size // 2
+    j = i - 1
+    head = [*islice(s, i)]
+    try:
+        tail = [*islice(reversed(s), j)][::-1]  # type: ignore[call-overload]
+    except TypeError:  # sets and iterators are not reversible
+        tail = [*deque(s, j)]
+    return [*head, ELLIPSIS, *tail]
 
 
 class InspectEllipsisType:
