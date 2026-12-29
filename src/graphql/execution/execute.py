@@ -1,7 +1,7 @@
 """GraphQL execution"""
 
 from asyncio import Future, ensure_future, gather, get_running_loop
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Mapping
 from contextlib import suppress
 from inspect import isawaitable, iscoroutine
@@ -18,7 +18,6 @@ from typing import (
     NoReturn,
     Optional,
     Set,
-    Sized,
     Tuple,
     Type,
     Union,
@@ -969,7 +968,7 @@ class ExecutionContext:
             # GraphQL.js, other iterators are closed without reading them to the end,
             # because they usually create their items only when these are requested.
             awaitables = [completed_results[index] for index in awaitable_indices]
-            if reading or not is_materialized(result, iterator):
+            if reading or not is_materialized(result):
                 close_iterator(iterator)
             else:
                 awaitables.extend(
@@ -1682,32 +1681,28 @@ def collect_iterator_awaitables(
     return awaitables
 
 
-def is_materialized(items: Any, iterator: Any) -> bool:
+materialized_types: Tuple[type, ...] = (
+    list,
+    tuple,
+    set,
+    frozenset,
+    deque,
+    dict,
+    type({}.keys()),
+    type({}.values()),
+    type({}.items()),
+)
+
+
+def is_materialized(items: Any) -> bool:
     """Check whether all items of a list exist before they are pulled.
 
-    This holds for collections with a known size, but not for generators and other
-    iterators, which can create their items on demand and can even be endless, and not
-    for ranges. The iterators of the builtin collections are supported as well.
+    This holds for the builtin collections, but not for generators and other iterators,
+    which can create their items on demand and can even be endless. It is also not
+    assumed for custom collections, since these could load their items on demand. This
+    is decided by the type, so that nothing is evaluated.
     """
-    return type(iterator) in _collection_iterators or (
-        iterator is not items
-        and isinstance(items, Sized)
-        and not isinstance(items, range)
-    )
-
-
-_collections: List[Iterable[Any]] = [
-    [],
-    (),
-    set(),
-    deque(),
-    {},
-    {}.values(),
-    {}.items(),
-    OrderedDict(),
-    reversed([]),
-]
-_collection_iterators = frozenset(type(iter(items)) for items in _collections)
+    return isinstance(items, materialized_types)
 
 
 def collect_discarded_value(
@@ -1737,17 +1732,18 @@ def discard_list(
     is_awaitable: Callable[[Any], bool],
     awaitables: List[Awaitable[Any]],
 ) -> None:
-    """Collect the awaitables of a discarded collection or close other iterators."""
-    if is_iterable(items):
-        iterator = iter(items)
-        if is_materialized(items, iterator):
-            awaitables.extend(
-                collect_iterator_awaitables(iterator, is_awaitable, item_type)
-            )
-        else:
-            close_iterator(iterator)
-    elif isinstance(items, AsyncIterable):
-        awaitables.append(close_async_iterator(items.__aiter__()))
+    """Collect the awaitables of a discarded collection or close an iterator.
+
+    Other iterables are not touched, since iterating them could evaluate them.
+    """
+    if is_materialized(items):
+        awaitables.extend(
+            collect_iterator_awaitables(iter(items), is_awaitable, item_type)
+        )
+    elif isinstance(items, Iterator):
+        close_iterator(items)
+    elif isinstance(items, AsyncIterator):
+        awaitables.append(close_async_iterator(items))
 
 
 async def discard_awaited_list(

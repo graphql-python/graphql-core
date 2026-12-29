@@ -187,7 +187,7 @@ def describe_execute_discarded_list_items():
         assert observer.observed == ["a"]
 
     @mark.asyncio
-    @mark.parametrize("make_list", [list, tuple, deque, iter, dict.fromkeys])
+    @mark.parametrize("make_list", [list, tuple, deque, dict.fromkeys])
     async def observes_remaining_items_after_a_non_null_item_fails(make_list):
         observer = Observer()
         items = make_list([observer.item("a"), None, observer.item("b"), 1])
@@ -251,28 +251,19 @@ def describe_execute_discarded_list_items():
         ]
 
     def closes_the_iterator_of_a_collection_when_draining_it_fails():
-        class Collection:
-            def __init__(self, iterator):
-                self.iterator = iterator
-
-            def __len__(self):  # pragma: no cover
-                return 2
-
+        class Collection(list):
             def __iter__(self):
-                return self.iterator
+                return iterator
 
         iterator = ListField(None, close_error=True)
-        _expect_list_item_error(Collection(iterator), 0)
+        _expect_list_item_error(Collection(), 0)
         assert iterator.calls == ["next", "next", "close"]
 
     @mark.asyncio
     async def continues_past_a_discarded_list_that_cannot_create_an_iterator():
         observer = Observer()
 
-        class InvalidList:
-            def __len__(self):  # pragma: no cover
-                return 1
-
+        class InvalidList(list):
             def __iter__(self):
                 raise RuntimeError("Cannot create iterator")
 
@@ -312,6 +303,46 @@ def describe_execute_discarded_list_items():
         await _settle()
         assert observer.observed == ["list", "set"]
 
+    def does_not_evaluate_lazy_iterables():
+        calls: List[str] = []
+
+        class LazyRow:
+            def __init__(self, *items):
+                self.items = items
+
+            def __len__(self):  # pragma: no cover
+                calls.append("len")
+                return len(self.items)
+
+            def __iter__(self):
+                calls.append("iter")
+                for item in self.items:  # pragma: no branch
+                    calls.append("next")
+                    yield item
+
+        class LazyAsyncRow:
+            def __aiter__(self):
+                calls.append("aiter")  # pragma: no cover
+                return self  # pragma: no cover
+
+        rows = [None, LazyRow(1), LazyAsyncRow()]
+        _expect_list_item_error(rows, 0, "[[Int]!]")
+        assert calls == []
+        # the iteration of the failed list itself has already been started
+        _expect_list_item_error(LazyRow(None, 1), 0)
+        assert calls == ["iter", "next"]
+
+    def does_not_read_lazy_sequences_to_the_end():
+        indices: List[int] = []
+
+        class LazySequence:
+            def __getitem__(self, index):
+                indices.append(index)
+                return None
+
+        _expect_list_item_error(iter(LazySequence()), 0)
+        assert indices == [0]
+
     def closes_discarded_nested_iterators_without_pulling_from_them():
         nested = ListField(1)
         rows = [None, nested, UnclosableListField(), iter([1])]
@@ -324,7 +355,7 @@ def describe_execute_discarded_list_items():
 
         class AsyncRow:
             def __aiter__(self):
-                return self
+                return self  # pragma: no cover
 
             async def __anext__(self):  # pragma: no cover
                 calls.append("anext")
