@@ -95,6 +95,19 @@ def describe_validate_input_value():
         def returns_no_error_for_valid_input():
             _test({"value": 1}, TestScalar, [])
 
+        def does_not_pass_hide_suggestions_to_coerce_input_value():
+            calls: list[tuple] = []
+
+            def coerce_input_value(*args: Any) -> Any:
+                calls.append(args)
+                return args[0]
+
+            scalar = GraphQLScalarType(
+                "CustomScalar", coerce_input_value=coerce_input_value
+            )
+            _test(1, scalar, [], True)
+            assert calls == [(1,)]
+
         def returns_no_error_for_null_result():
             _test({"value": None}, TestScalar, [])
 
@@ -801,6 +814,36 @@ def describe_validate_input_literal():
 
         def returns_no_error_for_valid_input():
             _test("{ value: 1 }", TestScalar, [])
+
+        def does_not_pass_hide_suggestions_to_coerce_input_literal():
+            calls: list[tuple] = []
+
+            def coerce_input_literal(*args: Any) -> Any:
+                calls.append(args)
+                return args[0]
+
+            scalar = GraphQLScalarType(
+                "CustomScalar",
+                coerce_input_value=lambda value: value,
+                coerce_input_literal=coerce_input_literal,
+            )
+            _test("1", scalar, [], None, True)
+            assert [len(args) for args in calls] == [1]
+
+        def does_not_pass_hide_suggestions_to_parse_literal():
+            calls: list[tuple] = []
+
+            def parse_literal(*args: Any) -> Any:
+                calls.append(args)
+                return args[0]
+
+            scalar = GraphQLScalarType(
+                "CustomScalar",
+                parse_value=lambda value: value,
+                parse_literal=parse_literal,
+            )
+            _test("1", scalar, [], None, True)
+            assert [len(args) for args in calls] == [2]
 
         def returns_no_error_for_null_result():
             _test("{ value: null }", TestScalar, [])

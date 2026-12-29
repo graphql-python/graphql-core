@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from ...error import GraphQLError
@@ -54,7 +55,6 @@ class KnownTypeNamesRule(ASTValidationRule):
         schema = context.schema
         self.existing_types_map = schema.type_map if schema else {}
         self.defined_type_names: set[str] | None = None
-        self.type_names: list[str] | None = None
 
     def enter_named_type(
         self,
@@ -89,15 +89,14 @@ class KnownTypeNamesRule(ASTValidationRule):
 
             suggestion = ""
             if not self.context.hide_suggestions:
-                type_names = self.type_names
-                if type_names is None:
-                    type_names = self.type_names = list(
-                        {*self.existing_types_map, *defined_type_names}
-                    )
                 suggestion = did_you_mean(
                     suggestion_list(
                         type_name,
-                        [*standard_type_names, *type_names] if is_sdl else type_names,
+                        chain(
+                            standard_type_names if is_sdl else (),
+                            self.existing_types_map,
+                            defined_type_names,
+                        ),
                     )
                 )
             self.report_error(

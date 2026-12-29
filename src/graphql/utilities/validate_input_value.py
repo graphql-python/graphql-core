@@ -196,7 +196,7 @@ def validate_input_value_impl(
                     truncate_string(field_name) if is_name else inspect(field_name)
                 )
                 suggestion = (
-                    did_you_mean(suggestion_list(field_name, list(field_defs)))
+                    did_you_mean(suggestion_list(field_name, field_defs))
                     if is_name and not hide_suggestions
                     else ""
                 )
@@ -523,7 +523,7 @@ def validate_input_literal_impl(
                 suggestion = (
                     ""
                     if hide_suggestions
-                    else did_you_mean(suggestion_list(field_name, list(field_defs)))
+                    else did_you_mean(suggestion_list(field_name, field_defs))
                 )
                 printed_value = printed_value or print_for_error(value_node)
                 report_invalid_literal(

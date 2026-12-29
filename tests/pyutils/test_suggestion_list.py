@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from graphql.pyutils import suggestion_list
+from graphql.pyutils.suggestion_list import LexicalDistance
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 
-def expect_suggestions(input_: str, options: list[str], expected: list[str]) -> None:
+def expect_suggestions(
+    input_: str, options: Iterable[str], expected: list[str]
+) -> None:
     assert suggestion_list(input_, options) == expected
 
 
@@ -13,6 +22,21 @@ def describe_suggestion_list():
 
     def returns_empty_array_when_there_are_no_options():
         expect_suggestions("input", [], [])
+
+    def reads_each_candidate_name_before_requesting_the_next_candidate():
+        requested: list[str] = []
+
+        def candidates() -> Iterator[str]:
+            for name in ("grey", "gray"):
+                requested.append(name)
+                yield name
+
+        expect_suggestions("gray", candidates(), ["gray", "grey"])
+        assert requested == ["grey", "gray"]
+
+    def accepts_an_iterable_of_names():
+        expect_suggestions("grey", {"grey": 1, "gray": 2}, ["grey", "gray"])
+        expect_suggestions("grey", {"grey", "gray"}, ["grey", "gray"])
 
     def returns_options_with_small_lexical_distance():
         expect_suggestions("greenish", ["green"], ["green"])
@@ -24,6 +48,30 @@ def describe_suggestion_list():
         expect_suggestions("aaaa", ["abbb"], [])
 
         expect_suggestions("ab", ["ca"], [])
+
+    def skips_preparing_the_input_when_every_option_fails_the_length_check(
+        monkeypatch,
+    ):
+        prepared: list[LexicalDistance] = []
+
+        class RecordingLexicalDistance(LexicalDistance):
+            def __init__(self, input_: str) -> None:
+                super().__init__(input_)
+                prepared.append(self)
+
+        module = import_module("graphql.pyutils.suggestion_list")
+        monkeypatch.setattr(module, "LexicalDistance", RecordingLexicalDistance)
+
+        expect_suggestions("watermelon", ["a", "bc"], [])
+        assert prepared[-1]._input_lower_case is None  # noqa: SLF001
+        expect_suggestions("green", ["a", "watermelon"], [])
+        assert prepared[-1]._input_list is None  # noqa: SLF001
+
+    def uses_lowercase_lengths_when_a_character_expands():
+        uppercase = "\u0130\u0130\u0130"
+        lowercase_with_suffix = "i\u0307i\u0307i\u0307s"
+        expect_suggestions(uppercase, [lowercase_with_suffix], [lowercase_with_suffix])
+        expect_suggestions(lowercase_with_suffix, [uppercase], [uppercase])
 
     def returns_options_with_different_case():
         expect_suggestions("verylongstring", ["VERYLONGSTRING"], ["VERYLONGSTRING"])

@@ -152,7 +152,6 @@ def get_suggested_field_names(type_: GraphQLOutputType, field_name: str) -> list
     be the result of a typo.
     """
     if is_object_type(type_) or is_interface_type(type_):
-        possible_field_names = list(type_.fields)
-        return suggestion_list(field_name, possible_field_names)
+        return suggestion_list(field_name, type_.fields)
     # Otherwise, must be a Union type, which does not define fields.
     return []

@@ -61,7 +61,7 @@ class KnownArgumentNamesOnDirectivesRule(ASTValidationRule):
                     suggestion = (
                         ""
                         if self.context.hide_suggestions
-                        else did_you_mean(suggestion_list(arg_name, list(known_args)))
+                        else did_you_mean(suggestion_list(arg_name, known_args))
                     )
                     self.report_error(
                         GraphQLError(
@@ -118,13 +118,7 @@ class KnownArgumentNamesRule(KnownArgumentNamesOnDirectivesRule):
                     []
                     if context.hide_suggestions
                     else suggestion_list(
-                        arg_name,
-                        [
-                            var_signature.variable.name.value
-                            for var_signature in (
-                                fragment_signature.variable_definitions.values()
-                            )
-                        ],
+                        arg_name, fragment_signature.variable_definitions
                     )
                 )
                 context.report_error(
@@ -148,11 +142,10 @@ class KnownArgumentNamesRule(KnownArgumentNamesOnDirectivesRule):
         if not arg_def and field_def and parent_type:
             arg_name = arg_node.name.value
             field_name = args[3][-1].name.value
-            known_args_names = list(field_def.args)
             suggestions = (
                 []
                 if context.hide_suggestions
-                else suggestion_list(arg_name, known_args_names)
+                else suggestion_list(arg_name, field_def.args)
             )
             context.report_error(
                 GraphQLError(

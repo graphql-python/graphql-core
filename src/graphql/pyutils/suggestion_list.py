@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING
 from .natural_compare import natural_comparison_key
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Iterable
 
 __all__ = ["suggestion_list"]
 
 
-def suggestion_list(input_: str, options: Collection[str]) -> list[str]:
+def suggestion_list(input_: str, options: Iterable[str]) -> list[str]:
     """Get list with suggestions for a given input.
 
     Given an invalid input string and list of valid options, returns a filtered list
@@ -47,40 +47,53 @@ class LexicalDistance:
     """
 
     _input: str
-    _input_lower_case: str
-    _input_list: list[int]
+    _input_lower_case: str | None
+    _input_list: list[int] | None
     _rows: list[list[int]]
 
     def __init__(self, input_: str) -> None:
         self._input = input_
-        self._input_lower_case = input_.lower()
-        self._input_list = list(map(ord, self._input_lower_case))
-        # Size the rows for the lower case input, since lowering can lengthen
-        # a string (e.g. "\u0130" becomes "i\u0307").
-        row_size = len(self._input_list) + 1
-
-        self._rows = [[0] * row_size, [0] * row_size, [0] * row_size]
+        self._input_lower_case = None
+        self._input_list = None
+        self._rows = [[], [], []]
 
     def measure(self, option: str, threshold: int) -> int | None:
-        if self._input == option:
+        input_ = self._input
+        if input_ == option:
             return 0
 
         option_lower_case = option.lower()
 
+        # Skip lowering an input that is already too long. It cannot get shorter.
+        if len(input_) - len(option_lower_case) > threshold:
+            return None
+
+        input_lower_case = self._input_lower_case
+        if input_lower_case is None:
+            input_lower_case = self._input_lower_case = input_.lower()
         # Any case change counts as a single edit
-        if self._input_lower_case == option_lower_case:
+        if input_lower_case == option_lower_case:
             return 1
 
-        a, b = list(map(ord, option_lower_case)), self._input_list
+        # Now check both directions. Lowering can make the input longer
+        # (e.g. "\u0130" becomes "i\u0307").
+        if abs(len(input_lower_case) - len(option_lower_case)) > threshold:
+            return None
+
+        input_list = self._input_list
+        if input_list is None:
+            input_list = self._input_list = list(map(ord, input_lower_case))
+        a, b = list(map(ord, option_lower_case)), input_list
         a_len, b_len = len(a), len(b)
         if a_len < b_len:
             a, b = b, a
             a_len, b_len = b_len, a_len
 
-        if a_len - b_len > threshold:
-            return None
-
         rows = self._rows
+        missing_cells = b_len + 1 - len(rows[0])
+        if missing_cells > 0:
+            for row in rows:
+                row.extend([0] * missing_cells)
         for j in range(b_len + 1):
             rows[0][j] = j
 
