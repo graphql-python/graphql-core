@@ -814,8 +814,13 @@ def collect_spread_conflict(
     spend_complexity_budget(rule_context, 1)
     comparison = compare_spread_arguments(rule_context, first, second)
     if not same_arguments(rule_context, comparison, first_scope, second_scope):
+        reason = (
+            "reference variables from different scopes"
+            if comparison.same_structure
+            else "have different fragment arguments"
+        )
         report_spread_conflict(
-            validation_context, rule_context, first.node, second.node
+            validation_context, rule_context, first.node, second.node, reason
         )
 
 
@@ -840,6 +845,7 @@ def report_spread_conflict(
     rule_context: RuleContext,
     node1: FragmentSpreadNode,
     node2: FragmentSpreadNode,
+    reason: str,
 ) -> None:
     # Different caller scopes can lead to the same two written spreads.
     reported = rule_context.reported_spread_pairs
@@ -852,8 +858,7 @@ def report_spread_conflict(
     validation_context.report_error(
         GraphQLError(
             f"Spreads '{maybe_abbreviate(node1.name.value)}'"
-            f" conflict because {description1} and {description2}"
-            " have different fragment arguments.",
+            f" conflict because {description1} and {description2} {reason}.",
             [node1, node2],
         )
     )
@@ -938,9 +943,16 @@ def find_conflict(
                 rule_context, field_info1.arguments, field_info2.arguments
             )
         if not same_arguments(rule_context, compared_arguments, scope1, scope2):
-            return Conflict(
-                response_name, "they have differing arguments", [node1], [node2]
-            )
+            reason = "they have differing arguments"
+            if compared_arguments.same_structure:
+                reason = (
+                    "their arguments use a variable from spreads of"
+                    f" '{maybe_abbreviate(scope1.definition.name.value)}'"
+                    " with different fragment arguments"
+                    if scope1 and scope2 and scope1.definition is scope2.definition
+                    else "their arguments reference variables from different scopes"
+                )
+            return Conflict(response_name, reason, [node1], [node2])
 
     if stream_directive1 or stream_directive2:
         reason = "they have overlapping stream directives"

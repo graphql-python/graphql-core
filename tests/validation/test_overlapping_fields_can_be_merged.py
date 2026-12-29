@@ -837,9 +837,9 @@ def describe_validate_overlapping_fields_can_be_merged():
                 """,
                 [
                     {
-                        "message": "Fields 'a' conflict because they have"
-                        " differing arguments. Use different aliases on the fields"
-                        " to fetch both if this was intentional.",
+                        "message": "Fields 'a' conflict because their arguments"
+                        " reference variables from different scopes. Use different"
+                        " aliases on the fields to fetch both if this was intentional.",
                         "locations": [(3, 19), (7, 19)],
                     },
                 ],
@@ -979,7 +979,7 @@ def describe_validate_overlapping_fields_can_be_merged():
                     {
                         "message": "Spreads 'Shared' conflict because"
                         " Shared(size: $value) and Shared(size: $value)"
-                        " have different fragment arguments.",
+                        " reference variables from different scopes.",
                         "locations": [(7, 19), (10, 19)],
                     },
                 ],
@@ -1029,7 +1029,8 @@ def describe_validate_overlapping_fields_can_be_merged():
             assert len(errors) == 1
             assert errors[0].message == (
                 "Fields 'child' conflict because subfields 'value' conflict"
-                " because they have differing arguments. Use different aliases"
+                " because their arguments use a variable from spreads of 'F'"
+                " with different fragment arguments. Use different aliases"
                 " on the fields to fetch both if this was intentional."
             )
 
@@ -1070,7 +1071,8 @@ def describe_validate_overlapping_fields_can_be_merged():
                 assert [error.message for error in validate(schema, ast)] == [
                     (
                         "Fields 'child' conflict because subfields 'value' conflict"
-                        " because they have differing arguments. Use different aliases"
+                        " because their arguments reference variables"
+                        " from different scopes. Use different aliases"
                         " on the fields to fetch both if this was intentional."
                     )
                 ]
@@ -1098,9 +1100,10 @@ def describe_validate_overlapping_fields_can_be_merged():
                 [
                     {
                         "message": "Fields 'mother' conflict because subfields"
-                        " 'doesKnowCommand' conflict because they have differing"
-                        " arguments. Use different aliases on the fields to fetch"
-                        " both if this was intentional.",
+                        " 'doesKnowCommand' conflict because their arguments use a"
+                        " variable from spreads of 'DoesKnowCommandNested' with"
+                        " different fragment arguments. Use different aliases on"
+                        " the fields to fetch both if this was intentional.",
                         "locations": [(7, 21), (15, 21), (14, 19), (13, 19)],
                     },
                 ],
@@ -1728,7 +1731,7 @@ second line\"\"\"
             errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
             assert len(errors) == error_count
             if error_count:
-                assert "different fragment arguments" in errors[0].message
+                assert "reference variables from different scopes" in errors[0].message
 
     def compares_nested_fragment_arguments_in_their_enclosing_variable_scope():
         schema = build_schema("scalar Input type Query { field(value: Input): String }")
@@ -1762,7 +1765,7 @@ second line\"\"\"
         )
         errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
         assert len(errors) == 1
-        assert "they have differing arguments" in errors[0].message
+        assert "spreads of 'F' with different fragment arguments" in errors[0].message
         locations = errors[0].locations
         assert locations
         assert locations[0].line == 4
@@ -1859,7 +1862,10 @@ second line\"\"\"
         )
         errors = validate(schema, shared_document, [OverlappingFieldsCanBeMergedRule])
         assert len(errors) == 1
-        assert "they have differing arguments" in errors[0].message
+        assert (
+            "their arguments reference variables from different scopes"
+            in errors[0].message
+        )
 
     def compares_unknown_field_names_consistently_across_fragment_uses():
         schema = build_schema("type Query { child: Query }")
