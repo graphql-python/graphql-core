@@ -10,7 +10,9 @@ from asyncio import (
     sleep,
     wait_for,
 )
+from collections import OrderedDict, UserList, deque
 from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable
+from itertools import repeat
 from typing import Any, TypeGuard
 
 import pytest
@@ -214,7 +216,9 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         assert next_calls == 2
         assert returned is True
 
-    async def drains_the_iterator_when_a_null_bubbles_up_from_a_non_null_item():
+    # Unlike in GraphQL.js, the iterator is not drained, since there cannot be any
+    # awaitable values that have not been pulled, and since it could be endless.
+    async def closes_the_iterator_when_a_null_bubbles_up_from_a_non_null_item():
         values = (1, None, 2)
         index = 0
         returned = False
@@ -225,13 +229,11 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
 
             def __next__(self):
                 nonlocal index
-                if index >= len(values):
-                    raise StopIteration
                 value = values[index]
                 index += 1
                 return value
 
-            def close(self):  # pragma: no cover
+            def close(self):
                 nonlocal returned
                 returned = True
 
@@ -246,27 +248,26 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 }
             ],
         )
-        assert index == 3
-        assert returned is False
+        assert index == 2
+        assert returned is True
 
-    async def closes_the_iterator_when_draining_it_throws():
+    async def closes_the_iterator_when_reading_a_collection_throws():
         next_calls = 0
         returned = False
 
         class ListField:
+            def __len__(self) -> int:  # pragma: no cover
+                return 3
+
             def __iter__(self):
-                return self
-
-            def __next__(self):
-                nonlocal next_calls
-                next_calls += 1
-                if next_calls == 1:
-                    return
-                raise RuntimeError("bad drain")
-
-            def close(self):
-                nonlocal returned
-                returned = True
+                nonlocal next_calls, returned
+                try:
+                    next_calls += 1
+                    yield None
+                    next_calls += 1
+                    raise RuntimeError("bad item")
+                finally:
+                    returned = True
 
         assert await _complete(ListField(), "[Int!]") == (
             {"listField": None},
@@ -398,23 +399,17 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         finally:
             other_loop.close()
 
-    async def exhausts_the_cursor_of_a_discarded_row_without_closing_it():
-        pulled: list[str] = []
+    async def closes_the_cursor_of_a_discarded_row_without_pulling_it():
         closed = False
 
         class Row:
-            def __init__(self):
-                self.items = iter(["a", "b"])
-
             def __iter__(self):
                 return self
 
-            def __next__(self):
-                item = next(self.items)
-                pulled.append(item)
-                return item
+            def __next__(self):  # pragma: no cover
+                raise RuntimeError("Unexpected pull")
 
-            def close(self):  # pragma: no cover
+            def close(self):
                 nonlocal closed
                 closed = True
 
@@ -422,8 +417,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
             {"listField": None},
             _null_row_error(),
         )
-        assert pulled == ["a", "b"]
-        assert closed is False
+        assert closed is True
 
     async def closes_a_discarded_async_row_without_pulling_it():
         calls = {"anext": 0, "aclose": 0}
@@ -465,7 +459,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         )
         await wait_for(settled.wait(), 1)
 
-    async def handles_sync_errors_with_later_pending_awaitables():
+    async def handles_sync_errors_with_pending_awaitables_of_an_iterator():
         awaited: list[str] = []
         returned = False
         next_calls = 0
@@ -474,8 +468,6 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
             awaited.append(message)
             raise RuntimeError(message)
 
-        values = (reject("first bad"), None, reject("third bad"))
-
         class ListField:
             def __iter__(self):
                 return self
@@ -483,11 +475,9 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
             def __next__(self):
                 nonlocal next_calls
                 next_calls += 1
-                if next_calls > len(values):
-                    raise StopIteration
-                return values[next_calls - 1]
+                return reject("first bad") if next_calls == 1 else None
 
-            def close(self):  # pragma: no cover
+            def close(self):
                 nonlocal returned
                 returned = True
                 raise RuntimeError("ignored return error")
@@ -503,13 +493,100 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 }
             ],
         )
-        assert next_calls == 4
-        assert returned is False
-        # both later awaitables were drained and settled in the background
+        assert next_calls == 2
+        assert returned is True
+        # the pending awaitable was settled in the background
         # instead of being orphaned
         await sleep(0)
         await sleep(0)
+        assert awaited == ["first bad"]
+
+    @pytest.mark.parametrize(
+        "collection",
+        [
+            list,
+            tuple,
+            iter,
+            deque,
+            UserList,
+            lambda items: dict(enumerate(items)).values(),
+            lambda items: OrderedDict(enumerate(items)).values(),
+            lambda items: reversed([*reversed(items)]),
+        ],
+    )
+    async def handles_sync_errors_with_later_pending_awaitables_of_a_collection(
+        collection,
+    ):
+        awaited: list[str] = []
+
+        async def reject(message: str) -> str:
+            awaited.append(message)
+            raise RuntimeError(message)
+
+        with no_leftovers():
+            items = collection([reject("first bad"), None, reject("third bad")])
+            assert await _complete(items, "[String!]!") == (
+                None,
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Query.listField.",
+                        "locations": [(1, 3)],
+                        "path": ["listField", 1],
+                    }
+                ],
+            )
+            await sleep(0)
+            await sleep(0)
+        # both awaitables were settled in the background instead of being orphaned
         assert sorted(awaited) == ["first bad", "third bad"]
+
+    async def does_not_pull_from_endless_iterators_after_an_error():
+        pulled = 0
+        closed: list[str] = []
+
+        def endless(name: str):
+            nonlocal pulled
+            try:
+                while True:
+                    pulled += 1
+                    if pulled > 10:  # pragma: no cover
+                        raise RuntimeError("Unexpected pull")
+                    yield None
+            finally:
+                closed.append(name)
+
+        class Endless:
+            def __iter__(self):
+                return endless("iterable")
+
+        for list_field in (
+            endless("generator"),
+            Endless(),
+            repeat(None),
+            filter(lambda item: item is None, repeat(None)),
+        ):
+            assert await _complete(list_field, "[Int!]") == (
+                {"listField": None},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Query.listField.",
+                        "locations": [(1, 3)],
+                        "path": ["listField", 0],
+                    }
+                ],
+            )
+        assert pulled == 2
+        assert closed == ["generator", "iterable"]
+
+        # The remaining rows and numbers are not pulled either.
+        for row in (repeat(1), range(10**15), Endless()):
+            assert await _complete([None, row], "[[Int]!]") == (
+                {"listField": None},
+                _null_row_error(),
+            )
+        assert pulled == 2
 
 
 def describe_execute_accepts_async_iterables_as_list_value():

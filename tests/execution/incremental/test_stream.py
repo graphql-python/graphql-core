@@ -2003,13 +2003,13 @@ def describe_execute_stream_directive():
             },
         ]
 
-    async def drains_sync_iterators_with_later_promises_when_null_bubbles():
+    async def settles_later_promises_of_collections_when_null_bubbles():
         """Drains sync iterators with later promises when null bubbles past the stream
 
         The JavaScript version asserts that there is no unhandled rejection;
-        the asyncio analog is that the pending awaitable collected from the
-        drained iterator is settled in the background, so that its late error
-        is absorbed instead of being reported as never retrieved.
+        the asyncio analog is that the pending awaitable that the collection still
+        holds is settled in the background, so that its late error is absorbed
+        instead of being reported as never retrieved.
         """
         document = parse(
             """
@@ -2031,29 +2031,7 @@ def describe_execute_stream_directive():
 
         values = [friends[0], None, delayed_reject()]
 
-        class Source:
-            def __init__(self):
-                self.index = 0
-                self.close_calls = 0
-
-            def __iter__(self):
-                return self
-
-            def __next__(self):
-                try:
-                    value = values[self.index]
-                except IndexError:
-                    raise StopIteration from None
-                finally:
-                    self.index += 1
-                return value
-
-            def close(self):
-                self.close_calls += 1  # pragma: no cover
-
-        source = Source()
-
-        result = await complete(document, {"nonNullFriendList": source})
+        result = await complete(document, {"nonNullFriendList": values})
         assert result == [
             {
                 "data": {"nonNullFriendList": [{"name": "Luke"}]},
@@ -2077,13 +2055,52 @@ def describe_execute_stream_directive():
                 "hasNext": False,
             },
         ]
-        assert source.close_calls == 0
-        assert source.index == 4
 
-        # the pending awaitable from the drained iterator settles in background
+        # the pending awaitable of the collection settles in the background
         for _ in range(2):
             await sleep(0)
         assert rejected
+
+    async def closes_endless_sync_iterators_when_null_bubbles():
+        """Closes sync iterators without draining them when null bubbles
+
+        This differs from GraphQL.js, where the remaining items are pulled in order to
+        find promises. No awaitable value exists before it is pulled, and the iterator
+        may never end.
+        """
+        document = parse(
+            """
+            query {
+              nonNullFriendList @stream(initialCount: 1) {
+                name
+              }
+            }
+            """
+        )
+        pulled = 0
+        closed = False
+
+        def source():
+            nonlocal pulled, closed
+            try:
+                pulled += 1
+                yield friends[0]
+                while True:
+                    pulled += 1
+                    if pulled > 10:  # pragma: no cover
+                        raise RuntimeError("Unexpected pull")
+                    yield None
+            finally:
+                closed = True
+
+        result = await complete(document, {"nonNullFriendList": source()})
+        assert isinstance(result, list)
+        assert result[-1]["completed"][0]["errors"][0]["path"] == [
+            "nonNullFriendList",
+            1,
+        ]
+        assert pulled == 2
+        assert closed
 
     async def handles_error_thrown_in_complete_value_after_initial_count_is_reached():
         """Handles errors thrown by completeValue after initialCount is reached"""

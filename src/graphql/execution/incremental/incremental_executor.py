@@ -655,6 +655,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         stream_usage: StreamUsage,
         info: GraphQLResolveInfo,
         item_type: GraphQLOutputType,
+        materialized: bool = False,
     ) -> bool:
         """Stream the remaining list items via an item stream."""
         queue = self.build_stream_item_queue(
@@ -665,6 +666,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             info,
             item_type,
             is_async,
+            materialized,
         )
 
         item_stream = ItemStream(path, stream_usage.label, queue, index)
@@ -681,6 +683,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         info: GraphQLResolveInfo,
         item_type: GraphQLOutputType,
         is_async: bool,
+        materialized: bool,
     ) -> StreamItemQueue:
         """Build the stream item queue for a streamed list field."""
         enable_early_execution = self.enable_early_execution
@@ -746,11 +749,14 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
                     return close_iterator()
                 return None
-            # Drain the sync iterator so that any awaitable items it still
-            # holds can be settled before they would be orphaned.
+            # Settle any awaitable items that a collection still holds before they
+            # would be orphaned, or close an iterator creating its items on demand.
             self.track_async_work(
                 collect_iterator_awaitables(
-                    cast("Iterator[Any]", iterator), is_awaitable, item_type
+                    cast("Iterator[Any]", iterator),
+                    materialized,
+                    is_awaitable,
+                    item_type,
                 )
             )
             return None
