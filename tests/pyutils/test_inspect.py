@@ -1,3 +1,4 @@
+import sys
 from math import nan, inf
 from contextlib import contextmanager
 from importlib import import_module
@@ -312,7 +313,8 @@ def describe_inspect():
             inspect(d) == "{0: 0, 1: 0, 2: 0, 3: 0, 4: 0,"
             " ..., 96: 0, 97: 0, 98: 0, 99: 0}"
         )
-        assert reads == 9
+        # Dicts cannot be reversed in Python 3.7, therefore all items are read there.
+        assert reads == (9 if sys.version_info >= (3, 8) else 105)
 
     def inspects_dicts_with_items_that_are_only_iterable():
         class GeneratorDict(dict):
