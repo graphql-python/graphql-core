@@ -536,6 +536,45 @@ def describe_execute_hooks():
         await exc_info.value.aborted_result
         await async_work_finished.wait()
 
+    async def waits_for_source_cleanup_when_a_stream_closes_before_its_first_pull():
+        closing, cleaned_up = Event(), Event()
+        events: list[str] = []
+
+        class Source:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):  # pragma: no cover
+                raise AssertionError("unexpected pull")
+
+            async def aclose(self):
+                closing.set()
+                await cleaned_up.wait()
+                events.append("closed")
+
+        result = experimental_execute_incrementally(
+            cancellation_hook_schema,
+            parse("{ todo { items @stream } }"),
+            root_value={"todo": {"items": Source()}},
+            hooks=ExecutionHooks(
+                async_work_finished=lambda _info: events.append("finished")
+            ),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            incremental_result = await wait_for(result, 1)
+            assert isinstance(
+                incremental_result, ExperimentalIncrementalExecutionResults
+            )
+            subsequent_results = incremental_result.subsequent_results
+            close_task = ensure_future(subsequent_results.aclose())
+            await wait_for(closing.wait(), 1)
+            await sleep(0)
+            assert events == []
+            cleaned_up.set()
+            await wait_for(close_task, 1)
+        assert events == ["closed", "finished"]
+
     async def waits_for_a_running_deferred_resolver_after_consumer_closes_delivery():
         started, cancelled, cleaned_up = Event(), Event(), Event()
         events: list[str] = []
