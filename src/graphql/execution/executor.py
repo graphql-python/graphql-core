@@ -1445,7 +1445,7 @@ class Executor(Generic[TContext]):
                 if iscoroutine(awaitable):  # pragma: no branch
                     awaitable.close()
             return
-        future = gather(*awaitables, return_exceptions=True)
+        future = gather(*ensure_futures(awaitables), return_exceptions=True)
         background_futures = self.background_futures
         background_futures.add(future)
         future.add_done_callback(background_futures.discard)
@@ -2402,8 +2402,21 @@ async def discard_awaited_list(
     """Await a discarded list value, then settle what it still holds."""
     awaitables: list[Awaitable[Any]] = []
     discard_list(await value, item_type, is_awaitable, awaitables)
-    if awaitables:
-        await gather(*awaitables, return_exceptions=True)
+    await gather(*ensure_futures(awaitables), return_exceptions=True)
+
+
+def ensure_futures(awaitables: list[Awaitable[Any]]) -> list[Future[Any]]:
+    """Schedule all discarded awaitables that can be scheduled.
+
+    An awaitable that cannot be run in the current event loop must neither replace the
+    execution error nor prevent the other awaitables from being run.
+    """
+    loop = get_running_loop()
+    futures: list[Future[Any]] = []
+    for awaitable in awaitables:
+        with suppress_exceptions:
+            futures.append(ensure_future(awaitable, loop=loop))
+    return futures
 
 
 async def close_async_iterator(iterator: AsyncIterator[Any]) -> None:

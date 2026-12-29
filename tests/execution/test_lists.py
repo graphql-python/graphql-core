@@ -1,4 +1,4 @@
-from asyncio import Event, sleep, wait_for
+from asyncio import Event, new_event_loop, sleep, wait_for
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from typing import Any, TypeGuard
 
@@ -18,6 +18,8 @@ from graphql.type import (
     GraphQLString,
 )
 from graphql.utilities import build_schema
+
+from ..fixtures import no_leftovers
 
 pytestmark = pytest.mark.anyio
 
@@ -358,6 +360,32 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
             _null_row_error(),
         )
         await wait_for(settled.wait(), 1)
+
+    @pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+    async def keeps_the_error_when_a_discarded_awaitable_cannot_be_scheduled(nested):
+        settled = Event()
+
+        async def item():
+            settled.set()
+
+        async def row(*items):
+            return items
+
+        other_loop = new_event_loop()
+        try:
+            foreign = other_loop.create_future()
+            list_field = (
+                [None, row(foreign, item())] if nested else [None, foreign, item()]
+            )
+            with no_leftovers():
+                result = await _complete(
+                    list_field, "[[String]!]" if nested else "[String!]"
+                )
+                await wait_for(settled.wait(), 1)
+                await sleep(0)
+            assert result == ({"listField": None}, _null_row_error())
+        finally:
+            other_loop.close()
 
     async def exhausts_the_cursor_of_a_discarded_row_without_closing_it():
         pulled: list[str] = []
