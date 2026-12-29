@@ -497,6 +497,21 @@ def describe_experimental_execute_accepts_async_iterables_as_list_value():
         )
 
     @mark.asyncio
+    async def accepts_an_async_generator_yielding_awaitables_as_a_list_value():
+        async def item(value):
+            return value
+
+        async def list_field():
+            yield item("one")
+            yield 2
+            yield item(None)
+
+        assert await _complete(list_field()) == (
+            {"listField": ["one", "2", None]},
+            None,
+        )
+
+    @mark.asyncio
     async def accepts_a_custom_async_iterable_as_a_list_value():
         class ListField:
             def __aiter__(self):

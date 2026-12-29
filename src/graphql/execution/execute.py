@@ -881,9 +881,12 @@ class ExecutionContext:
                             )
                         )
                         raise
-                    return self.complete_list_value(
+                    completed = self.complete_list_value(
                         return_type, field_nodes, info, path, sync_result
                     )
+                    if self.is_awaitable(completed):
+                        return await cast(Awaitable[List[Any]], completed)
+                    return completed
 
                 return async_iterable_to_list(result)
 
