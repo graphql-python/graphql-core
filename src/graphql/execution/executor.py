@@ -1621,7 +1621,7 @@ class Executor(Generic[TContext]):
             except CancelledError:
                 task.cancel()
                 with suppress(BaseException):
-                    await task
+                    await self.discard_result(task)
                 raise
             finally:
                 if not abort.done():
@@ -1631,8 +1631,20 @@ class Executor(Generic[TContext]):
         # The abort signal fired (possibly in the same tick the task settled);
         # let the partial result settle in the background and expose it on the
         # aborted execution error that the operation is rejected with.
-        self.settle_in_background([task])
+        # If it is not yet available, an incremental result will finish by itself.
+        self.settle_in_background([self.discard_result(task) if task.done() else task])
         raise self.create_aborted_execution_error(task)
+
+    async def discard_result(self, task: Future[Any]) -> None:
+        """Wait for a result that will not be returned to the caller.
+
+        If this is an incremental result, nobody else would finish its execution.
+
+        :meta private:
+        """
+        result = await task
+        if isinstance(result, ExperimentalIncrementalExecutionResults):
+            await result.subsequent_results.aclose()
 
     def finish(self, result: T) -> T:
         """Check that execution has not been aborted before returning its result.

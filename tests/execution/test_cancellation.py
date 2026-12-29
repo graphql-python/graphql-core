@@ -1763,6 +1763,53 @@ def describe_execute_cancellation():
             )
         assert (items.closed, late_item.closed, keep.closed) == (1, 1, 0)
 
+    @pytest.mark.parametrize("cause", ["abort", "cancel"])
+    async def finishes_an_incremental_response_that_is_ready_but_not_returned(cause):
+        for ticks in range(1, 12):
+            controller = AbortController()
+            log: list[str] = []
+
+            def items(_info, log=log):
+                try:
+                    yield sleep(0, "item")
+                    yield "item"  # pragma: no cover
+                finally:
+                    log.append("closed")
+
+            def async_work_finished(_info, log=log) -> None:
+                log.append("finished")
+
+            result = experimental_execute_incrementally(
+                build_schema("type Query { items: [String] }"),
+                parse("{ items @stream(initialCount: 1) }"),
+                {"items": items},
+                abort_signal=controller.signal,
+                hooks=ExecutionHooks(async_work_finished=async_work_finished),
+            )
+            assert isinstance(result, Awaitable)
+            with no_leftovers():
+                task = ensure_future(result)
+                for _ in range(ticks):
+                    await sleep(0)
+                returned = task.done()
+                if cause == "abort":
+                    controller.abort()
+                else:
+                    task.cancel()
+                outcome = (await gather(task, return_exceptions=True))[0]
+                if returned:
+                    assert isinstance(outcome, ExperimentalIncrementalExecutionResults)
+                    await outcome.subsequent_results.aclose()
+                else:
+                    assert isinstance(
+                        outcome, (AbortedGraphQLExecutionError, CancelledError)
+                    )
+                for _ in range(20):
+                    await sleep(0)
+                assert log in (["closed", "finished"], ["finished"]), ticks
+                del outcome, result, task
+        assert returned  # all moments have been covered
+
     async def does_not_cancel_shared_futures_with_discarded_lists():
         loop = get_running_loop()
         futures = [loop.create_future() for _ in range(2)]
