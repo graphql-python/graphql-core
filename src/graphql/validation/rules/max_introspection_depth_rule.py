@@ -4,15 +4,32 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ...error import GraphQLError
 from ...language import SKIP, FieldNode, FragmentSpreadNode, Node, VisitorAction
+from ...type import (
+    get_nullable_type,
+    introspection_types,
+    is_list_type,
+    is_object_type,
+)
 from . import ASTValidationRule, ValidationContext
 
 __all__ = ["MaxIntrospectionDepthRule"]
 
 MAX_LIST_DEPTH = 3
 
+# Lists on "__Schema" are the starting collections for full-schema introspection.
+nested_list_field_names = frozenset(
+    field_name
+    for type_name, type_ in introspection_types.items()
+    if is_object_type(type_) and type_name != "__Schema"
+    for field_name, field in type_.fields.items()  # type: ignore[attr-defined]
+    if is_list_type(get_nullable_type(field.type))
+)
+
 
 class MaxIntrospectionDepthRule(ASTValidationRule):
-    """Checks maximum introspection depth
+    """Max introspection depth
+
+    Rejects a third nested list field while introspecting a type or directive.
 
     :param context: The validation context used while checking the document.
 
@@ -47,7 +64,7 @@ class MaxIntrospectionDepthRule(ASTValidationRule):
     ) -> bool:
         """Check whether the maximum introspection depth has been reached.
 
-        Counts the depth of list fields in "__Type" recursively
+        Counts nested introspection list fields along each selection path
         and returns ``True`` if the limit has been reached.
         """
         # Walk depth-first with an explicit stack in the same order as a recursive
@@ -92,12 +109,9 @@ class MaxIntrospectionDepthRule(ASTValidationRule):
                 )
                 continue
 
-            if isinstance(node, FieldNode) and node.name.value in (
-                # check all introspection lists
-                "fields",
-                "interfaces",
-                "possibleTypes",
-                "inputFields",
+            if (
+                isinstance(node, FieldNode)
+                and node.name.value in nested_list_field_names
             ):
                 depth += 1
                 if depth >= MAX_LIST_DEPTH:
