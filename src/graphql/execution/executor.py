@@ -264,7 +264,6 @@ class PendingList:
     """
 
     __slots__ = (
-        "closed",
         "error",
         "executor",
         "interrupted",
@@ -278,10 +277,8 @@ class PendingList:
     iterator: AsyncIterator[Any]
     task: Task[Any] | None
     """The task completing the list, or None if this has not been started."""
-    closed: bool
-    """Whether the list has ended or has been stopped."""
     error: BaseException | None
-    """The error with which the list has been stopped."""
+    """The error with which the list has been stopped, if it has been stopped."""
     interrupted: bool
     """Whether the task has been cancelled in order to stop the list."""
     pending_items: int
@@ -293,26 +290,23 @@ class PendingList:
         self.executor = executor
         self.iterator = iterator
         self.task = None
-        self.closed = False
         self.error = None
         self.interrupted = False
         self.pending_items = 0
         self.waiter = None
 
-    def finish(self) -> None:
-        """Unregister the list when it does not need to be stopped any more."""
-        if not self.closed:
-            self.closed = True
-            del self.executor.pending_lists[self]  # type: ignore[union-attr]
+    def finish(self) -> bool:
+        """Unregister the list, return whether it was still registered."""
+        pending_lists = self.executor.pending_lists
+        return pending_lists is not None and pending_lists.pop(self, True) is None
 
     def stop(self, error: BaseException) -> None:
         """Stop the list with the given error and close its iterator.
 
         This must not be called by the task completing the list itself.
         """
-        if self.closed:
+        if not self.finish():
             return
-        self.finish()
         self.error = error
         task, waiter = self.task, self.waiter
         if task is None:
@@ -975,7 +969,7 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
-        self.close_pending_lists()
+        self.end_execution()
         self.run_async_work_finished_hook()
         errors = self.collected_errors.errors
         return ExecutionResult(data, errors or None)
@@ -1518,7 +1512,7 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         self.collected_errors.aborted = True
-        self.close_pending_lists()
+        self.end_execution()
         return None
 
     def is_aborted(self) -> bool:
@@ -1531,11 +1525,11 @@ class Executor(Generic[TContext]):
             abort_signal is not None and abort_signal.aborted
         )
 
-    def close_pending_lists(self) -> None:
-        """Close all async lists that are still being completed.
+    def end_execution(self) -> None:
+        """Mark the execution as ended and close all lists still being completed.
 
-        When the execution ends, these can only be lists that have been discarded.
-        Values that are still delivered after that will be discarded.
+        These can only be lists that have been discarded. Other values that are still
+        delivered from now on will be discarded as well.
 
         :meta private:
         """
@@ -1898,12 +1892,9 @@ class Executor(Generic[TContext]):
         if pending_list.error is not None:  # stopped before the first step
             raise pending_list.error
         task = pending_list.task = cast("Task[Any]", current_task())
-        # Tasks can count their cancellation requests since Python 3.11.
-        # Otherwise, only the cancellation by the pending list itself is known.
-        cancelling: Callable[[], int] = getattr(
-            task, "cancelling", lambda: pending_list.interrupted
-        )
-        cancelled_before = cancelling()
+        # Tasks can count their cancellation requests since Python 3.11. A source can
+        # increase this number by using timeouts that cancel the task.
+        cancelling: Callable[[], int] = getattr(task, "cancelling", int)
         is_awaitable = self.is_awaitable
         complete_list_item_value = self.complete_list_item_value
         complete_awaitable_list_item_value = self.complete_awaitable_list_item_value
@@ -1936,6 +1927,7 @@ class Executor(Generic[TContext]):
                     break
 
                 item_path = Path(path, index, None)
+                cancelled_before = cancelling()
                 try:
                     item = await anext(async_iterator)
                 except StopAsyncIteration:
@@ -1946,10 +1938,10 @@ class Executor(Generic[TContext]):
                         raw_error, to_nodes(field_details_list), path.as_list()
                     ) from raw_error
 
-                if cancelling() > cancelled_before:
+                if pending_list.error is not None:
                     # the source has yielded although the pull has been cancelled
                     self.discard_value(item_type, item)
-                    raise CancelledError  # noqa: TRY301
+                    raise pending_list.error  # noqa: TRY301
 
                 item_task: Future[Any]
                 if is_awaitable(item):
@@ -1989,9 +1981,9 @@ class Executor(Generic[TContext]):
                     pending_list.pending_items += 1
                     item_task.add_done_callback(pending_list.on_item_done)
 
-            if cancelling() > cancelled_before:
+            if pending_list.error is not None:
                 # the source has ended because the pull has been cancelled
-                raise CancelledError  # noqa: TRY301
+                raise pending_list.error  # noqa: TRY301
 
             if pending_list.pending_items:
                 waiter = pending_list.waiter = get_running_loop().create_future()

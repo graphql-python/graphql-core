@@ -288,7 +288,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         if work is None or (not work.tasks and not work.streams):
             return super().build_response(data)
 
-        self.close_pending_lists()
+        self.end_execution()
         errors = self.collected_errors.errors
         incremental_publisher = IncrementalPublisher()
         result = incremental_publisher.build_response(
@@ -544,7 +544,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         data: dict[str, Any],
     ) -> WorkResult:
         """Build the result of a completed execution group."""
-        self.close_pending_lists()
+        self.end_execution()
         errors = self.collected_errors.errors
         value = ExecutionGroupValue(
             delivery_groups,
@@ -829,7 +829,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
     def build_stream_item_result(self, item: Any) -> WorkResult:
         """Build the result of a completed stream item."""
-        self.close_pending_lists()
+        self.end_execution()
         errors = self.collected_errors.errors
         value = StreamItemValue(item, list(errors) if errors else None)
         return WorkResult(value, self.get_incremental_work())

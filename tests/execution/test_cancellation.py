@@ -147,6 +147,8 @@ class LateSource(PendingSource):
         self.late_item = late_item
 
     async def __anext__(self) -> Any:
+        if self.pulls:
+            raise StopAsyncIteration
         try:
             return await super().__anext__()
         except CancelledError:
@@ -179,10 +181,15 @@ async def expect_pending_list_cleanup(cause: str) -> None:
         )
         assert isinstance(result, Awaitable)
         if cause == "sibling failure":
-            assert await wait_for(result, 1) == (
-                None,
-                [{"message": "required", "locations": [(1, 9)], "path": ["required"]}],
-            )
+            result = await wait_for(result, 1)
+            assert isinstance(result, ExecutionResult)
+            assert result.data is None
+            assert result.errors
+            # The list goes on, since it is not noticed that it has been cancelled.
+            assert [error.path for error in result.errors] == [
+                ["items", 0],
+                ["required"],
+            ]
         else:
             with pytest.raises(
                 AbortedGraphQLExecutionError, match="This operation was aborted"
@@ -191,7 +198,8 @@ async def expect_pending_list_cleanup(cause: str) -> None:
         await wait_for(observed.wait(), 1)
         for _ in range(3):
             await sleep(0)
-    assert (items.pulls, items.closed) == (1, 1)
+    assert items.pulls == 1
+    assert items.closed == (0 if cause == "sibling failure" else 1)
 
 
 async def expect_unpublished_work_closed(source: str) -> None:
@@ -433,13 +441,17 @@ def describe_execute_cancellation():
 
     async def stops_a_pending_stream_item_when_its_source_iterator_throws():
         async def row() -> Any:
+            started.set()
             with suppress(CancelledError):
                 await Event().wait()
             return {"name": must_not_be_called}
 
-        def rows(_info):
+        async def rows(_info):
             yield row()
+            await started.wait()
             raise RuntimeError("source failed")
+
+        started = Event()
 
         result = experimental_execute_incrementally(
             build_schema("type Query { rows: [Row] } type Row { name: String }"),
@@ -447,6 +459,8 @@ def describe_execute_cancellation():
             {"rows": rows},
             enable_early_execution=True,
         )
+        assert isinstance(result, Awaitable)
+        result = await wait_for(result, 1)
         assert isinstance(result, ExperimentalIncrementalExecutionResults)
         with no_leftovers():
             for _ in range(5):
@@ -1782,11 +1796,7 @@ def describe_execute_cancellation():
         with pytest.raises(AbortError, match="This operation was aborted"):
             await anext(subscription)
 
-    @pytest.mark.skipif(
-        sys.version_info < (3, 11),
-        reason="a cancellation swallowed by the source is not noticed before 3.11",
-    )
-    async def closes_a_pending_async_list_and_observes_late_item_after_sibling_fails():
+    async def observes_a_late_item_of_a_pending_async_list_after_a_sibling_fails():
         await expect_pending_list_cleanup("sibling failure")
 
     async def closes_a_pending_async_list_and_observes_late_item_after_external_abort():
@@ -2294,6 +2304,52 @@ def describe_execute_cancellation():
                 with pytest.raises(CancelledError):
                     await wait_for(task, 1)
             assert (items.pulls, items.closed) == (1, 1)
+
+        async def ignores_cancellations_handled_by_the_source():
+            async def pull_with_old_timeout():
+                # like timeouts written before Python 3.11, which do not take back
+                # their cancellation request
+                task = current_task()
+                assert task is not None
+                get_running_loop().call_soon(task.cancel)
+                with suppress(CancelledError):
+                    await Event().wait()
+
+            async def items():
+                await pull_with_old_timeout()
+                yield "first"
+                yield "second"
+                await pull_with_old_timeout()
+
+            async def failing_items():
+                await pull_with_old_timeout()
+                yield "first"
+                yield failing_item()
+                pulling.set()
+                await Event().wait()
+
+            async def failing_item():
+                await pulling.wait()
+                raise RuntimeError("item failed")
+
+            pulling = Event()
+            with no_leftovers():
+                result = execute(
+                    build_schema("type Query { items: [String] failing: [String!] }"),
+                    parse("{ items failing }"),
+                    {"items": items(), "failing": failing_items()},
+                )
+                assert isinstance(result, Awaitable)
+                assert await wait_for(result, 1) == (
+                    {"items": ["first", "second"], "failing": None},
+                    [
+                        {
+                            "message": "item failed",
+                            "locations": [(1, 9)],
+                            "path": ["failing", 1],
+                        }
+                    ],
+                )
 
         async def stops_even_if_the_source_ignores_the_cancellation():
             items = LateSource("late")
