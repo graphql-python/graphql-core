@@ -1,6 +1,7 @@
 """Located GraphQL Error"""
 
-from typing import TYPE_CHECKING, Collection, Optional, Union
+from itertools import islice
+from typing import TYPE_CHECKING, Any, Collection, Optional, Union
 
 from ..pyutils import inspect
 from .graphql_error import GraphQLError
@@ -9,6 +10,11 @@ if TYPE_CHECKING:
     from ..language.ast import Node  # noqa: F401
 
 __all__ = ["located_error"]
+
+# The maximum number of nodes in a located error. The same field can be selected many
+# times, and it can fail for many items of a list. Therefore, only
+# the first nodes are used.
+MAX_ERROR_NODES = 10
 
 
 def located_error(
@@ -23,7 +29,8 @@ def located_error(
     responsible for the original Exception.
 
     :param original_error: The original error value to wrap.
-    :param nodes: The AST nodes associated with the error.
+    :param nodes: The AST nodes associated with the error. Only the first 10 nodes are
+        used. This also holds for the nodes of the original error.
     :param path: The response path associated with the error.
     :returns: The GraphQL error.
 
@@ -65,4 +72,18 @@ def located_error(
         nodes = original_error.nodes or nodes  # type: ignore
     except AttributeError:
         pass
-    return GraphQLError(message, nodes, source, positions, path, original_error)
+    return GraphQLError(
+        message,
+        limit_error_nodes(nodes),
+        source,
+        limit_error_nodes(positions),
+        path,
+        original_error,
+    )
+
+
+def limit_error_nodes(nodes: Any) -> Any:
+    """Limit the given nodes or positions of an error to the maximum number."""
+    if isinstance(nodes, Collection) and len(nodes) > MAX_ERROR_NODES:
+        return list(islice(nodes, MAX_ERROR_NODES))
+    return nodes

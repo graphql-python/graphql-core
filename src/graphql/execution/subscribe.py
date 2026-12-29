@@ -368,4 +368,4 @@ async def execute_subscription(context: ExecutionContext) -> AsyncIterable[Any]:
 
         return event_stream
     except Exception as error:
-        raise located_error(error, to_error_nodes(field_nodes), path.as_list())
+        raise located_error(error, field_nodes, path.as_list())

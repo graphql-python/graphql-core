@@ -1,6 +1,7 @@
 from typing import cast, Any
 
 from graphql.error import GraphQLError, located_error
+from graphql.language import OperationDefinitionNode, parse
 
 
 def describe_located_error():
@@ -35,3 +36,30 @@ def describe_located_error():
                 super().__init__()
 
         assert str(located_error(LazyError())) == "lazy"
+
+    def describe_limits_the_number_of_nodes():
+        operation = cast(
+            OperationDefinitionNode, parse("{ " + "f " * 25 + "}").definitions[0]
+        )
+        nodes = operation.selection_set.selections
+
+        def limits_the_given_nodes():
+            e = located_error(RuntimeError("Oops"), nodes, ["f"])
+            assert e.nodes == list(nodes[:10])
+            assert e.locations == [(1, 3 + 2 * i) for i in range(10)]
+            e = located_error(RuntimeError("Oops"), nodes[:10], ["f"])
+            assert e.nodes == list(nodes[:10])
+
+        def limits_the_nodes_of_the_original_error():
+            original_error = GraphQLError("Oops", nodes[3:])
+            e = located_error(original_error, nodes[:1], ["f"])
+            assert e.nodes == list(nodes[3:13])
+            assert e.locations == [(1, 9 + 2 * i) for i in range(10)]
+            assert len(e.positions or ()) == 10
+            assert e.original_error is original_error
+            assert len(original_error.nodes or ()) == 22
+
+        def keeps_errors_that_already_have_a_path():
+            original_error = GraphQLError("Oops", nodes, path=["f"])
+            assert located_error(original_error, nodes, ["g"]) is original_error
+            assert len(original_error.nodes or ()) == 25

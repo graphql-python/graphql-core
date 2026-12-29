@@ -3,6 +3,7 @@ from typing import Any, List
 
 from pytest import mark
 
+from graphql.error import GraphQLError
 from graphql.execution import ExecutionResult, execute, execute_sync, subscribe
 from graphql.execution.collect_fields import collect_sub_fields
 from graphql.language import parse
@@ -56,6 +57,13 @@ Other = GraphQLObjectType("Other", {"x": GraphQLField(GraphQLInt)})
 def describe_nodes_of_execution_errors_for_repeated_fields():
     @mark.parametrize("resolve", [_fail, lambda *_: "bad"])
     def limits_nodes_of_field_errors(resolve):
+        schema = _schema(GraphQLField(GraphQLInt, resolve=resolve))
+        assert _error_nodes(execute_sync(schema, _document())) == [10]
+
+    def limits_nodes_of_errors_raised_by_resolvers():
+        def resolve(_root, info):
+            raise GraphQLError("Oops", info.field_nodes)
+
         schema = _schema(GraphQLField(GraphQLInt, resolve=resolve))
         assert _error_nodes(execute_sync(schema, _document())) == [10]
 

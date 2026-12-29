@@ -31,6 +31,7 @@ except ImportError:  # Python < 3.8
     from typing_extensions import TypedDict
 
 from ..error import GraphQLError, GraphQLFormattedError, located_error
+from ..error.located_error import MAX_ERROR_NODES
 from ..language import (
     DocumentNode,
     FieldNode,
@@ -707,9 +708,7 @@ class ExecutionContext:
                             return await completed
                         return completed
                     except Exception as raw_error:
-                        error = located_error(
-                            raw_error, to_error_nodes(field_nodes), path.as_list()
-                        )
+                        error = located_error(raw_error, field_nodes, path.as_list())
                         self.handle_field_error(error, return_type, path)
                         return None
 
@@ -724,9 +723,7 @@ class ExecutionContext:
                     try:
                         return await completed
                     except Exception as raw_error:
-                        error = located_error(
-                            raw_error, to_error_nodes(field_nodes), path.as_list()
-                        )
+                        error = located_error(raw_error, field_nodes, path.as_list())
                         self.handle_field_error(error, return_type, path)
                         return None
 
@@ -734,9 +731,7 @@ class ExecutionContext:
 
             return completed
         except Exception as raw_error:
-            error = located_error(
-                raw_error, to_error_nodes(field_nodes), path.as_list()
-            )
+            error = located_error(raw_error, field_nodes, path.as_list())
             self.handle_field_error(error, return_type, path)
             return None
 
@@ -928,7 +923,7 @@ class ExecutionContext:
                         except Exception as raw_error:
                             error = located_error(
                                 raw_error,
-                                to_error_nodes(field_nodes),
+                                field_nodes,
                                 item_path.as_list(),
                             )
                             self.handle_field_error(error, item_type, item_path)
@@ -950,7 +945,7 @@ class ExecutionContext:
                                 except Exception as raw_error:
                                     error = located_error(
                                         raw_error,
-                                        to_error_nodes(field_nodes),
+                                        field_nodes,
                                         item_path.as_list(),
                                     )
                                     self.handle_field_error(error, item_type, item_path)
@@ -959,7 +954,7 @@ class ExecutionContext:
                             completed_item = await_completed(completed_item, item_path)
                     except Exception as raw_error:
                         error = located_error(
-                            raw_error, to_error_nodes(field_nodes), item_path.as_list()
+                            raw_error, field_nodes, item_path.as_list()
                         )
                         self.handle_field_error(error, item_type, item_path)
                         completed_item = None
@@ -1640,11 +1635,6 @@ def get_field_def(
     elif field_name == "__typename":
         return TypeNameMetaFieldDef
     return parent_type.fields.get(field_name)
-
-
-# A field can be repeated many times in a document, and it can fail for many items of a
-# list. Therefore, the errors do not refer to all of the nodes that request the field.
-MAX_ERROR_NODES = 10
 
 
 def to_error_nodes(field_nodes: List[FieldNode]) -> List[FieldNode]:
