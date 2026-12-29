@@ -1,10 +1,10 @@
 from functools import partial
 
+from graphql.language import parse
 from graphql.utilities import build_schema
-from graphql.validation import SingleFieldSubscriptionsRule
-from graphql.validation import validation_context as validation_context_module
+from graphql.validation import SingleFieldSubscriptionsRule, validate
 
-from .harness import assert_validation_errors
+from .harness import assert_validation_errors, with_remaining_fragment_work
 
 schema = build_schema(
     """
@@ -50,6 +50,60 @@ def describe_validate_subscriptions_with_single_field():
               }
             }
             """
+        )
+
+    def counts_repeated_subscription_directives_without_their_arguments():
+        document = parse(
+            """
+            subscription Emails { ...Inbox }
+            subscription MoreEmails { ...Inbox }
+            fragment Inbox on SubscriptionRoot {
+              ... @defer(if: false, label: "inbox") { importantEmails }
+            }
+            """
+        )
+
+        # The second visit reads two selections and one directive.
+        def check(work):
+            return validate(
+                schema,
+                document,
+                [with_remaining_fragment_work(work), SingleFieldSubscriptionsRule],
+            )
+
+        assert check(3) == []
+        assert check(2) == [{"message": "Validation aborted."}]
+
+    def charges_repeated_subscription_scans_with_only_the_subscription_rule():
+        document = parse(
+            """
+            subscription Emails { ...Inbox }
+            subscription MoreEmails { ...Inbox }
+            fragment Inbox on SubscriptionRoot { importantEmails }
+            """
+        )
+        errors = validate(
+            schema,
+            document,
+            [with_remaining_fragment_work(0), SingleFieldSubscriptionsRule],
+        )
+        assert errors == [{"message": "Validation aborted."}]
+
+    def shares_subscription_root_field_work_across_operations():
+        fragment = (
+            f"fragment Inbox on SubscriptionRoot {{ {'importantEmails ' * 249} }}\n"
+        )
+        operations = "\n".join(
+            f"subscription Inbox{i} {{ ...Inbox }}" for i in range(200)
+        )
+        document = fragment + operations
+        # Each additional subscription revisits the 249 fields of Inbox.
+        assert_valid(document)
+        assert_valid(document + " subscription Extra { importantEmails }")
+        assert_errors(
+            document
+            + " subscription Extra { ...Inbox } subscription Last { ...Inbox }",
+            [{"message": "Validation aborted."}],
         )
 
     def valid_subscription():
@@ -483,21 +537,3 @@ def describe_validate_subscriptions_with_single_field():
             }
             """
         )
-
-    def spends_fragment_work_like_graphql_js(monkeypatch):
-        # A GraphQL-core-only test: spending the work in a hook instead of a wrapper
-        # must not change the work counted (2 root selections, 1 directive with
-        # 1 argument and 1 fragment selection). GraphQL.js counts 5 here as well.
-        document = """
-            subscription {
-              ...newMessageFields @defer(if: false)
-              newMessage { body }
-            }
-            fragment newMessageFields on SubscriptionRoot {
-              newMessage { body sender }
-            }
-            """
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 5)
-        assert_valid(document)
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 4)
-        assert_errors(document, [{"message": "Validation aborted."}])

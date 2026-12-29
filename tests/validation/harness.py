@@ -4,17 +4,19 @@ from typing import TYPE_CHECKING, Any
 
 from graphql.language import parse
 from graphql.utilities import build_schema
+from graphql.validation import ASTValidationContext, ASTValidationRule
 from graphql.validation.validate import validate, validate_sdl
+from graphql.validation.validation_context import MAX_FRAGMENT_WORK
 
 if TYPE_CHECKING:
     from graphql.error import GraphQLError
     from graphql.type import GraphQLSchema
-    from graphql.validation import ASTValidationRule
 
 __all__ = [
     "assert_sdl_validation_errors",
     "assert_validation_errors",
     "test_schema",
+    "with_remaining_fragment_work",
 ]
 
 test_schema = build_schema(
@@ -134,6 +136,20 @@ test_schema = build_schema(
     directive @onField on FIELD
     """
 )
+
+
+def with_remaining_fragment_work(units: int) -> type[ASTValidationRule]:
+    """Get a rule that leaves only the given units of the fragment work budget."""
+
+    class SpendingRule(ASTValidationRule):
+        def __init__(self, context: ASTValidationContext) -> None:
+            super().__init__(context)
+            items = range(MAX_FRAGMENT_WORK - units)
+            # The first scan is free.
+            context.spend_fragment_work(items)
+            context.spend_fragment_work(items)
+
+    return SpendingRule
 
 
 def assert_validation_errors(

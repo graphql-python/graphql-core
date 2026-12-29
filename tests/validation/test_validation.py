@@ -29,7 +29,7 @@ from graphql.validation.get_fragment_graph import get_fragment_graph
 from graphql.validation.rules.possible_type_extensions import PossibleTypeExtensionsRule
 from graphql.validation.validate import ValidationAbortedError, validate_sdl
 
-from .harness import test_schema
+from .harness import test_schema, with_remaining_fragment_work
 
 
 def describe_validate_supports_full_validation():
@@ -44,6 +44,23 @@ def describe_validate_supports_full_validation():
         assert [error.message for error in errors] == [
             "Earlier error.",
             "Validation aborted.",
+        ]
+
+    def keeps_previous_errors_when_the_fragment_work_limit_is_exceeded():
+        class ReportingRule(ASTValidationRule):
+            def enter_document(self, node, *_args):
+                self.context.spend_fragment_work(node.definitions)
+                self.report_error(GraphQLError("Earlier error."))
+                self.context.spend_fragment_work(node.definitions)
+
+        errors = validate(
+            test_schema,
+            parse("{ human { name } }"),
+            [with_remaining_fragment_work(0), ReportingRule],
+        )
+        assert errors == [
+            {"message": "Earlier error."},
+            {"message": "Validation aborted."},
         ]
 
     def validates_queries():
@@ -362,6 +379,40 @@ def describe_validate_suggestion_budget():
 
 def describe_validate_limits_fragment_work():
     schema = build_schema("type Query { name(arg: String): String }")
+
+    def checks_repeated_operation_spreads_without_spending_fragment_work():
+        doc = parse(
+            """
+            query First { ...Card ...Card }
+            query Second { ...Card }
+            fragment Card on QueryRoot { __typename }
+            """
+        )
+        rules = [with_remaining_fragment_work(0), *specified_rules]
+        assert validate(test_schema, doc, rules) == []
+
+    def charges_shared_variable_usages_across_different_fragment_groups():
+        doc = parse(
+            """
+            query First($v: Boolean!) { ...A }
+            query Second($v: Boolean!) { ...A ...B }
+            query Third($v: Boolean!) { ...A }
+            fragment A on QueryRoot { __typename @include(if: $v) }
+            fragment B on QueryRoot { __typename }
+            """
+        )
+
+        class UsagesRule(ValidationRule):
+            def enter_operation_definition(self, operation, *_args):
+                self.context.get_recursive_variable_usages(operation)
+
+        def check(units):
+            rules = [with_remaining_fragment_work(units), UsagesRule]
+            return validate(test_schema, doc, rules)
+
+        # Second scans A's usages again. Third reuses First's group.
+        assert check(2) == []
+        assert check(1) == [{"message": "Validation aborted."}]
 
     def _document(num_operations: int, num_fragments: int):
         # operations with distinct entry fragments sharing one chain of fragments

@@ -18,7 +18,6 @@ from ...language import (
     OperationType,
 )
 from ...pyutils import truncate_string
-from ...type import GraphQLDeferDirective
 from . import ValidationContext, ValidationRule
 
 if TYPE_CHECKING:
@@ -59,27 +58,17 @@ class SingleFieldSubscriptionsRule(ValidationRule):
         self._fragments: dict[str, FragmentDetails] | None = None
 
     def spend_selection_set_work(self, selection_set: SelectionSetNode) -> None:
-        """Reserve traversal and directive work before visiting a selection set.
+        """Spend work before collecting the fields of a selection set.
+
+        Subscription validation checks directive names without reading arguments.
 
         :meta private:
         """
         spend_fragment_work = self.context.spend_fragment_work
-        selections = selection_set.selections
-        spend_fragment_work(len(selections))
-        for selection in selections:
-            directives = selection.directives
-            if directives:
-                spend_fragment_work(len(directives))
-                defer = next(
-                    (
-                        directive
-                        for directive in directives
-                        if directive.name.value == GraphQLDeferDirective.name
-                    ),
-                    None,
-                )
-                if defer and defer.arguments:
-                    spend_fragment_work(len(defer.arguments))
+        spend_fragment_work(selection_set.selections)
+        for selection in selection_set.selections:
+            if selection.directives:
+                spend_fragment_work(selection.directives)
 
     def enter_operation_definition(
         self, node: OperationDefinitionNode, *_args: Any

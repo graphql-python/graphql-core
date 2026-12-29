@@ -22,7 +22,7 @@ from ..language import (
     VisitorAction,
     visit,
 )
-from ..pyutils import RefMap, SuggestionBudget
+from ..pyutils import RefMap, RefSet, SuggestionBudget
 from ..utilities import TypeInfo, TypeInfoVisitor
 
 if TYPE_CHECKING:
@@ -55,11 +55,11 @@ __all__ = [
 
 NodeWithSelectionSet: TypeAlias = OperationDefinitionNode | FragmentDefinitionNode
 
-# The maximum amount of work spent on fragments shared by the operations of a single
-# document, counted in fragment spreads and variable usages. Once it is exhausted,
-# validation is aborted with a "Validation aborted." error. Unlike GraphQL.js, the
-# budget can be raised or lowered by assigning to
-# ``graphql.validation.validation_context.MAX_FRAGMENT_WORK``.
+# The maximum amount of work spent on repeated scans of the fragments shared by the
+# operations of a single document, counted in the scanned items, such as fragment
+# spreads and variable usages. Once it is exhausted, validation is aborted with a
+# "Validation aborted." error. Unlike GraphQL.js, the budget can be raised or lowered
+# by assigning to ``graphql.validation.validation_context.MAX_FRAGMENT_WORK``.
 MAX_FRAGMENT_WORK = 50_000
 
 
@@ -147,7 +147,9 @@ class ASTValidationContext:
     document: DocumentNode
     """The document AST being validated."""
 
+    # This budget is shared across operations, because the whole document is checked.
     _remaining_fragment_work: int
+    _visited_fragment_collections: RefSet[Collection[Any]]
     _suggestion_budget: SuggestionBudget
     _fragments: dict[str, FragmentDefinitionNode] | None
     _fragment_graph: FragmentGraph | None
@@ -160,6 +162,7 @@ class ASTValidationContext:
         self, ast: DocumentNode, on_error: Callable[[GraphQLError], None]
     ) -> None:
         self._remaining_fragment_work = MAX_FRAGMENT_WORK
+        self._visited_fragment_collections = RefSet()
         self._suggestion_budget = SuggestionBudget()
         self.document = ast
         self.on_error = on_error  # type: ignore
@@ -335,7 +338,7 @@ class ASTValidationContext:
             fragments = []
             append_fragment = fragments.append
             spend_fragment_work = self.spend_fragment_work
-            spend_fragment_work(len(fragment_names))
+            spend_fragment_work(fragment_names)
             collected_names = set(fragment_names)
             add_name = collected_names.add
             # the list grows while it is iterated, like a set in JavaScript
@@ -345,7 +348,7 @@ class ASTValidationContext:
                 if fragment := get_fragment(frag_name):
                     append_fragment(fragment)
                     spreads = get_fragment_spreads(fragment.selection_set)
-                    spend_fragment_work(len(spreads))
+                    spend_fragment_work(spreads)
                     for spread in spreads:
                         spread_name = spread.name.value
                         if spread_name not in collected_names:
@@ -354,15 +357,24 @@ class ASTValidationContext:
             self._recursively_referenced_fragments[key] = fragments
         return fragments
 
-    def spend_fragment_work(self, cost: int) -> None:
+    def spend_fragment_work(self, items: Collection[Any]) -> None:
         """Spend work on shared fragments and abort validation when exhausted.
 
-        :param cost: The amount of work to spend.
+        The first scan of each collection is free across the document. Every further
+        scan of the same collection costs the number of its items.
+
+        :param items: The collection that is going to be scanned.
         :raises ValidationAbortedError: If the budget for fragment work is exhausted.
 
         :meta private:
         """
-        self._remaining_fragment_work -= cost
+        if not items:
+            return
+        visited = self._visited_fragment_collections
+        if items not in visited:
+            visited.add(items)
+            return
+        self._remaining_fragment_work -= len(items)
         if self._remaining_fragment_work < 0:
             from .validate import ValidationAbortedError
 
@@ -547,15 +559,15 @@ class ValidationContext(ASTValidationContext):
             fragment_usages = self._fragment_variable_usages.get(fragments)
             spend_fragment_work = self.spend_fragment_work
             if fragment_usages is None:
-                spend_fragment_work(len(fragments))
+                spend_fragment_work(fragments)
                 fragment_usages = []
                 extend_usages = fragment_usages.extend
                 for fragment in fragments:
                     local_usages = get_variable_usages(fragment)
-                    spend_fragment_work(len(local_usages))
+                    spend_fragment_work(local_usages)
                     extend_usages(local_usages)
                 self._fragment_variable_usages[fragments] = fragment_usages
-            spend_fragment_work(len(fragment_usages))
+            spend_fragment_work(fragment_usages)
             usages = [*get_variable_usages(operation), *fragment_usages]
             self._recursive_variable_usages[operation] = usages
         return usages
