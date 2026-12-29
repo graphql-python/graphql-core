@@ -6,7 +6,7 @@ from graphql import graphql_sync
 from graphql.error import GraphQLError
 from graphql.execution import execute_sync
 from graphql.language import parse, parse_value
-from graphql.pyutils import SuggestionBudget, Undefined
+from graphql.pyutils import SuggestionBudget, Undefined, suggestion_list
 from graphql.pyutils.suggestion_budget import current_suggestion_budget
 from graphql.type import (
     GraphQLArgument,
@@ -177,6 +177,28 @@ def describe_custom_enum_types_with_support_for_hiding_suggestions():
         assert [error.message for error in result.errors] == [
             f"Variable '$c' got invalid value 'REDD'; {message}"
         ]
+
+    def uses_the_budget_when_searching_for_suggestions_without_one():
+        class SearchingEnumType(GraphQLEnumType):
+            def parse_value(self, input_value):  # type: ignore[override]
+                names = suggestion_list(input_value, self.values)
+                raise GraphQLError(f"Suggestions: {names}.")
+
+        color = SearchingEnumType("Color", {"RED": None})
+        messages: List[str] = []
+        coerce_input_value_impl(
+            ["red", "red"],
+            GraphQLList(color),
+            lambda _path, _value, error: messages.append(error.message),
+            None,
+            False,
+            SuggestionBudget(8),
+        )
+        assert messages == ["Suggestions: ['RED'].", "Suggestions: []."]
+        # outside of a coercion, every search has its own budget
+        for _ in range(2):
+            with raises(GraphQLError, match="Suggestions: \\['RED'\\]."):
+                color.parse_value("red")
 
     def prefers_an_explicitly_passed_budget():
         class NestedEnumType(GraphQLEnumType):

@@ -5,7 +5,11 @@ from functools import cmp_to_key
 from typing import Counter as CounterType, Dict, Iterable, List, Optional
 
 from .natural_compare import natural_comparison_key
-from .suggestion_budget import SuggestionBudget, with_suggestion_budget
+from .suggestion_budget import (
+    SuggestionBudget,
+    current_suggestion_budget,
+    with_suggestion_budget,
+)
 
 __all__ = ["suggestion_list"]
 
@@ -22,8 +26,12 @@ def suggestion_list(
     Given an invalid input string and list of valid options, returns a filtered list
     of valid options sorted based on their similarity with the input.
 
-    The list is empty if the given budget runs out before it is complete.
+    If no budget is given, the one of the running coercion is used, if there is one.
+    The list is empty if the budget runs out before it is complete.
     """
+    if budget is None:
+        # Custom enum types can search for suggestions without passing a budget.
+        budget = current_suggestion_budget.get()
     if budget is None:
         budget = SuggestionBudget()
     return with_suggestion_budget(
