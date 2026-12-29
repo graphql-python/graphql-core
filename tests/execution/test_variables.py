@@ -738,6 +738,49 @@ def describe_execute_handles_inputs():
                 assert len(result.errors) == 2
                 assert reads == 1
 
+            def shortens_the_variable_name_in_a_nested_coercion_error():
+                prefix = "v" * 100
+                name = prefix + "x"
+                result = execute_query(
+                    f"query (${name}: TestInputObject)"
+                    f" {{ fieldWithObjectInput(input: ${name}) }}",
+                    {name: {"a": 1, "c": "ok"}},
+                )
+
+                assert result.errors
+                assert len(result.errors) == 1
+                assert result.errors[0].message == (
+                    f"Variable '${prefix}...' has invalid value at .a:"
+                    " String cannot represent a non string value: 1"
+                )
+
+            def shortens_long_keys_and_values_in_each_input_object_error():
+                key_prefix = "k" * 100
+                key, value = key_prefix + "y" * 200, "v" * 300
+                result = execute_query(doc, {"input": {"a": value, key: 1}})
+
+                # Values are cut in the middle in GraphQL-core.
+                printed_key = f"'{key[:117]}...{'y' * 118}'"
+                printed_value = f"'{value[:117]}...{value[:118]}'"
+                preview = f"{{'a': {printed_value}, {printed_key}: 1}}"
+                assert result == (
+                    None,
+                    [
+                        {
+                            "message": "Variable '$input' has invalid value: Expected"
+                            " value of type 'TestInputObject' to include required"
+                            f" field 'c', found: {preview}.",
+                            "locations": [(2, 24)],
+                        },
+                        {
+                            "message": "Variable '$input' has invalid value: Expected"
+                            " value of type 'TestInputObject' not to include unknown"
+                            f" field '{key_prefix}...', found: {preview}.",
+                            "locations": [(2, 24)],
+                        },
+                    ],
+                )
+
     def describe_handles_custom_enum_values():
         def allows_custom_enum_values_as_inputs():
             result = execute_query(
@@ -1345,6 +1388,28 @@ def describe_execute_handles_inputs():
                         "message": "Variable '$value' defined by fragment 'a'"
                         " of required type 'String!' was not provided.",
                         "locations": [(3, 19)],
+                    }
+                ],
+            )
+
+        def truncates_the_names_of_the_fragment_and_its_required_variable():
+            prefix = "F" * 100
+            result = execute_query_with_fragment_arguments(
+                f"""
+                {{ ...{prefix}X }}
+                fragment {prefix}X(${prefix}Y: String!) on TestType {{
+                  fieldWithNullableStringInput(input: ${prefix}Y)
+                }}
+                """
+            )
+            assert result == (
+                None,
+                [
+                    {
+                        "message": f"Variable '${prefix}...'"
+                        f" defined by fragment '{prefix}...'"
+                        " of required type 'String!' was not provided.",
+                        "locations": [(2, 19)],
                     }
                 ],
             )

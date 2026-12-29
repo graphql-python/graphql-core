@@ -14,7 +14,7 @@ from ..language import (
     ValueNode,
     VariableNode,
 )
-from ..pyutils import Undefined
+from ..pyutils import Undefined, truncate_string
 from .value_to_literal import value_to_literal
 
 if TYPE_CHECKING:
@@ -104,7 +104,8 @@ def replace_variables(
         literal = value_to_literal(variable_value_source.value, type_)
         if literal is None:
             msg = (
-                f"Cannot convert variable '${var_name}' to a literal of type '{type_}'."
+                f"Cannot convert variable '${truncate_string(var_name)}'"
+                f" to a literal of type '{type_}'."
             )
             raise GraphQLError(msg, value_node)
         return literal

@@ -4,7 +4,10 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+import pytest
+
 from graphql import graphql_sync
+from graphql.error import GraphQLError
 from graphql.type import (
     GraphQLArgument,
     GraphQLBoolean,
@@ -183,6 +186,14 @@ def describe_type_system_enum_values():
                     "locations": [(1, 23)],
                 }
             ],
+        )
+
+    def shortens_unknown_enum_values_in_variable_errors():
+        prefix = "A" * 100
+        with pytest.raises(GraphQLError) as exc_info:
+            ColorType.coerce_input_value(prefix + "B")
+        assert exc_info.value.message == (
+            f"Value '{prefix}...' does not exist in 'Color' enum."
         )
 
     def does_not_accept_values_not_in_the_enum():

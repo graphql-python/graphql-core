@@ -705,6 +705,37 @@ def describe_validate_input_literal():
             }
         ]
 
+    def truncates_variable_names_in_runtime_non_null_errors():
+        prefix = "V" * 100
+        name = prefix + "X"
+        type_ = GraphQLNonNull(GraphQLInt)
+        _test_with_variables(
+            f"(${name}: Int)",
+            {name: None},
+            f"${name}",
+            type_,
+            [
+                {
+                    "error": f"Expected variable '${prefix}...' provided"
+                    " to non-null type 'Int!' not to be None.",
+                    "path": [],
+                }
+            ],
+        )
+        _test_with_variables(
+            f"(${name}: Int)",
+            {},
+            f"${name}",
+            type_,
+            [
+                {
+                    "error": f"Expected variable '${prefix}...' provided"
+                    " to type 'Int!' to provide a runtime value.",
+                    "path": [],
+                }
+            ],
+        )
+
     def returns_an_error_for_null_variables_for_non_nullable_types():
         TestNonNull = GraphQLNonNull(GraphQLInt)
         _test_with_variables(
@@ -998,6 +1029,17 @@ def describe_validate_input_literal():
                 ],
             )
 
+        def shortens_the_unknown_field_name_before_the_literal_preview():
+            prefix = "f" * 100
+            value = parse_value(f"{{ foo: 1, {prefix}X: 2 }}")
+            messages: list[str] = []
+            validate_input_literal(
+                value,
+                TestInputObject,
+                lambda error, _path: messages.append(error.message),
+            )
+            assert f"unknown field '{prefix}...'" in messages[0]
+
         def returns_error_for_an_unknown_field():
             _test(
                 "{ foo: 123, unknownField: 123 }",
@@ -1217,6 +1259,38 @@ def describe_validate_input_literal():
                 "{ foo: $var }",
                 TestInputObject,
                 [],
+            )
+
+        def truncates_variable_names_in_runtime_one_of_errors():
+            prefix = "V" * 100
+            name = prefix + "X"
+            _test_with_variables(
+                f"(${name}: Int)",
+                {name: None},
+                f"{{ foo: ${name} }}",
+                TestInputObject,
+                [
+                    {
+                        "error": f"Expected variable '${prefix}...' provided"
+                        " to field 'foo' for OneOf Input Object type"
+                        " 'TestInputObject' not to be None.",
+                        "path": [],
+                    }
+                ],
+            )
+            _test_with_variables(
+                f"(${name}: Int)",
+                {},
+                f"{{ foo: ${name} }}",
+                TestInputObject,
+                [
+                    {
+                        "error": f"Expected variable '${prefix}...' provided"
+                        " to field 'foo' for OneOf Input Object type"
+                        " 'TestInputObject' to provide a runtime value.",
+                        "path": [],
+                    }
+                ],
             )
 
         def returns_error_with_variable_provided_a_value_of_null():

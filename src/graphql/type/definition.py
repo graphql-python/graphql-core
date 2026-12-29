@@ -54,6 +54,7 @@ from ..pyutils import (
     did_you_mean,
     inspect,
     suggestion_list,
+    truncate_string,
 )
 from ..utilities.value_from_ast_untyped import value_from_ast_untyped
 from .assert_name import assert_enum_value_name, assert_name
@@ -2643,7 +2644,8 @@ class GraphQLEnumType(GraphQLNamedType):
             try:
                 enum_value = self.values[input_value]
             except KeyError as error:
-                msg = f"Value '{input_value}' does not exist in '{self.name}' enum." + (
+                value_str = truncate_string(input_value)
+                msg = f"Value '{value_str}' does not exist in '{self.name}' enum." + (
                     ""
                     if hide_suggestions
                     else did_you_mean_enum_value(self, input_value)

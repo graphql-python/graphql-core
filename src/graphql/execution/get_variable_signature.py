@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..error import GraphQLError
 from ..language import print_ast
-from ..pyutils import Undefined
+from ..pyutils import Undefined, truncate_string
 from ..type import GraphQLDefaultInput, is_input_type
 from ..utilities.type_from_ast import type_from_ast
 
@@ -45,8 +45,8 @@ def get_variable_signature(
         # validation, however is checked again here for safety.
         var_type_str = print_ast(var_def_node.type)
         return GraphQLError(
-            f"Variable '${var_name}' expected value of type '{var_type_str}'"
-            " which cannot be used as an input type.",
+            f"Variable '${truncate_string(var_name)}' expected value"
+            f" of type '{var_type_str}' which cannot be used as an input type.",
             var_def_node.type,
         )
 

@@ -23,6 +23,7 @@ from ..pyutils import (
     inspect,
     is_iterable,
     suggestion_list,
+    truncate_string,
 )
 from ..type import (
     GraphQLInputType,
@@ -198,7 +199,7 @@ def validate_input_value_impl(
                 report_invalid_value(
                     on_error,
                     f"Expected value of type '{type_}' not to include unknown"
-                    f" field '{field_name}'"
+                    f" field '{truncate_string(str(field_name))}'"
                     + (f".{suggestion} Found" if suggestion else ", found")
                     + f": {printed_value}.",
                     path,
@@ -388,16 +389,16 @@ def validate_input_literal_impl(
             if value is Undefined:
                 report_invalid_literal(
                     context.on_error,
-                    f"Expected variable '${value_node.name.value}' provided"
-                    f" to type '{type_}' to provide a runtime value.",
+                    f"Expected variable '${truncate_string(value_node.name.value)}'"
+                    f" provided to type '{type_}' to provide a runtime value.",
                     value_node,
                     path,
                 )
             elif value is None:
                 report_invalid_literal(
                     context.on_error,
-                    f"Expected variable '${value_node.name.value}' provided"
-                    f" to non-null type '{type_}' not to be None.",
+                    f"Expected variable '${truncate_string(value_node.name.value)}'"
+                    f" provided to non-null type '{type_}' not to be None.",
                     value_node,
                     path,
                 )
@@ -479,18 +480,19 @@ def validate_input_literal_impl(
                         if value is Undefined:
                             report_invalid_literal(
                                 context.on_error,
-                                f"Expected variable '${variable_name}' provided"
-                                f" to field '{field_name}' for OneOf Input Object"
-                                f" type '{type_}' to provide a runtime value.",
+                                f"Expected variable '${truncate_string(variable_name)}'"
+                                f" provided to field '{field_name}' for OneOf"
+                                f" Input Object type '{type_}'"
+                                " to provide a runtime value.",
                                 value_node,
                                 path,
                             )
                         elif value is None:
                             report_invalid_literal(
                                 context.on_error,
-                                f"Expected variable '${variable_name}' provided"
-                                f" to field '{field_name}' for OneOf Input Object"
-                                f" type '{type_}' not to be None.",
+                                f"Expected variable '${truncate_string(variable_name)}'"
+                                f" provided to field '{field_name}' for OneOf"
+                                f" Input Object type '{type_}' not to be None.",
                                 value_node,
                                 path,
                             )
@@ -519,7 +521,7 @@ def validate_input_literal_impl(
                 report_invalid_literal(
                     context.on_error,
                     f"Expected value of type '{type_}' not to include unknown"
-                    f" field '{field_name}'"
+                    f" field '{truncate_string(field_name)}'"
                     + (f".{suggestion} Found" if suggestion else ", found")
                     + f": {print_for_error(value_node)}.",
                     field_node,

@@ -102,6 +102,20 @@ def describe_replace_variables():
                 "locations": [(1, 8)],
             }
 
+        def shortens_the_variable_name_when_conversion_fails():
+            prefix = "v" * 100
+            name = prefix + "x"
+            scalar = GraphQLScalarType("Custom", value_to_literal=lambda _value: None)
+            vars_ = _test_variables(f"(${name}: Custom)", {name: 1}, scalar)
+
+            with pytest.raises(GraphQLError) as exc_info:
+                replace_variables(parse_value(f"${name}"), vars_)
+            assert exc_info.value == {
+                "message": f"Cannot convert variable '${prefix}...'"
+                " to a literal of type 'Custom'.",
+                "locations": [(1, 1)],
+            }
+
         def replaces_missing_variables_with_null():
             ast = _parse_value("$var")
             assert replace_variables(ast, None) == _parse_value("null")

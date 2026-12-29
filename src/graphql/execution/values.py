@@ -23,7 +23,7 @@ from ..language import (
     VariableNode,
 )
 from ..language.parser import MAX_NESTING_DEPTH
-from ..pyutils import Undefined, print_path_list
+from ..pyutils import Undefined, print_path_list, truncate_string
 from ..type import (
     GraphQLDirective,
     GraphQLField,
@@ -273,7 +273,8 @@ def coerce_variable_values(
                 ) -> None:
                     on_error(
                         GraphQLError(
-                            f"Variable '${var_name}' has invalid default value"
+                            f"Variable '${truncate_string(var_name)}'"
+                            " has invalid default value"
                             f"{print_path_list(path)}: {error.message}",
                             var_def_node,
                             original_error=error,
@@ -309,7 +310,7 @@ def coerce_variable_values(
             ) -> None:
                 on_error(
                     GraphQLError(
-                        f"Variable '${var_name}' has invalid value"
+                        f"Variable '${truncate_string(var_name)}' has invalid value"
                         f"{print_path_list(path)}: {error.message}",
                         var_def_node,
                         original_error=error,
@@ -608,7 +609,10 @@ def print_argument_or_fragment_variable(
 ) -> str:
     """Describe an argument or fragment variable for use in error messages."""
     if isinstance(arg_def, GraphQLVariableSignature):
-        return f"Variable '${arg_def.name}' defined by fragment '{node.name.value}'"
+        return (
+            f"Variable '${truncate_string(arg_def.name)}'"
+            f" defined by fragment '{truncate_string(node.name.value)}'"
+        )
     return f"Argument '{arg_name}'"
 
 
