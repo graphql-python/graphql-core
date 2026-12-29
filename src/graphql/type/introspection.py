@@ -572,8 +572,8 @@ class InputValueFields(GraphQLFieldMap):
         # it can only be imported later
         from ..utilities import get_default_value_ast
 
-        input_value = item[1]
-        ast = get_default_value_ast(input_value)
+        name, input_value = item
+        ast = get_default_value_ast(input_value, name)
         if ast:
             return print_ast(ast)
         return None

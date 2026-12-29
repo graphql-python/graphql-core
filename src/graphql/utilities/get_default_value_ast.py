@@ -17,6 +17,7 @@ __all__ = ["get_default_value_ast"]
 
 def get_default_value_ast(
     arg_or_input_field: GraphQLArgument | GraphQLInputField,
+    coordinate: str | None = None,
 ) -> ConstValueNode | None:
     """Get the AST of the default value of an argument or input field.
 
@@ -26,6 +27,8 @@ def get_default_value_ast(
     and deprecated internal defaults (``default_value``) are supported.
 
     :param arg_or_input_field: The argument or input field to inspect.
+    :param coordinate: The schema coordinate of the argument or input field, used to
+        identify it in the error that is raised when its default is not convertible.
     :returns: The default value as a constant value AST node, or ``None``.
 
     >>> from graphql import (
@@ -55,22 +58,26 @@ def get_default_value_ast(
     """
     type_ = arg_or_input_field.type
     default_input = arg_or_input_field.default
-    if default_input is not None:
-        literal = (
-            default_input.literal
-            if default_input.literal is not None
-            else value_to_literal(default_input.value, type_)
-        )
-        if literal is None:  # pragma: no cover
-            msg = "Invalid default value"
-            raise TypeError(msg)
-        return literal
-
     default_value = arg_or_input_field.default_value
-    if default_value is not Undefined:
-        value_ast = ast_from_value(default_value, type_)
-        if value_ast is None:  # pragma: no cover
-            msg = "Invalid default value"
-            raise TypeError(msg)
-        return value_ast
-    return None
+    if default_input is None and default_value is Undefined:
+        return None
+
+    cause: Exception | None = None
+    try:
+        if default_input is None:
+            literal = ast_from_value(default_value, type_)
+        else:
+            literal = default_input.literal or value_to_literal(
+                default_input.value, type_
+            )
+        if literal is not None:
+            return literal
+    except Exception as error:  # noqa: BLE001
+        cause = error
+
+    msg = (
+        "Cannot convert default value"
+        + (f" for '{coordinate}'" if coordinate else "")
+        + f" to a literal of type '{type_}'."
+    )
+    raise TypeError(msg) from cause

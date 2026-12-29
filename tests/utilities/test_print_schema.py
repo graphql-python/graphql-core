@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import pytest
+
+from graphql import graphql_sync
 from graphql.language import DirectiveLocation
 from graphql.type import (
     GraphQLArgument,
@@ -26,6 +29,8 @@ from graphql.type import (
 )
 from graphql.utilities import (
     build_schema,
+    get_default_value_ast,
+    print_directive,
     print_introspection_schema,
     print_schema,
     print_value,
@@ -218,6 +223,66 @@ def describe_type_system_printer():
             }
             """
         )
+
+    def identifies_an_argument_whose_default_cannot_be_printed():
+        custom = GraphQLScalarType("Custom")
+        schema = build_single_field_schema(
+            GraphQLField(
+                GraphQLString,
+                args={
+                    "filter": GraphQLArgument(
+                        custom, default=GraphQLDefaultInput(object())
+                    )
+                },
+            )
+        )
+
+        with pytest.raises(TypeError) as exc_info:
+            print_schema(schema)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Query.singleField(filter:)'"
+            " to a literal of type 'Custom'."
+        )
+        assert exc_info.value.__cause__ is None
+
+    def does_not_print_custom_scalar_defaults_with_keys_that_are_not_names():
+        json_scalar = GraphQLScalarType("JSON")
+        default = GraphQLDefaultInput({"content-type": "json"})
+        schema = build_single_field_schema(
+            GraphQLField(
+                GraphQLString,
+                args={"argOne": GraphQLArgument(json_scalar, default=default)},
+            )
+        )
+
+        with pytest.raises(TypeError) as exc_info:
+            print_schema(schema)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Query.singleField(argOne:)'"
+            " to a literal of type 'JSON'."
+        )
+
+    def identifies_an_argument_when_serializing_its_legacy_default_fails():
+        error = RuntimeError("Cannot serialize")
+
+        def coerce_output_value(_value: Any) -> Any:
+            raise error
+
+        custom = GraphQLScalarType("Custom", coerce_output_value=coerce_output_value)
+        schema = build_single_field_schema(
+            GraphQLField(
+                GraphQLString,
+                args={"filter": GraphQLArgument(custom, default_value=1)},
+            )
+        )
+
+        with pytest.raises(TypeError) as exc_info:
+            print_schema(schema)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Query.singleField(filter:)'"
+            " to a literal of type 'Custom'."
+        )
+        assert exc_info.value.__cause__ is error
 
     def prints_string_field_with_multiple_args():
         schema = build_single_field_schema(
@@ -545,6 +610,65 @@ def describe_type_system_printer():
             }
             """
         )
+
+    def identifies_an_input_field_whose_legacy_default_cannot_be_printed():
+        input_type = GraphQLInputObjectType(
+            "Filter",
+            {
+                "limit": GraphQLInputField(
+                    GraphQLNonNull(GraphQLInt), default_value=None
+                )
+            },
+        )
+        schema = GraphQLSchema(types=[input_type])
+
+        with pytest.raises(TypeError) as exc_info:
+            print_schema(schema)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Filter.limit'"
+            " to a literal of type 'Int!'."
+        )
+
+    def identifies_a_directive_argument_whose_default_cannot_be_printed():
+        directive = GraphQLDirective(
+            "custom",
+            [DirectiveLocation.FIELD],
+            {
+                "first": GraphQLArgument(
+                    GraphQLScalarType("Custom"),
+                    default=GraphQLDefaultInput(object()),
+                    description="With description",
+                )
+            },
+        )
+
+        with pytest.raises(TypeError) as exc_info:
+            print_directive(directive)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for '@custom(first:)'"
+            " to a literal of type 'Custom'."
+        )
+
+    def identifies_the_argument_by_name_in_the_introspection():
+        argument = GraphQLArgument(
+            GraphQLScalarType("Custom"), default=GraphQLDefaultInput(object())
+        )
+        schema = build_single_field_schema(
+            GraphQLField(GraphQLString, args={"filter": argument})
+        )
+
+        with pytest.raises(TypeError) as exc_info:
+            get_default_value_ast(argument)
+        assert str(exc_info.value) == (
+            "Cannot convert default value to a literal of type 'Custom'."
+        )
+        result = graphql_sync(
+            schema,
+            '{ __type(name: "Query") { fields { args { name defaultValue } } } }',
+        )
+        assert [error.message for error in result.errors or []] == [
+            "Cannot convert default value for 'filter' to a literal of type 'Custom'."
+        ]
 
     def prints_custom_scalar():
         odd_type = GraphQLScalarType(name="Odd")
