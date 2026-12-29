@@ -252,16 +252,18 @@ class WorkQueue:
         self._stopped = False
         self._pump_tasks: set[Task[None]] = set()
 
-        new_groups, new_streams = self._maybe_integrate_work(initial_work)
-        non_empty_initial_root_groups = self._prune_empty_groups(new_groups)
+        non_empty_initial_root_groups = self._prune_empty_groups(
+            self._add_groups_and_tasks(initial_work)
+        )
+        initial_root_streams = list(initial_work.streams) if initial_work else []
         # Initialize root groups and streams at startup to prepare for
         # cancellation prior to starting the work queue.
         for group in non_empty_initial_root_groups:
             self._root_groups[group] = None
-        for stream in new_streams:
+        for stream in initial_root_streams:
             self._root_streams[stream] = None
         self.initial_groups = non_empty_initial_root_groups
-        self.initial_streams = new_streams
+        self.initial_streams = initial_root_streams
 
     async def events(self) -> AsyncIterator[Sequence[WorkQueueEvent]]:
         """Iterate over the batches of work queue events.
@@ -359,48 +361,36 @@ class WorkQueue:
         if not self._stopped:
             self._channel.put_nowait(graph_event)
 
-    def _maybe_integrate_work(
-        self, work: Work | None, parent_task: WorkTask | None = None
-    ) -> tuple[list[Group], Sequence[Stream]]:
-        """Integrate new work into the graph, returning new root work."""
+    def _add_groups_and_tasks(self, work: Work | None) -> list[Group]:
+        """Add new groups and tasks to the graph, returning the new root groups."""
         if not work:
-            return [], []
-        groups, tasks, streams = work
-        new_groups = self._add_groups(groups, parent_task) if groups else []
-        for task in tasks:
+            return []
+        new_groups = self._add_groups(work.groups) if work.groups else []
+        for task in work.tasks:
             self._add_task(task)
-        new_streams = self._add_streams(streams, parent_task) if streams else []
-        return new_groups, new_streams
+        return new_groups
 
-    def _add_groups(
-        self, original_groups: Sequence[Group], parent_task: WorkTask | None = None
-    ) -> list[Group]:
+    def _add_groups(self, original_groups: Sequence[Group]) -> list[Group]:
         """Add new groups to the graph, returning the new root groups."""
-        group_set = set(original_groups)
-        visited: set[Group] = set()
+        remaining_groups = set(original_groups)
         new_root_groups: list[Group] = []
         for group in original_groups:
-            self._add_group(group, group_set, new_root_groups, visited, parent_task)
+            self._add_group(group, remaining_groups, new_root_groups)
         return new_root_groups
 
     def _add_group(
         self,
         group: Group,
-        group_set: set[Group],
+        remaining_groups: set[Group],
         new_root_groups: list[Group],
-        visited: set[Group],
-        parent_task: WorkTask | None = None,
     ) -> None:
         """Add a new group to the graph, parents first."""
-        if group in visited:
+        if group not in remaining_groups:
             return
-        visited.add(group)
+        remaining_groups.remove(group)
         parent = group.parent
         if parent is not None:
-            if parent in group_set:
-                self._add_group(
-                    parent, group_set, new_root_groups, visited, parent_task
-                )
+            self._add_group(parent, remaining_groups, new_root_groups)
 
             # Discard newly discovered children of removed parents.
             if parent not in self._group_nodes:
@@ -408,9 +398,9 @@ class WorkQueue:
 
         self._group_nodes[group] = _GroupNode()
 
-        if parent_task is None and not parent:
+        if parent is None:
             new_root_groups.append(group)
-        elif parent:
+        else:
             parent_node = self._group_nodes.get(parent)
             # defensive guard mirroring the JS version; children of
             # removed parents have already been discarded above
@@ -426,19 +416,6 @@ class WorkQueue:
                 group_node.pending += 1
                 if group in self._root_groups:
                     self._start_task(task)
-
-    def _add_streams(
-        self, streams: Sequence[Stream], parent_task: WorkTask | None = None
-    ) -> Sequence[Stream]:
-        """Add new streams, attaching them to the producing task if any."""
-        if not parent_task:
-            return streams
-        task_node = self._task_nodes.get(parent_task)
-        # defensive guard mirroring the JS version; work of removed
-        # tasks is ignored before it is integrated
-        if task_node:  # pragma: no branch
-            task_node.child_streams.extend(streams)
-        return []
 
     def _prune_empty_groups(
         self,
@@ -587,7 +564,9 @@ class WorkQueue:
         if not task_node:
             return []
         task_node.value = value
-        self._maybe_integrate_work(work, task)
+        self._add_groups_and_tasks(work)
+        if work:
+            task_node.child_streams.extend(work.streams)
 
         group_events: list[GroupValuesEvent | GroupSuccessEvent] = []
         new_groups: list[Group] = []
@@ -601,30 +580,6 @@ class WorkQueue:
                 )
 
         return [*group_events, *self._start_new_work(new_groups, new_streams)]
-
-    def _maybe_finish_group(
-        self,
-        group: Group,
-        group_node: _GroupNode,
-        group_events: list[GroupValuesEvent | GroupSuccessEvent],
-        new_groups: list[Group],
-        new_streams: list[Stream],
-    ) -> None:
-        """Finish a root group if it has no pending tasks left."""
-        if group not in self._root_groups:
-            return
-        if not group_node.pending:
-            (
-                group_values_event,
-                group_success_event,
-                child_new_groups,
-                child_new_streams,
-            ) = self._finish_group_success(group, group_node)
-            if group_values_event:
-                group_events.append(group_values_event)
-            group_events.append(group_success_event)
-            new_groups.extend(child_new_groups)
-            new_streams.extend(child_new_streams)
 
     def _task_failure(self, graph_event: _TaskFailure) -> Sequence[GroupFailureEvent]:
         """Handle a task failure, removing all groups it belongs to."""
@@ -653,8 +608,10 @@ class WorkQueue:
             values.append(value)
             if work is None:
                 continue
-            item_new_groups, item_new_streams = self._maybe_integrate_work(work)
-            non_empty_new_groups = self._prune_empty_groups(item_new_groups)
+            non_empty_new_groups = self._prune_empty_groups(
+                self._add_groups_and_tasks(work)
+            )
+            item_new_streams = work.streams
             # These groups are newly introduced, so their task outcomes have not yet
             # been processed. Even synchronous task results are queued as graph
             # events. Therefore, no group events can be returned here.
@@ -670,15 +627,17 @@ class WorkQueue:
             return [stream_values_event, StreamSuccessEvent(stream)]
         return [stream_values_event]
 
-    def _finish_group_success(
-        self, group: Group, group_node: _GroupNode
-    ) -> tuple[
-        GroupValuesEvent | None,
-        GroupSuccessEvent,
-        Sequence[Group],
-        Sequence[Stream],
-    ]:
-        """Finish a successfully completed group, promoting its children."""
+    def _maybe_finish_group(
+        self,
+        group: Group,
+        group_node: _GroupNode,
+        group_events: list[GroupValuesEvent | GroupSuccessEvent],
+        groups_to_start: list[Group],
+        streams_to_start: list[Stream],
+    ) -> None:
+        """Finish a root group without pending tasks, promoting its children."""
+        if group_node.pending or group not in self._root_groups:
+            return
         del self._group_nodes[group]
         values: list[Any] = []
         new_streams: list[Stream] = []
@@ -693,12 +652,11 @@ class WorkQueue:
                 self._remove_task(task)
         new_groups = self._prune_empty_groups(group_node.child_groups)
         del self._root_groups[group]
-        return (
-            GroupValuesEvent(group, values) if values else None,
-            GroupSuccessEvent(group, new_groups, new_streams),
-            new_groups,
-            new_streams,
-        )
+        if values:
+            group_events.append(GroupValuesEvent(group, values))
+        group_events.append(GroupSuccessEvent(group, new_groups, new_streams))
+        groups_to_start.extend(new_groups)
+        streams_to_start.extend(new_streams)
 
     def _finish_group_failure(
         self, group: Group, group_node: _GroupNode, error: BaseException
