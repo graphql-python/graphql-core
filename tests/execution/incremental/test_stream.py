@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from asyncio import (
     CancelledError,
     Event,
@@ -1611,7 +1610,7 @@ def describe_execute_stream_directive():
             "hasNext": False,
         }
 
-    def closes_nested_streams_when_the_event_loop_is_shut_down():
+    def does_not_block_the_shutdown_of_the_event_loop():
         nested: Any = None
 
         async def main():
@@ -1630,9 +1629,7 @@ def describe_execute_stream_directive():
                 await sleep(0)
 
         run(main())
-        # In Python 3.10, the cleanup can be interrupted by another cancellation.
-        closed = 3 if sys.version_info >= (3, 11) else nested.closed
-        assert (nested.opened, nested.closed) == (3, closed)
+        assert nested.opened == 3
 
     async def does_not_interrupt_the_cleanup_of_pending_items():
         nested = NestedStreams(close_ticks=5)

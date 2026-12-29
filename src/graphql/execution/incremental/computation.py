@@ -6,7 +6,7 @@ from asyncio import CancelledError, ensure_future
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from ...pyutils.is_awaitable import is_awaitable
-from .stream_item_queue import cancel_once
+from .stream_item_queue import cancel_aborted
 
 if TYPE_CHECKING:
     from asyncio import Future
@@ -139,7 +139,7 @@ class Computation(Generic[T]):
             self._reject(reason)
         future = self._future
         if future is not None and not future.done():
-            cancel_once(future)
+            cancel_aborted(future)
         if self._started:
             on_abort, self._on_abort = self._on_abort, None
             if on_abort is not None:

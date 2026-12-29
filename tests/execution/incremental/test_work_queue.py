@@ -136,6 +136,62 @@ async def collect_work_run(work: Work) -> tuple[Any, Any, list[Any]]:
 
 
 def describe_work_queue():
+    async def cancels_a_primed_task_discovered_after_its_parent_group_was_removed():
+        parent = Group(name="parent")
+        child = Group(parent, name="child")
+
+        async def never() -> Any:
+            await Event().wait()
+
+        async def clean_up() -> None:
+            await sleep(0)
+            closed.append("closed")
+
+        closed: list[str] = []
+        computation: Computation[Any] = Computation(never, lambda _reason: clean_up())
+        computation.prime()
+
+        work_queue = WorkQueue(
+            Work(groups=[child], tasks=[WorkTask([child], computation)])
+        )
+        assert work_queue.initial_groups == []
+        with pytest.raises(CancelledError):
+            computation.result()
+        await wait_for(work_queue.cancel(), 1)
+        assert closed == ["closed"]
+        assert computation.pending_future is None
+
+    async def closes_a_buffered_child_stream_when_its_last_group_fails():
+        group = Group()
+        failed: Future[WorkResult] = Future()
+        error = RuntimeError("group failed")
+        closed: list[str] = []
+
+        async def clean_up() -> None:
+            await sleep(0)
+            closed.append("closed")
+
+        child_queue = FakeStreamQueue(on_abort=lambda _reason: clean_up())
+        work_queue = WorkQueue(
+            Work(
+                groups=[group],
+                tasks=[
+                    make_task([group], "ready", Work(streams=[Stream(child_queue)])),
+                    make_task([group], lambda: failed),
+                ],
+            )
+        )
+        next_task = ensure_future(anext(work_queue.events()))
+        await sleep(0)
+        failed.set_exception(error)
+        assert await wait_for(next_task, 1) == [
+            GroupFailureEvent(group, error),
+            WorkQueueTerminationEvent(),
+        ]
+        assert child_queue.aborted_with == [error]
+        await wait_for(work_queue.cancel(), 1)
+        assert closed == ["closed"]
+
     async def discards_a_completed_task_result_once_when_two_groups_are_cancelled():
         groups = [Group(name="first"), Group(name="second")]
         on_abort = Spy(lambda _reason: None)

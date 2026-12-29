@@ -182,7 +182,16 @@ class CollectedErrors:
     For internal use only.
     """
 
-    __slots__ = "_error_positions", "_errors", "_last_live_parent", "ended"
+    __slots__ = (
+        "_error_positions",
+        "_errors",
+        "_last_live_parent",
+        "aborted",
+        "ended",
+    )
+
+    aborted: bool
+    """Whether the execution collecting these errors has been aborted."""
 
     ended: bool
     """Whether the execution collecting these errors has ended or been aborted."""
@@ -195,6 +204,7 @@ class CollectedErrors:
         self._error_positions = None
         self._last_live_parent = None
         self._errors = []
+        self.aborted = False
         self.ended = False
 
     @property
@@ -1507,6 +1517,7 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
+        self.collected_errors.aborted = True
         self.close_pending_lists()
         return None
 
@@ -1637,6 +1648,23 @@ class Executor(Generic[TContext]):
         if awaitables:
             self.settle_in_background(awaitables)
 
+    def close_awaitable(
+        self, awaitable: Any, type_: GraphQLOutputType | None = None
+    ) -> None:
+        """Discard an awaitable when the execution was aborted before awaiting it.
+
+        A coroutine that has not been started is closed, everything else is settled in
+        the background, and its value is discarded following the given type.
+
+        :meta private:
+        """
+        if is_unstarted_coroutine(awaitable):
+            awaitable.close()
+        elif type_ is None:
+            self.settle_in_background([awaitable])
+        else:
+            self.discard_value(type_, awaitable)
+
     def track_async_work(self, values: Sequence[Any]) -> None:
         """Track possibly awaitable values as pending asynchronous work.
 
@@ -1756,6 +1784,9 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         try:
+            if self.collected_errors.aborted:
+                self.close_awaitable(result, return_type)
+                raise ExecutionEndedError  # noqa: TRY301
             resolved = await self.with_abort_signal(result, None, return_type)
             if self.collected_errors.ended:
                 self.discard_value(return_type, resolved)
@@ -2269,6 +2300,9 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         try:
+            if self.collected_errors.aborted:
+                self.close_awaitable(item, item_type)
+                raise ExecutionEndedError  # noqa: TRY301
             resolved = await self.with_abort_signal(item, None, item_type)
             if self.collected_errors.ended:
                 self.discard_value(item_type, resolved)
@@ -2334,6 +2368,9 @@ class Executor(Generic[TContext]):
         if self.is_awaitable(runtime_type):
 
             async def await_complete_object_value() -> Any:
+                if self.collected_errors.aborted:
+                    self.close_awaitable(runtime_type)
+                    raise ExecutionEndedError
                 resolved_type = await self.with_abort_signal(runtime_type)  # type: ignore
                 if self.collected_errors.ended:
                     raise ExecutionEndedError
@@ -2449,6 +2486,9 @@ class Executor(Generic[TContext]):
             if self.is_awaitable(is_type_of):
 
                 async def execute_subfields_async() -> dict[str, Any]:
+                    if self.collected_errors.aborted:
+                        self.close_awaitable(is_type_of)
+                        raise ExecutionEndedError
                     is_valid_type = await self.with_abort_signal(is_type_of)
                     if self.collected_errors.ended:
                         raise ExecutionEndedError

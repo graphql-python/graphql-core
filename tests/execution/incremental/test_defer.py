@@ -2829,10 +2829,7 @@ def describe_execute_defer_directive():
         with pytest.raises(StopAsyncIteration):
             await anext(iterator)
 
-    @pytest.mark.parametrize("reject_late", [False, True])
-    async def ignores_late_shared_outcomes_after_a_fragment_and_descendants_fail(
-        reject_late,
-    ):
+    async def ignores_late_shared_outcomes_after_a_fragment_and_descendants_fail():
         """Ignores late shared outcomes after a fragment and its descendants fail"""
         test_schema = build_schema(
             """
@@ -2952,11 +2949,9 @@ def describe_execute_defer_directive():
         }
 
         # Keep K pending while work owned by the failed fragments settles.
-        value_future.set_result("late")
-        if reject_late:
-            late_future.set_exception(RuntimeError("late failure"))
-        else:
-            late_future.set_result("late")
+        # Unlike in GraphQL.js, it settles by being cancelled.
+        assert value_future.cancelled()
+        assert late_future.cancelled()
         await sleep(0)
         keep_future.set_result("kept")
 

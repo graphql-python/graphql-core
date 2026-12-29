@@ -11,12 +11,14 @@ from asyncio import (
     CancelledError,
     Event,
     Future,
+    current_task,
     ensure_future,
     gather,
     get_running_loop,
     sleep,
     wait_for,
 )
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -329,22 +331,19 @@ def describe_stream_item_queue():
         assert is_awaitable(cleanup)
         await cleanup
 
-    async def aborting_releases_a_producer_parked_on_the_end_marker():
+    async def does_not_block_when_the_source_ends_while_the_queue_is_full():
         aborted: list[BaseException | None] = []
 
         async def produce(queue: StreamItemQueue) -> None:
             await queue.push(WorkResult(1))
 
         queue = make_queue(produce, aborted.append, eager=True, capacity=1)
-        for _ in range(3):  # let the producer park on the end marker
+        for _ in range(3):
             await sleep(0)
-        cleanup = queue.abort()
-        assert is_awaitable(cleanup)
-        await cleanup
+        assert queue.abort() is None  # the producer is already done
         assert aborted == []  # the source finished and must not be cleaned up
-        assert queue.abort() is None  # the producer has already been released
 
-    async def aborting_again_releases_a_producer_parked_on_a_failure_entry():
+    async def does_not_block_when_the_source_fails_while_the_queue_is_full():
         aborted: list[BaseException | None] = []
 
         async def produce(queue: StreamItemQueue) -> None:
@@ -352,14 +351,28 @@ def describe_stream_item_queue():
             raise RuntimeError("boom")
 
         queue = make_queue(produce, aborted.append, eager=True, capacity=1)
-        for _ in range(3):  # let the producer park on the failure entry
+        for _ in range(3):
             await sleep(0)
         assert len(aborted) == 1  # the producer has already run the cleanup
-        cleanup = queue.abort()
-        assert is_awaitable(cleanup)
-        await cleanup
+        assert queue.abort() is None  # the producer is already done
         assert len(aborted) == 1  # the cleanup must not run again
-        assert queue.abort() is None  # the producer has already been released
+
+    async def aborts_a_producer_whose_source_has_cancelled_its_own_task():
+        async def produce(queue: StreamItemQueue) -> None:
+            # like a timeout that does not take back its cancellation request
+            task = current_task()
+            assert task is not None
+            get_running_loop().call_soon(task.cancel)
+            with suppress(CancelledError):
+                await Event().wait()
+            await queue.push(WorkResult(1))
+            await Event().wait()
+
+        queue = make_queue(produce, eager=True)
+        assert await wait_for(anext(queue.batches()), 1) == [WorkResult(1)]
+        cleanup = queue.abort()
+        assert cleanup is not None
+        await wait_for(cleanup, 1)
 
     def describe_discarding_results():
         def _abort_spy() -> tuple[list[Any], Any]:

@@ -237,6 +237,7 @@ class WorkQueue:
         self._channel: Queue[Any] = Queue()
         self._stopped = False
         self._pump_tasks: set[Task[None]] = set()
+        self._background_cleanups: set[Future[Any]] = set()
 
         non_empty_initial_root_groups = self._prune_empty_groups(
             self._add_groups_and_tasks(initial_work)
@@ -314,6 +315,7 @@ class WorkQueue:
         for pump_task in self._pump_tasks:
             pump_task.cancel()
         cleanups.extend(self._pump_tasks)
+        cleanups.extend(self._background_cleanups)
         if cleanups:
             await gather(*cleanups, return_exceptions=True)
 
@@ -327,6 +329,16 @@ class WorkQueue:
             work = task_result.work
             return self._cancel_work(Work(streams=work.streams), reason) if work else []
         return self._cancel_work(Work(tasks=[task]), reason)
+
+    def _cancel_task_in_background(
+        self, task: WorkTask, reason: BaseException | None = None
+    ) -> None:
+        """Cancel a task without waiting for its cleanup before cancel() is called."""
+        cleanups = self._cancel_task(task, reason)
+        if cleanups:
+            future = gather(*cleanups, return_exceptions=True)
+            self._background_cleanups.add(future)
+            future.add_done_callback(self._background_cleanups.discard)
 
     @staticmethod
     def _cancel_work(
@@ -396,13 +408,17 @@ class WorkQueue:
 
     def _add_task(self, task: WorkTask) -> None:
         """Add a new task to the graph, starting it if its group is a root."""
+        owned = False
         for group in task.groups:
             group_node = self._group_nodes.get(group)
             if group_node:
+                owned = True
                 group_node.tasks[task] = None
                 group_node.pending += 1
                 if group in self._root_groups:
                     self._start_task(task)
+        if not owned:
+            self._cancel_task_in_background(task)
 
     def _prune_empty_groups(
         self,
@@ -643,23 +659,26 @@ class WorkQueue:
         self, group: Group, group_node: _GroupNode, error: BaseException
     ) -> GroupFailureEvent:
         """Finish a failed group, removing its whole subtree."""
-        self._remove_group(group, group_node)
+        self._remove_group(group, group_node, error)
         return GroupFailureEvent(group, error)
 
-    def _remove_group(self, group: Group, group_node: _GroupNode) -> None:
+    def _remove_group(
+        self, group: Group, group_node: _GroupNode, reason: BaseException
+    ) -> None:
         """Remove a group with its tasks and child groups from the graph."""
         self._root_groups.pop(group, None)
         group_nodes = self._group_nodes
         del group_nodes[group]
         for task in list(group_node.tasks):
             if all(task_group not in group_nodes for task_group in task.groups):
+                self._cancel_task_in_background(task, reason)
                 self._remove_task(task)
         for child_group in group_node.child_groups:
             child_group_node = group_nodes.get(child_group)
             # defensive guard mirroring the JS version; only root groups
             # fail, so the children of a removed group still exist
             if child_group_node:  # pragma: no branch
-                self._remove_group(child_group, child_group_node)
+                self._remove_group(child_group, child_group_node, reason)
 
     def _remove_task(self, task: WorkTask) -> None:
         """Remove a task from all its groups and from the graph."""

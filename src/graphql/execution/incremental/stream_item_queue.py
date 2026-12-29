@@ -8,7 +8,7 @@ from asyncio import (
     Future,
     Queue,
     QueueEmpty,
-    current_task,
+    Semaphore,
     ensure_future,
     gather,
     get_running_loop,
@@ -19,6 +19,7 @@ from asyncio import (
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...pyutils.is_awaitable import is_awaitable
+from ..executor import is_unstarted_coroutine
 
 if TYPE_CHECKING:
     from asyncio import Task
@@ -47,15 +48,27 @@ class _ErrorEntry(NamedTuple):
     error: BaseException
 
 
-def cancel_once(future: Future[Any]) -> None:
-    """Cancel a future or task if it is not already being cancelled.
+def cancel_aborted(future: Future[Any]) -> None:
+    """Cancel the future of an execution that is also aborted.
 
-    Another cancellation would interrupt the cleanup that it runs when it is cancelled.
-    Tasks can only tell this since Python 3.11.
+    If the task was cancelled before its first step, the coroutines held by it would
+    never be awaited. After it has been started, it notices that the execution has been
+    aborted and closes them. Every nested task needs one more iteration of the event
+    loop for this, so that a few iterations are granted before it is cancelled.
     """
-    cancelling = getattr(future, "cancelling", None)
-    if cancelling is None or not cancelling():
+    get_coro = getattr(future, "get_coro", None)
+    if get_coro is None or not is_unstarted_coroutine(get_coro()):
         future.cancel()
+        return
+
+    def cancel_later(remaining_iterations: int) -> None:
+        if remaining_iterations:
+            loop.call_soon(cancel_later, remaining_iterations - 1)
+        else:
+            future.cancel()
+
+    loop = future.get_loop()
+    loop.call_soon(cancel_later, 10)
 
 
 class StreamItemQueue:
@@ -95,12 +108,14 @@ class StreamItemQueue:
         self._produce = produce
         self._on_abort = on_abort
         self._eager = eager
-        self._entries: Queue[Any] = Queue(capacity)
+        self._entries: Queue[Any] = Queue()
+        self._free_capacity = Semaphore(capacity)
         self._held_entry: Any = None
         self._started = Event()
         self._producer_task: Task[None] | None = None
         self._cleanup_task: Task[None] | None = None
         self._pending_futures: dict[Future[WorkResult], AbortFn | None] = {}
+        self._discarded_futures: set[Future[WorkResult]] = set()
         self._discarded_work: list[Awaitable[Any]] = []
         self._failure: BaseException | None = None
         self._aborted = False
@@ -138,19 +153,13 @@ class StreamItemQueue:
             self._failure = error
             self._discard_pending(error)
             await self._clean_up(error)
-            if isinstance(error, CancelledError):
-                # Usually, not this task has been cancelled, but the current item.
-                # In Python 3.10, only make sure that this task will not be parked.
-                is_cancelled = getattr(current_task(), "cancelling", self._entries.full)
-                if is_cancelled():
-                    raise
             last_entry = _ErrorEntry(error)
         else:
             if self._aborted:
                 return  # the source ignored that it was being cancelled
             self._finished = True
         if not self._discarded:
-            await self._entries.put(last_entry)  # may park on the full queue
+            self._entries.put_nowait(last_entry)
 
     async def push(
         self, result: WorkResult | Future[WorkResult], abort: AbortFn | None = None
@@ -167,10 +176,11 @@ class StreamItemQueue:
             result.add_done_callback(self._forget_future)
         entry = _Entry(result, abort)
         try:
-            await self._entries.put(entry)
+            await self._free_capacity.acquire()
         except CancelledError:
             self._discard_entry(entry, None)
             raise
+        self._entries.put_nowait(entry)
 
     def _forget_future(self, future: Future[WorkResult]) -> None:
         """Forget an item future that is done."""
@@ -190,6 +200,7 @@ class StreamItemQueue:
             entry, self._held_entry = self._held_entry, None
             if entry is None:
                 entry = await entries.get()
+                self._free_capacity.release()
             if entry is _END:
                 self._stopped = True
                 return
@@ -203,10 +214,13 @@ class StreamItemQueue:
                     if self._held_entry is None:
                         return
                     self._held_entry = None
-                error = get_error(result)
+                error = (
+                    # the item has been discarded because the source has failed
+                    self._failure
+                    if result in self._discarded_futures
+                    else get_error(result)
+                )
                 if error is not None:
-                    # If the source has failed, the item has been cancelled for this.
-                    error = self._failure or error
                     cleanup = self.abort(error)
                     if cleanup is not None:
                         await cleanup
@@ -218,6 +232,7 @@ class StreamItemQueue:
                     entry = entries.get_nowait()
                 except QueueEmpty:
                     break
+                self._free_capacity.release()
                 if entry is _END:
                     # allow peeking ahead to see that the stream has stopped
                     self._stopped = True
@@ -228,7 +243,11 @@ class StreamItemQueue:
                     break
                 result = entry.result
                 if isfuture(result):
-                    if not result.done() or get_error(result) is not None:
+                    if (
+                        not result.done()
+                        or result in self._discarded_futures
+                        or get_error(result) is not None
+                    ):
                         self._held_entry = entry  # deliver the current batch first
                         break
                     result = result.result()
@@ -254,7 +273,6 @@ class StreamItemQueue:
         self._discard_entries(reason)
         self._discard_pending(reason)
         # If the source finished normally or failed, it must not be cleaned up again.
-        # A producer parked while delivering its last entry has now been released.
         clean_up_source = not self._aborted and not self._finished
         self._aborted = True
         producer_task = self._producer_task
@@ -266,7 +284,7 @@ class StreamItemQueue:
                 on_abort = self._on_abort
                 cleanup = None if on_abort is None else on_abort(reason)
                 return cleanup if is_awaitable(cleanup) else None
-            cancel_once(producer_task)
+            producer_task.cancel()
             self._cleanup_task = ensure_future(self._clean_up(reason, producer_task))
         elif self._discarded_work and self._cleanup_task is None:
             self._cleanup_task = ensure_future(self._settle_discarded())
@@ -296,7 +314,8 @@ class StreamItemQueue:
         """Cancel all pending item futures and abort the work belonging to them."""
         pending_futures, self._pending_futures = self._pending_futures, {}
         for future, abort in pending_futures.items():
-            cancel_once(future)
+            cancel_aborted(future)
+            self._discarded_futures.add(future)
             self._discarded_work.append(future)
             if abort is not None:
                 self._abort_work(abort, reason)

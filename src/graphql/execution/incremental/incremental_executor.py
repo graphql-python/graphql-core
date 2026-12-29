@@ -234,7 +234,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         awaitable for the asynchronous part of the cleanup, or None when the whole
         cleanup could be run synchronously.
         """
-        self.close_pending_lists()
+        super().abort(reason)
         work = self.incremental_work
         if work is None:
             return None
