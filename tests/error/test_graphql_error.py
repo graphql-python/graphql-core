@@ -1,7 +1,7 @@
 from collections import deque
 from typing import cast, List, Union
 
-from pytest import raises
+from pytest import mark, raises
 
 from graphql.error import GraphQLError
 from graphql.language import (
@@ -328,6 +328,44 @@ def describe_graphql_error():
         e1 = GraphQLError("msg")
         e2 = GraphQLError("msg")
         assert hash(e1) != hash(e2)
+
+
+def describe_limits_the_number_of_locations():
+    def _nodes(count: int) -> List[Node]:
+        document = parse("{ " + "f " * count + "}")
+        operation = cast(OperationDefinitionNode, document.definitions[0])
+        return list(operation.selection_set.selections)
+
+    def uses_all_of_100_nodes():
+        nodes = _nodes(100)
+        e = GraphQLError("msg", nodes)
+        assert e.nodes is nodes
+        assert e.positions == [2 + 2 * i for i in range(100)]
+        assert e.locations == [(1, 3 + 2 * i) for i in range(100)]
+        assert str(e).count("GraphQL request:") == 100
+
+    def uses_only_the_first_100_nodes():
+        nodes = _nodes(101)
+        e = GraphQLError("msg", nodes)
+        assert e.nodes is nodes
+        expected = GraphQLError("msg", nodes[:100])
+        assert e.source is expected.source
+        assert e.positions == expected.positions
+        assert e.locations == expected.locations
+        assert e.formatted == expected.formatted
+        assert str(e) == str(expected)
+
+    @mark.parametrize("positions_type", [list, tuple])
+    def uses_only_the_first_100_positions(positions_type):
+        source = Source("f " * 101)
+        positions = positions_type(range(0, 202, 2))
+        e = GraphQLError("msg", source=source, positions=positions[:100])
+        assert e.positions == positions[:100]
+        assert len(e.locations or ()) == 100
+        e = GraphQLError("msg", source=source, positions=positions)
+        assert e.positions == list(positions[:100])
+        assert e.locations == [(1, 1 + 2 * i) for i in range(100)]
+        assert str(e).count("GraphQL request:") == 100
 
 
 def describe_to_string():

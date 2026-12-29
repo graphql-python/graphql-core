@@ -67,6 +67,18 @@ def describe_nodes_of_execution_errors_for_repeated_fields():
         schema = _schema(GraphQLField(GraphQLInt, resolve=resolve))
         assert _error_nodes(execute_sync(schema, _document())) == [10]
 
+    @mark.parametrize("path,count", [(None, 10), (["f"], 100)])
+    def limits_locations_of_errors_raised_by_resolvers(path, count):
+        def resolve(_root, info):
+            assert len(info.field_nodes) == 150
+            raise GraphQLError("Oops", info.field_nodes, path=path)
+
+        schema = _schema(GraphQLField(GraphQLInt, resolve=resolve))
+        result = execute_sync(schema, parse("{ " + "f " * 150 + "}"))
+        assert result.errors
+        assert len(result.errors[0].locations or ()) == count
+        assert len(result.errors[0].formatted["locations"]) == count
+
     def limits_nodes_of_non_null_errors():
         schema = _schema(GraphQLField(GraphQLNonNull(GraphQLInt)))
         assert _error_nodes(execute_sync(schema, _document())) == [10]
