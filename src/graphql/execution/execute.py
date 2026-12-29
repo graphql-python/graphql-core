@@ -511,7 +511,7 @@ def assume_not_async_iterable(_value: Any) -> TypeGuard[AsyncIterable]:
     return False
 
 
-def execute_sync(
+def execute_sync(  # noqa: PLR0913, PLR0917
     schema: GraphQLSchema,
     document: DocumentNode,
     root_value: Any = None,
@@ -527,6 +527,7 @@ def execute_sync(
     hide_suggestions: bool = False,
     abort_signal: AbortSignal | None = None,
     hooks: ExecutionHooks | None = None,
+    single_payload_schema: bool = False,
 ) -> ExecutionResult:
     """Execute a GraphQL operation synchronously.
 
@@ -555,6 +556,9 @@ def execute_sync(
         errors.
     :param abort_signal: The abort signal used to cancel execution.
     :param hooks: Execution hooks invoked during this operation.
+    :param single_payload_schema: Whether to reject schemas with directives for
+        incremental delivery, like :func:`~graphql.execution.execute`. This is used by
+        :func:`~graphql.graphql_sync`.
     :returns: The completed execution result for a synchronous operation.
 
     Execute an operation synchronously when all resolvers are synchronous:
@@ -581,47 +585,6 @@ def execute_sync(
     ...     print(error)
     GraphQL execution failed to complete synchronously.
     """
-    return execute_sync_impl(
-        schema,
-        document,
-        root_value,
-        context_value,
-        variable_values,
-        operation_name,
-        field_resolver,
-        type_resolver,
-        max_coercion_errors,
-        middleware,
-        executor_class,
-        check_sync,
-        hide_suggestions,
-        abort_signal,
-        hooks,
-    )
-
-
-def execute_sync_impl(  # noqa: PLR0913, PLR0917
-    schema: GraphQLSchema,
-    document: DocumentNode,
-    root_value: Any,
-    context_value: Any,
-    variable_values: dict[str, Any] | None,
-    operation_name: str | None,
-    field_resolver: GraphQLFieldResolver | None,
-    type_resolver: GraphQLTypeResolver | None,
-    max_coercion_errors: int,
-    middleware: Middleware | None,
-    executor_class: type[Executor] | None,
-    check_sync: bool | Callable[[Any], TypeGuard[Awaitable]],
-    hide_suggestions: bool,
-    abort_signal: AbortSignal | None,
-    hooks: ExecutionHooks | None = None,
-    single_payload_schema: bool = False,
-) -> ExecutionResult:
-    """Execute a GraphQL operation synchronously for one of the entry points.
-
-    :meta private:
-    """
     if single_payload_schema:
         assert_single_payload_schema(schema)
 
@@ -641,7 +604,7 @@ def execute_sync_impl(  # noqa: PLR0913, PLR0917
         max_coercion_errors,
         False,
         middleware,
-        check_sync
+        cast("Callable[[Any], TypeGuard[Awaitable]]", check_sync)
         if callable(check_sync)
         else (None if check_sync else assume_not_awaitable),
         None if check_sync else assume_not_async_iterable,

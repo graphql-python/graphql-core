@@ -5,12 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .error import GraphQLError
-from .execution import ExecutionResult, Executor, Middleware, execute
+from .execution import ExecutionResult, Executor, Middleware, execute_sync
 from .execution.execute import (
     SYNC_EXECUTION_ERROR,
     assume_not_async_iterable,
     assume_not_awaitable,
-    execute_sync_impl,
 )
 from .execution.executor import discard_awaitable
 from .harness import GraphQLHarness, default_harness
@@ -213,60 +212,31 @@ async def graphql(  # noqa: PLR0913, PLR0917
     >>> stages
     ['parse', 'validate', 'execute']
     """
-    document = parse_request(
+    result = graphql_impl(
         schema,
         source,
-        harness,
-        no_location,
-        max_tokens,
-        experimental_fragment_arguments,
-        max_lexical_tokens,
-        max_comments,
-        max_source_length,
-    )
-    if default_is_awaitable(document):
-        try:
-            document = await cast("Awaitable[DocumentNode]", document)
-        except GraphQLError as error:
-            return ExecutionResult(data=None, errors=[error])
-    if isinstance(document, ExecutionResult):
-        return document
-
-    validation_errors = harness.validate(
-        schema,
-        cast("DocumentNode", document),
-        rules,
-        max_errors,
-        hide_suggestions=hide_suggestions,
-        **get_validation_limits(max_fragment_reuse_work),
-    )
-    if default_is_awaitable(validation_errors):
-        validation_errors = await cast(
-            "Awaitable[list[GraphQLError]]", validation_errors
-        )
-    if validation_errors:
-        return ExecutionResult(
-            data=None, errors=cast("list[GraphQLError]", validation_errors)
-        )
-
-    result = harness.execute(
-        schema,
-        cast("DocumentNode", document),
         root_value,
         context_value,
         variable_values,
         operation_name,
         field_resolver,
         type_resolver,
-        None,
-        50,
-        False,
         middleware,
         executor_class,
         is_awaitable,
         is_async_iterable,
-        hide_suggestions=hide_suggestions,
-        abort_signal=abort_signal,
+        hide_suggestions,
+        abort_signal,
+        no_location,
+        max_tokens,
+        experimental_fragment_arguments,
+        rules,
+        max_errors,
+        harness,
+        max_lexical_tokens,
+        max_comments,
+        max_source_length,
+        max_fragment_reuse_work,
     )
     if default_is_awaitable(result):
         return await cast("Awaitable[ExecutionResult]", result)
@@ -392,56 +362,6 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     >>> result
     ExecutionResult(data={'greeting': 'Hello'}, errors=None)
     """
-    # Stop at the first stage that does not complete synchronously.
-    document = require_synchronous(
-        parse_request(
-            schema,
-            source,
-            harness,
-            no_location,
-            max_tokens,
-            experimental_fragment_arguments,
-            max_lexical_tokens,
-            max_comments,
-            max_source_length,
-        )
-    )
-    if isinstance(document, ExecutionResult):
-        return document
-    document = cast("DocumentNode", document)
-
-    validation_errors = require_synchronous(
-        harness.validate(
-            schema,
-            document,
-            rules,
-            max_errors,
-            hide_suggestions=hide_suggestions,
-            **get_validation_limits(max_fragment_reuse_work),
-        )
-    )
-    if validation_errors:
-        return ExecutionResult(data=None, errors=validation_errors)
-
-    if harness.execute is execute:
-        return execute_sync_impl(
-            schema,
-            document,
-            root_value,
-            context_value,
-            variable_values,
-            operation_name,
-            field_resolver,
-            type_resolver,
-            50,
-            middleware,
-            executor_class,
-            check_sync,
-            hide_suggestions,
-            abort_signal,
-            single_payload_schema=True,
-        )
-
     is_awaitable = (
         cast("Callable[[Any], TypeGuard[Awaitable]]", check_sync)
         if callable(check_sync)
@@ -449,8 +369,101 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     )
     is_async_iterable = assume_not_async_iterable if not check_sync else None
 
-    return require_synchronous(
-        harness.execute(
+    result = graphql_impl(
+        schema,
+        source,
+        root_value,
+        context_value,
+        variable_values,
+        operation_name,
+        field_resolver,
+        type_resolver,
+        middleware,
+        executor_class,
+        is_awaitable,
+        is_async_iterable,
+        hide_suggestions,
+        abort_signal,
+        no_location,
+        max_tokens,
+        experimental_fragment_arguments,
+        rules,
+        max_errors,
+        harness,
+        max_lexical_tokens,
+        max_comments,
+        max_source_length,
+        max_fragment_reuse_work,
+        check_sync or False,  # any value but None requires a synchronous request
+    )
+    return cast("ExecutionResult", result)
+
+
+# Note: Tools that trace GraphQL requests wrap this function, although it is internal,
+# and the functions ``execute`` and ``execute_sync`` that it calls. So these should be
+# kept, and new parameters should only be added at the end.
+def graphql_impl(  # noqa: PLR0913, PLR0917
+    schema: GraphQLSchema,
+    source: str | Source,
+    root_value: Any,
+    context_value: Any,
+    variable_values: dict[str, Any] | None,
+    operation_name: str | None,
+    field_resolver: GraphQLFieldResolver | None,
+    type_resolver: GraphQLTypeResolver | None,
+    middleware: Middleware | None,
+    executor_class: type[Executor] | None,
+    is_awaitable: Callable[[Any], TypeGuard[Awaitable]] | None,
+    is_async_iterable: Callable[[Any], TypeGuard[AsyncIterable]] | None = None,
+    hide_suggestions: bool = False,
+    abort_signal: AbortSignal | None = None,
+    no_location: bool = False,
+    max_tokens: int | None = None,
+    experimental_fragment_arguments: bool = False,
+    rules: Collection[type[ASTValidationRule]] | None = None,
+    max_errors: int | None = None,
+    harness: GraphQLHarness = default_harness,
+    max_lexical_tokens: int | None = None,
+    max_comments: int | None = None,
+    max_source_length: int | None = None,
+    max_fragment_reuse_work: float | None = None,
+    check_sync: bool | Callable[[Any], TypeGuard[Awaitable]] | None = None,
+) -> AwaitableOrValue[ExecutionResult]:
+    """Execute a query, return asynchronously only if necessary.
+
+    If ``check_sync`` is not ``None``, then the request must complete synchronously, and
+    an error is raised at the first stage that returns an awaitable.
+
+    :meta private:
+    """
+    sync = check_sync is not None
+
+    def execute_document(
+        validation_errors: list[GraphQLError], document: DocumentNode
+    ) -> AwaitableOrValue[ExecutionResult]:
+        if validation_errors:
+            return ExecutionResult(data=None, errors=validation_errors)
+
+        if sync and harness.execute is default_harness.execute:
+            return execute_sync(
+                schema,
+                document,
+                root_value,
+                context_value,
+                variable_values,
+                operation_name,
+                field_resolver,
+                type_resolver,
+                50,
+                middleware,
+                executor_class,
+                cast("bool", check_sync),  # can also be a function
+                hide_suggestions,
+                abort_signal,
+                single_payload_schema=True,
+            )
+
+        result = harness.execute(
             schema,
             document,
             root_value,
@@ -469,7 +482,67 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
             hide_suggestions=hide_suggestions,
             abort_signal=abort_signal,
         )
+        return require_synchronous(result) if sync else result
+
+    def validate_and_execute(
+        document: DocumentNode,
+    ) -> AwaitableOrValue[ExecutionResult]:
+        validation_errors = harness.validate(
+            schema,
+            document,
+            rules,
+            max_errors,
+            hide_suggestions=hide_suggestions,
+            **get_validation_limits(max_fragment_reuse_work),
+        )
+        if sync:
+            validation_errors = require_synchronous(validation_errors)
+        elif default_is_awaitable(validation_errors):
+            awaitable_errors = cast("Awaitable[list[GraphQLError]]", validation_errors)
+
+            async def await_validation() -> ExecutionResult:
+                result = execute_document(await awaitable_errors, document)
+                if default_is_awaitable(result):
+                    return await cast("Awaitable[ExecutionResult]", result)
+                return cast("ExecutionResult", result)
+
+            return await_validation()
+
+        return execute_document(cast("list[GraphQLError]", validation_errors), document)
+
+    document: Any = parse_request(
+        schema,
+        source,
+        harness,
+        no_location,
+        max_tokens,
+        experimental_fragment_arguments,
+        max_lexical_tokens,
+        max_comments,
+        max_source_length,
     )
+    if sync:
+        document = require_synchronous(document)
+    elif default_is_awaitable(document):
+        awaitable_document: Awaitable[DocumentNode] = document
+
+        async def await_document() -> ExecutionResult:
+            try:
+                parsed_document = await awaitable_document
+            except GraphQLError as error:
+                return ExecutionResult(data=None, errors=[error])
+            if isinstance(parsed_document, ExecutionResult):
+                return parsed_document
+            result = validate_and_execute(parsed_document)
+            if default_is_awaitable(result):
+                return await cast("Awaitable[ExecutionResult]", result)
+            return cast("ExecutionResult", result)
+
+        return await_document()
+
+    if isinstance(document, ExecutionResult):
+        return document
+    return validate_and_execute(document)
 
 
 def require_synchronous(value: AwaitableOrValue[T]) -> T:
