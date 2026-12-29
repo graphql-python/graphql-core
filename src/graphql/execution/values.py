@@ -305,6 +305,7 @@ def coerce_variable_values(
         if coerced_value is not Undefined:
             coerced[var_name] = coerced_value
         else:
+            reported_validation_error = False
 
             def on_input_value_error(
                 error: GraphQLError,
@@ -312,6 +313,8 @@ def coerce_variable_values(
                 var_name: str = var_name,
                 var_def_node: VariableDefinitionNode = var_def_node,
             ) -> None:
+                nonlocal reported_validation_error
+                reported_validation_error = True
                 on_error(
                     GraphQLError(
                         f"Variable '${truncate_string(var_name)}' has invalid value"
@@ -328,6 +331,17 @@ def coerce_variable_values(
                 hide_suggestions,
                 suggestion_budget,
             )
+
+            # Coercion may have consumed an iterator before validation can
+            # report which item was invalid.
+            if not reported_validation_error:
+                on_error(
+                    GraphQLError(
+                        f"Variable '${truncate_string(var_name)}'"
+                        f" has invalid value for type '{var_type}'.",
+                        var_def_node,
+                    )
+                )
 
     return VariableValues(sources, coerced)
 

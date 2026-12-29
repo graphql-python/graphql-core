@@ -1308,6 +1308,25 @@ def describe_execute_handles_inputs():
                 ],
             )
 
+        def reports_invalid_items_even_when_coercion_exhausts_the_iterator():
+            doc = """
+                query ($input: [String!]) {
+                  listNN(input: $input)
+                }
+                """
+            result = execute_query(doc, {"input": (item for item in ("A", None))})
+
+            assert result == (
+                None,
+                [
+                    {
+                        "message": "Variable '$input'"
+                        " has invalid value for type '[String!]'.",
+                        "locations": [(2, 24)],
+                    }
+                ],
+            )
+
         def does_not_allow_non_null_lists_of_non_nulls_to_be_null():
             doc = """
                 query ($input: [String!]!) {
