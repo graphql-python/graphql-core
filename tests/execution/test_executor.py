@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 
+from graphql import default_harness, graphql, graphql_sync
 from graphql.error import GraphQLError
 from graphql.execution import (
     ExecutionResult,
@@ -18,6 +19,7 @@ from graphql.execution import (
     execute_root_selection_set,
     execute_sync,
     experimental_execute_incrementally,
+    subscribe,
 )
 from graphql.execution.collect_fields import FieldDetails, FieldDetailsList
 from graphql.execution.get_variable_signature import GraphQLVariableSignature
@@ -55,6 +57,19 @@ pytestmark = [
     pytest.mark.filterwarnings("ignore:coroutine .* was never awaited:RuntimeWarning"),
     pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning"),
 ]
+
+
+class ResultMap(dict):
+    """A custom dict for the results of the fields."""
+
+
+def all_maps(value: Any) -> list[Any]:
+    """Get all nested dicts of a result."""
+    if isinstance(value, list):
+        return [map_ for item in value for map_ in all_maps(item)]
+    if isinstance(value, dict):
+        return [value, *(map_ for item in value.values() for map_ in all_maps(item))]
+    return []
 
 
 def describe_execute_handles_basic_execution_tasks():
@@ -221,6 +236,34 @@ def describe_execute_handles_basic_execution_tasks():
             },
             None,
         )
+
+    async def stores_parallel_field_results_in_a_dict_by_default():
+        async def value(_info):
+            return 42
+
+        result = await execute(  # type: ignore[misc]
+            build_schema("type Query { value: Int }"),
+            parse("{ __proto__: value }"),
+            {"value": value},
+        )
+
+        assert result == ({"__proto__": 42}, None)
+        assert type(result.data) is dict
+
+    async def stores_parallel_field_results_in_the_supplied_result_map():
+        async def value(_info):
+            return 42
+
+        map_ = ResultMap()
+        result = await execute(  # type: ignore[misc]
+            build_schema("type Query { value: Int }"),
+            parse("{ __proto__: value }"),
+            {"value": value},
+            create_result_map=lambda: map_,
+        )
+
+        assert result == ({"__proto__": 42}, None)
+        assert result.data is map_
 
     def merges_parallel_fragments():
         Type = GraphQLObjectType(
@@ -1824,6 +1867,141 @@ def describe_execute_fields_that_are_selected_many_times():
             for info in infos
             for node in info.field_nodes
         )
+
+
+def describe_execute_with_custom_result_maps():
+    schema = build_schema(
+        """
+        type Item { name: String, item: Item }
+        type Query { items: [Item], item: Item }
+        type Mutation { item: Item }
+        type Subscription { item: Item }
+        """
+    )
+    incremental_schema = GraphQLSchema(
+        schema.query_type,
+        directives=[
+            *schema.directives,
+            GraphQLDeferDirective,
+            GraphQLStreamDirective,
+        ],
+    )
+    inner = {"name": "inner"}
+    root_value = {"item": {"name": "outer", "item": inner}, "items": [inner, inner]}
+    source = "{ items { name } item { name item { name } } }"
+
+    def _check(data: Any, count: int) -> None:
+        maps = all_maps(data)
+        assert len(maps) == count
+        assert all(type(map_) is ResultMap for map_ in maps)
+
+    async def are_used_on_all_levels_by_all_entry_points():
+        document = parse(source)
+        kwargs: Any = {"create_result_map": ResultMap}
+        executor = Executor.build(schema, document, root_value, **kwargs)
+        assert isinstance(executor, Executor)
+        for result in (
+            execute(schema, document, root_value, **kwargs),
+            execute_sync(schema, document, root_value, **kwargs),
+            experimental_execute_incrementally(schema, document, root_value, **kwargs),
+            executor.execute_operation(),
+            graphql_sync(schema, source, root_value, **kwargs),
+            await graphql(schema, source, root_value, **kwargs),
+        ):
+            assert isinstance(result, ExecutionResult)
+            assert result.errors is None
+            _check(result.data, 5)
+        for result in (
+            execute_sync(schema, document, root_value),
+            graphql_sync(schema, source, root_value),
+        ):
+            assert all(type(map_) is dict for map_ in all_maps(result.data))
+
+    def are_used_for_mutations():
+        result = execute_sync(
+            schema,
+            parse("mutation { item { name } }"),
+            root_value,
+            create_result_map=ResultMap,
+        )
+        assert result == ({"item": {"name": "outer"}}, None)
+        _check(result.data, 2)
+
+    async def are_used_for_subscriptions():
+        async def events(_info):
+            yield {"item": inner}
+            yield {"item": {"item": inner}}
+
+        responses: Any = subscribe(
+            schema,
+            parse("subscription { item { name item { name } } }"),
+            {"item": events},
+            create_result_map=ResultMap,
+        )
+        results = [result async for result in responses]
+        assert [len(all_maps(result.data)) for result in results] == [2, 3]
+        for result, count in zip(results, (2, 3), strict=True):
+            _check(result.data, count)
+
+    async def are_used_for_incremental_results():
+        result: Any = experimental_execute_incrementally(
+            incremental_schema,
+            parse(
+                """
+                {
+                  items @stream(initialCount: 1) { name }
+                  ... @defer { item { name item { name } } }
+                }
+                """
+            ),
+            root_value,
+            create_result_map=ResultMap,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        _check(result.initial_result.data, 2)
+        incremental: list[Any] = [
+            entry
+            async for payload in result.subsequent_results
+            for entry in payload.incremental or []
+        ]
+        data = [getattr(entry, "data", None) for entry in incremental]
+        items = [getattr(entry, "items", None) for entry in incremental]
+        _check([data, items], 4)
+
+    def are_only_passed_to_custom_classes_and_functions_when_set():
+        class CustomExecutor(IncrementalExecutor):
+            def __init__(self, *args: Any, hide_suggestions, abort_signal, hooks):
+                super().__init__(
+                    *args,
+                    hide_suggestions=hide_suggestions,
+                    abort_signal=abort_signal,
+                    hooks=hooks,
+                )
+
+        document = parse("{ item { name } }")
+        expected = ({"item": {"name": "outer"}}, None)
+        result = execute_sync(
+            schema, document, root_value, executor_class=CustomExecutor
+        )
+        assert result == expected
+
+        options: list[dict[str, Any]] = []
+
+        def custom_execute(*args: Any, **kwargs: Any) -> Any:
+            options.append(kwargs)
+            return execute(*args, **kwargs)
+
+        harness = default_harness._replace(execute=custom_execute)
+        kwargs: Any = {"harness": harness}
+        assert (
+            graphql_sync(schema, "{ item { name } }", root_value, **kwargs) == expected
+        )
+        kwargs["create_result_map"] = ResultMap
+        result = graphql_sync(schema, "{ item { name } }", root_value, **kwargs)
+        assert result == expected
+        _check(result.data, 2)
+        assert "create_result_map" not in options[0]
+        assert options[1]["create_result_map"] is ResultMap
 
 
 def describe_execute_suggestion_budget():

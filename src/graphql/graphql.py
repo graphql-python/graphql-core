@@ -59,6 +59,7 @@ async def graphql(  # noqa: PLR0913, PLR0917
     max_comments: int | None = None,
     max_source_length: int | None = None,
     max_fragment_reuse_work: float | None = None,
+    create_result_map: Callable[[], dict[str, Any]] | None = None,
 ) -> ExecutionResult:
     """Execute a GraphQL operation asynchronously.
 
@@ -123,6 +124,9 @@ async def graphql(  # noqa: PLR0913, PLR0917
         Use ``math.inf`` to disable this rule. Document-wide limits still apply. The
         default can be changed by assigning to
         ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
+    :param create_result_map: Function creating the dict for the results of the
+        fields each time a set of fields is executed. It must return a new empty dict,
+        possibly of a subclass. Defaults to creating a plain ``dict``.
     :returns: An execution result or validation errors.
 
     Execute a complete asynchronous request with variables:
@@ -237,6 +241,7 @@ async def graphql(  # noqa: PLR0913, PLR0917
         max_comments,
         max_source_length,
         max_fragment_reuse_work,
+        create_result_map=create_result_map,
     )
     if default_is_awaitable(result):
         return await cast("Awaitable[ExecutionResult]", result)
@@ -267,6 +272,7 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     max_comments: int | None = None,
     max_source_length: int | None = None,
     max_fragment_reuse_work: float | None = None,
+    create_result_map: Callable[[], dict[str, Any]] | None = None,
 ) -> ExecutionResult:
     """Execute a GraphQL operation synchronously.
 
@@ -323,6 +329,9 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
         Use ``math.inf`` to disable this rule. Document-wide limits still apply. The
         default can be changed by assigning to
         ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
+    :param create_result_map: Function creating the dict for the results of the
+        fields each time a set of fields is executed. It must return a new empty dict,
+        possibly of a subclass. Defaults to creating a plain ``dict``.
     :returns: Completed execution output, or request errors if parsing or
         validation fails.
 
@@ -395,6 +404,7 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
         max_source_length,
         max_fragment_reuse_work,
         check_sync or False,  # any value but None requires a synchronous request
+        create_result_map,
     )
     return cast("ExecutionResult", result)
 
@@ -428,6 +438,7 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
     max_source_length: int | None = None,
     max_fragment_reuse_work: float | None = None,
     check_sync: bool | Callable[[Any], TypeGuard[Awaitable]] | None = None,
+    create_result_map: Callable[[], dict[str, Any]] | None = None,
 ) -> AwaitableOrValue[ExecutionResult]:
     """Execute a query, return asynchronously only if necessary.
 
@@ -461,7 +472,16 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
                 hide_suggestions,
                 abort_signal,
                 single_payload_schema=True,
+                create_result_map=create_result_map,
             )
+
+        # Pass this option only when set, so that a custom harness
+        # with an execute function that does not know it keeps working.
+        options: dict[str, Any] = (
+            {}
+            if create_result_map is None
+            else {"create_result_map": create_result_map}
+        )
 
         result = harness.execute(
             schema,
@@ -481,6 +501,7 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
             is_async_iterable,
             hide_suggestions=hide_suggestions,
             abort_signal=abort_signal,
+            **options,
         )
         return require_synchronous(result) if sync else result
 

@@ -147,6 +147,23 @@ def describe_execute_handles_mutation_execution_ordering():
             None,
         )
 
+    def stores_serial_field_results_in_a_dict_by_default():
+        result = execute_sync(schema, parse("mutation { __typename }"))
+
+        assert result == ({"__typename": "Mutation"}, None)
+        assert type(result.data) is dict
+
+    def stores_serial_field_results_in_the_supplied_result_map():
+        map_: dict = {}
+        result = execute_sync(
+            schema,
+            parse("mutation { __typename }"),
+            create_result_map=lambda: map_,
+        )
+
+        assert result == ({"__typename": "Mutation"}, None)
+        assert result.data is map_
+
     def does_not_include_illegal_mutation_fields_in_output():
         document = parse("mutation { thisIsIllegalDoNotIncludeMe }")
 

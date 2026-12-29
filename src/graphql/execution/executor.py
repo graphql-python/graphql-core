@@ -445,6 +445,7 @@ class Executor(Generic[TContext]):
         errors.
     :param abort_signal: External signal that may abort execution.
     :param hooks: Execution hooks supplied by the caller.
+    :param create_result_map: Function creating the dicts for the results of the fields.
 
     >>> from graphql import Executor, build_schema, parse
     >>> schema = build_schema('type Query { greeting: String }')
@@ -509,6 +510,9 @@ class Executor(Generic[TContext]):
     hooks: ExecutionHooks | None
     """Execution hooks supplied by the caller."""
 
+    create_result_map: Callable[[], dict[str, Any]] | None = None
+    """Optional function creating the dicts that store the results of the fields."""
+
     async_helpers: GraphQLResolveInfoHelpers
     """Helpers for asynchronous work that are passed to the resolvers."""
 
@@ -565,6 +569,7 @@ class Executor(Generic[TContext]):
         hide_suggestions: bool = False,
         abort_signal: AbortSignal | None = None,
         hooks: ExecutionHooks | None = None,
+        create_result_map: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.schema = schema
         self.fragment_definitions = fragment_definitions
@@ -580,6 +585,8 @@ class Executor(Generic[TContext]):
         self.hide_suggestions = hide_suggestions
         self.abort_signal = abort_signal
         self.hooks = hooks
+        if create_result_map is not None:
+            self.create_result_map = create_result_map
         self.async_helpers = GraphQLResolveInfoHelpers(
             gather=self.gather_async_work, track=self.track_async_work
         )
@@ -622,6 +629,7 @@ class Executor(Generic[TContext]):
         hide_suggestions: bool = False,
         abort_signal: AbortSignal | None = None,
         hooks: ExecutionHooks | None = None,
+        create_result_map: Callable[[], dict[str, Any]] | None = None,
         **custom_args: Any,
     ) -> list[GraphQLError] | Executor:
         """Build an executor.
@@ -661,6 +669,9 @@ class Executor(Generic[TContext]):
             request errors.
         :param abort_signal: AbortSignal used to cancel execution.
         :param hooks: Execution hooks invoked during this operation.
+        :param create_result_map: Function creating the dict for the results of the
+            fields each time a set of fields is executed. It must return a new empty
+            dict, possibly of a subclass. Defaults to creating a plain ``dict``.
         :returns: The executor for the validated execution arguments, or a list of
             validation errors.
 
@@ -772,6 +783,11 @@ class Executor(Generic[TContext]):
 
         if isinstance(variable_values, list):
             return variable_values  # errors
+
+        # Pass this only when set, so that custom executor classes with a constructor
+        # that does not know it keep working.
+        if create_result_map is not None:
+            custom_args["create_result_map"] = create_result_map
 
         return cls(
             schema,
@@ -1062,7 +1078,11 @@ class Executor(Generic[TContext]):
             results[response_name] = result
             return results
 
-        return async_reduce(reducer, grouped_field_set.items(), {}, is_awaitable)
+        create_result_map = self.create_result_map
+        initial_results = {} if create_result_map is None else create_result_map()
+        return async_reduce(
+            reducer, grouped_field_set.items(), initial_results, is_awaitable
+        )
 
     def execute_fields(
         self,
@@ -1079,7 +1099,8 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
-        results: dict[str, Any] = {}
+        create_result_map = self.create_result_map
+        results = {} if create_result_map is None else create_result_map()
         is_awaitable = self.is_awaitable
         abort_signal = self.abort_signal
         awaitable_fields: list[str] = []
