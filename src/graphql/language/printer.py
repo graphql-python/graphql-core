@@ -241,16 +241,13 @@ def print_string_value(node: Any) -> PrintBuffer:
 
 
 def print_string_value_for_error(node: Any) -> PrintBuffer:
+    value = str(node.value)  # resolve lazy string proxy object
+    if len(value) <= MAX_ERROR_LENGTH:
+        return print_string_value(node)
     # Escaping never shortens a string, so characters beyond this prefix
     # cannot appear in the preview.
-    value = str(node.value)  # resolve lazy string proxy object
     prefix = value[:MAX_ERROR_LENGTH]
-    if (
-        node.block
-        and len(value) > MAX_ERROR_LENGTH
-        and value[0] in " \t"
-        and ("\n" in value or "\r" in value)
-    ):
+    if node.block and value[0] in " \t" and ("\n" in value or "\r" in value):
         # With a leading space or tab, print_block_string() adds a newline after
         # the opening quotes only for multi-line values. Preserve that choice
         # even if the first newline falls outside the preview.
