@@ -497,6 +497,150 @@ def describe_execute_stream_directive():
             ],
         }
 
+    def describe_sync_stream_delivery_boundaries():
+        def _row_error(message: str) -> list[Any]:
+            return [
+                {
+                    "data": {"scalarListList": []},
+                    "pending": [{"id": "0", "path": ["scalarListList"]}],
+                    "hasNext": True,
+                },
+                {
+                    "incremental": [
+                        {
+                            "id": "0",
+                            "items": [None],
+                            "errors": [
+                                {
+                                    "message": message,
+                                    "locations": [{"line": 1, "column": 3}],
+                                    "path": ["scalarListList", 0],
+                                }
+                            ],
+                        }
+                    ],
+                    "completed": [{"id": "0"}],
+                    "hasNext": False,
+                },
+            ]
+
+        async def acquires_a_nested_async_iterator_when_its_row_is_discarded():
+            acquired: list[str] = []
+
+            class Row(list):
+                def __aiter__(self):
+                    acquired.append("acquired")
+                    return self
+
+                async def __anext__(self):  # pragma: no cover
+                    raise AssertionError("must not be pulled")
+
+                async def aclose(self):
+                    acquired.append("closed")
+
+            result = experimental_execute_incrementally(
+                schema,
+                parse("{ scalarListList @stream }"),
+                {"scalarListList": [Row([1])]},
+            )
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            assert acquired == []
+            await result.subsequent_results.aclose()
+            for _ in range(3):
+                await sleep(0)
+            assert acquired == ["acquired", "closed"]
+
+        async def reports_iterator_acquisition_error_at_its_row_and_delivers_next_row():
+            class Row:
+                def __iter__(self):
+                    raise RuntimeError("cannot read row")
+
+            result = await complete(
+                parse("{ scalarListList @stream }"),
+                {"scalarListList": [Row(), ["next"]]},
+            )
+            expected = _row_error("cannot read row")
+            expected[1]["incremental"][0]["items"] = [None, ["next"]]
+            assert result == expected
+
+        async def starts_completing_each_initial_item_before_reading_the_next():
+            events: list[str] = []
+
+            def friend_list(_info):
+                for name in ("Luke", "Leia"):
+                    events.append(f"read {name}")
+
+                    def resolve_name(_info, name=name):
+                        events.append(f"resolve {name}")
+                        return name
+
+                    yield {"name": resolve_name}
+
+            result = await complete(
+                parse("{ friendList @stream(initialCount: 3) { name } }"),
+                {"friendList": friend_list},
+            )
+            assert result == {
+                "data": {"friendList": [{"name": "Luke"}, {"name": "Leia"}]}
+            }
+            assert events == ["read Luke", "resolve Luke", "read Leia", "resolve Leia"]
+
+        @pytest.mark.parametrize("awaitable", [False, True])
+        async def preserves_a_returned_exception_when_completing_a_list_row(awaitable):
+            class RowError(Exception):
+                def __iter__(self):  # pragma: no cover
+                    yield "detail"
+
+            async def row():
+                return error
+
+            error = RowError("row unavailable")
+            result = await complete(
+                parse("{ scalarListList @stream }"),
+                {"scalarListList": [row() if awaitable else error]},
+            )
+            assert result == _row_error("row unavailable")
+
+        async def reports_a_non_iterable_value_at_its_row():
+            result = await complete(
+                parse("{ scalarListList @stream }"), {"scalarListList": [object()]}
+            )
+            assert result == _row_error(
+                "Expected Iterable, but did not find one"
+                " for field 'Query.scalarListList'."
+            )
+
+        @pytest.mark.parametrize("early_execution", [False, True])
+        @pytest.mark.parametrize("initial_count", [1, 2])
+        async def reports_an_error_when_iterating(initial_count, early_execution):
+            def scalar_list(_info):
+                yield "first"
+                raise RuntimeError("iteration failed")
+
+            result = await complete(
+                parse(f"{{ scalarList @stream(initialCount: {initial_count}) }}"),
+                {"scalarList": scalar_list},
+                early_execution,
+            )
+            errors = [
+                {
+                    "message": "iteration failed",
+                    "locations": [{"line": 1, "column": 3}],
+                    "path": ["scalarList"],
+                }
+            ]
+            if initial_count == 2:  # reached in the initial payload
+                assert result == {"data": {"scalarList": None}, "errors": errors}
+            else:
+                assert result == [
+                    {
+                        "data": {"scalarList": ["first"]},
+                        "pending": [{"id": "0", "path": ["scalarList"]}],
+                        "hasNext": True,
+                    },
+                    {"completed": [{"id": "0", "errors": errors}], "hasNext": False},
+                ]
+
     async def preserves_stream_directive_error_if_acquiring_unused_iterator_raises():
         class ScalarList(list):
             def __iter__(self):
@@ -4976,72 +5120,35 @@ def describe_execute_stream_directive_cancellation():
         assert author_calls == 0
 
     @pytest.mark.timeout(1)
-    async def stops_when_stream_queue_is_back_pressured_and_consumer_cancels():
-        """Stops when the stream queue is back-pressured and the consumer cancels
+    async def stops_completing_items_when_back_pressured_and_the_consumer_cancels():
+        """Stops completing items when the stream queue is back-pressured
 
-        The JavaScript version cancels by calling return() on the never pulled
-        iterator; the asyncio analog of such a concurrent consumer cancellation
-        is cancelling the task that awaits a pending anext(), so the stream is
-        additionally held open with a pending first item to keep the pull
-        pending while the producer is parked on the back-pressured queue.
+        In contrast to GraphQL.js, the next item is already completed when its result
+        has to wait for free capacity in the queue.
         """
-        document = parse("{ scalarList @stream(initialCount: 0) }")
-
-        item_future: Future[str] = Future()
+        completed = 0
         reached_capacity = Event()
 
-        class Source:
-            def __init__(self):
-                self.count = 0
-                self.close_calls = 0
-
-            def __iter__(self):
-                return self
-
-            def __next__(self):
-                self.count += 1
-                if self.count == 1:
-                    return item_future  # pending head item
-                if self.count == 101:
-                    reached_capacity.set()
-                if self.count > 101:
-                    raise StopIteration
-                return str(self.count)
-
-            def close(self):
-                self.close_calls += 1  # pragma: no cover
-
-        source = Source()
+        def name(_info):
+            nonlocal completed
+            completed += 1
+            if completed == 101:
+                reached_capacity.set()
+            return "friend"
 
         result = experimental_execute_incrementally(
-            cancellation_schema,
-            document,
-            {"scalarList": lambda _info: source},
+            schema,
+            parse("{ friendList @stream { name } }"),
+            {"friendList": [{"name": name}] * 110},
             enable_early_execution=True,
         )
         assert isinstance(result, ExperimentalIncrementalExecutionResults)
-        iterator = result.subsequent_results
-
-        await reached_capacity.wait()
-        for _ in range(2):  # let the producer park on the back-pressured queue
-            await sleep(0)
-        assert source.count == 101
-
-        next_task = ensure_future(anext(iterator))
-        for _ in range(2):
-            await sleep(0)
-        # the pull stays pending on the first item while the producer is parked
-        assert not next_task.done()
-
-        next_task.cancel()
-        with pytest.raises(CancelledError):
-            await next_task
-
-        # the pending head item was cancelled with the parked producer
-        assert item_future.cancelled()
-        # the cancelled sync iterator was drained, but not closed
-        assert source.count == 102
-        assert source.close_calls == 0
+        with no_leftovers():
+            await wait_for(reached_capacity.wait(), 1)
+            for _ in range(5):
+                await sleep(0)
+            await wait_for(result.subsequent_results.aclose(), 1)
+        assert completed == 101
 
     async def stops_streaming_when_pending_stream_item_is_cancelled():
         """Stops streaming when a pending stream item resolves after cancellation

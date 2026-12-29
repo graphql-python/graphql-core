@@ -1497,6 +1497,26 @@ def describe_base_executor_without_incremental_delivery():
         assert collected_errors.errors == [error]
         assert not collected_errors.has_nulled_position(Path(None, "other", "Foo"))
 
+    async def awaits_each_item_once_when_execution_ignores_stream():
+        awaited = 0
+
+        class Item:
+            def __await__(self):
+                nonlocal awaited
+                awaited += 1
+                yield from asyncio.sleep(0).__await__()
+                return 1
+
+        result = execute(
+            build_schema("type Query { items: [Int] }"),
+            parse("{ items @stream }"),
+            {"items": [Item()]},
+            executor_class=Executor,
+        )
+        assert isinstance(result, Awaitable)
+        assert await result == ({"items": [1]}, None)
+        assert awaited == 1
+
     def ignores_stream_directives():
         schema = GraphQLSchema(
             GraphQLObjectType(
