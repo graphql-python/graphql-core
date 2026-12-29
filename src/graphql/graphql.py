@@ -203,35 +203,62 @@ async def graphql(  # noqa: PLR0913, PLR0917
     ['parse', 'validate', 'execute']
     """
     # Always return asynchronously for a consistent API.
-    result = graphql_impl(
+    document = parse_request(
         schema,
         source,
+        harness,
+        no_location,
+        max_tokens,
+        experimental_fragment_arguments,
+        max_lexical_tokens,
+        max_comments,
+        max_source_length,
+    )
+    if default_is_awaitable(document):
+        try:
+            document = await cast("Awaitable[DocumentNode]", document)
+        except GraphQLError as error:
+            return ExecutionResult(data=None, errors=[error])
+    if isinstance(document, ExecutionResult):
+        return document
+
+    validation_errors = harness.validate(
+        schema,
+        cast("DocumentNode", document),
+        rules,
+        max_errors,
+        hide_suggestions=hide_suggestions,
+    )
+    if default_is_awaitable(validation_errors):
+        validation_errors = await cast(
+            "Awaitable[list[GraphQLError]]", validation_errors
+        )
+    if validation_errors:
+        return ExecutionResult(
+            data=None, errors=cast("list[GraphQLError]", validation_errors)
+        )
+
+    result = harness.execute(
+        schema,
+        cast("DocumentNode", document),
         root_value,
         context_value,
         variable_values,
         operation_name,
         field_resolver,
         type_resolver,
+        None,
+        50,
+        False,
         middleware,
         executor_class,
         is_awaitable,
         is_async_iterable,
-        hide_suggestions,
-        abort_signal,
-        no_location,
-        max_tokens,
-        experimental_fragment_arguments,
-        rules,
-        max_errors,
-        harness,
-        max_lexical_tokens,
-        max_comments,
-        max_source_length,
+        hide_suggestions=hide_suggestions,
+        abort_signal=abort_signal,
     )
-
     if default_is_awaitable(result):
         return await cast("Awaitable[ExecutionResult]", result)
-
     return cast("ExecutionResult", result)
 
 
@@ -459,116 +486,3 @@ def parse_request(
         )
     except GraphQLError as error:
         return ExecutionResult(data=None, errors=[error])
-
-
-def graphql_impl(  # noqa: PLR0913, PLR0917
-    schema: GraphQLSchema,
-    source: str | Source,
-    root_value: Any,
-    context_value: Any,
-    variable_values: dict[str, Any] | None,
-    operation_name: str | None,
-    field_resolver: GraphQLFieldResolver | None,
-    type_resolver: GraphQLTypeResolver | None,
-    middleware: Middleware | None,
-    executor_class: type[Executor] | None,
-    is_awaitable: Callable[[Any], TypeGuard[Awaitable]] | None,
-    is_async_iterable: Callable[[Any], TypeGuard[AsyncIterable]] | None = None,
-    hide_suggestions: bool = False,
-    abort_signal: AbortSignal | None = None,
-    no_location: bool = False,
-    max_tokens: int | None = None,
-    experimental_fragment_arguments: bool = False,
-    rules: Collection[type[ASTValidationRule]] | None = None,
-    max_errors: int | None = None,
-    harness: GraphQLHarness = default_harness,
-    max_lexical_tokens: int | None = None,
-    max_comments: int | None = None,
-    max_source_length: int | None = None,
-) -> AwaitableOrValue[ExecutionResult]:
-    """Execute a query, return asynchronously only if necessary.
-
-    :meta private:
-    """
-
-    def check_validation_and_execute(
-        validation_errors: list[GraphQLError], document: DocumentNode
-    ) -> AwaitableOrValue[ExecutionResult]:
-        if validation_errors:
-            return ExecutionResult(data=None, errors=validation_errors)
-
-        # Execute
-        return harness.execute(
-            schema,
-            document,
-            root_value,
-            context_value,
-            variable_values,
-            operation_name,
-            field_resolver,
-            type_resolver,
-            None,
-            50,
-            False,
-            middleware,
-            executor_class,
-            is_awaitable,
-            is_async_iterable,
-            hide_suggestions=hide_suggestions,
-            abort_signal=abort_signal,
-        )
-
-    def validate_and_execute(
-        document: DocumentNode,
-    ) -> AwaitableOrValue[ExecutionResult]:
-        # Validate
-        validation_result = harness.validate(
-            schema, document, rules, max_errors, hide_suggestions=hide_suggestions
-        )
-
-        if default_is_awaitable(validation_result):
-
-            async def await_validation() -> ExecutionResult:
-                validation_errors = await cast(
-                    "Awaitable[list[GraphQLError]]", validation_result
-                )
-                result = check_validation_and_execute(validation_errors, document)
-                if default_is_awaitable(result):
-                    return await cast("Awaitable[ExecutionResult]", result)
-                return cast("ExecutionResult", result)
-
-            return await_validation()
-
-        return check_validation_and_execute(
-            cast("list[GraphQLError]", validation_result), document
-        )
-
-    document = parse_request(
-        schema,
-        source,
-        harness,
-        no_location,
-        max_tokens,
-        experimental_fragment_arguments,
-        max_lexical_tokens,
-        max_comments,
-        max_source_length,
-    )
-    if isinstance(document, ExecutionResult):
-        return document
-
-    if default_is_awaitable(document):
-
-        async def await_document() -> ExecutionResult:
-            try:
-                resolved_document = await cast("Awaitable[DocumentNode]", document)
-            except GraphQLError as error:
-                return ExecutionResult(data=None, errors=[error])
-            result = validate_and_execute(resolved_document)
-            if default_is_awaitable(result):
-                return await cast("Awaitable[ExecutionResult]", result)
-            return cast("ExecutionResult", result)
-
-        return await_document()
-
-    return validate_and_execute(cast("DocumentNode", document))

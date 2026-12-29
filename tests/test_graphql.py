@@ -264,6 +264,20 @@ def describe_graphql():
 
         assert result == (None, [validation_error])
 
+    async def propagates_an_exception_from_a_custom_validator():
+        error = RuntimeError("validation failed")
+
+        async def custom_validate(*_args, **_kwargs):
+            raise error
+
+        with pytest.raises(RuntimeError) as exc_info:
+            await graphql(
+                schema,
+                "{ a }",
+                harness=default_harness._replace(validate=custom_validate),
+            )
+        assert exc_info.value is error
+
     async def works_with_asynchronous_parse_and_asynchronous_execution():
         # Unlike JS promises, Python coroutines do not auto-flatten, so the
         # asynchronous parse path must await the asynchronous execution result.
