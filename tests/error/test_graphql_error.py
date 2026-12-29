@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -324,6 +324,22 @@ def describe_graphql_error():
         assert e.nodes == nodes
         assert list(e.positions or []) == positions[:limited]
         assert e.locations == locations
+
+    def limits_positions_given_as_an_iterator():
+        source = Source("f " * 101)
+        positions = list(range(0, 202, 2))
+        iterator: Any = iter(positions)
+        e = GraphQLError("msg", source=source, positions=iterator)
+        assert e.positions == positions[:100]
+        assert e.locations == [(1, 1 + 2 * i) for i in range(100)]
+        iterator = iter([])
+        e = GraphQLError("msg", source=source, positions=iterator)
+        assert e.positions is None
+        assert e.locations is None
+        nodes = parse("{ f }").definitions
+        e = GraphQLError("msg", nodes, positions=iter(iterator))
+        assert e.positions == [0]
+        assert e.locations == [(1, 1)]
 
     def defaults_to_original_error_extension_only_if_arg_is_not_passed():
         original_extensions = {"original": "extensions"}

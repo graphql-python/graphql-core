@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
@@ -291,14 +291,15 @@ class GraphQLError(Exception):
             loc = node_locations[0]
             if loc.source:  # pragma: no branch
                 self.source = loc.source
-        if positions:
-            # Exceptions of an application can have a different attribute of this name.
-            if (
+        if positions and (
+            isinstance(positions, Iterator)
+            or (
                 isinstance(positions, Collection)
                 and len(positions) > MAX_ERROR_LOCATIONS
-            ):
-                positions = [*islice(positions, MAX_ERROR_LOCATIONS)]
-        elif node_locations:
+            )
+        ):
+            positions = [*islice(positions, MAX_ERROR_LOCATIONS)]
+        if not positions and node_locations:
             positions = [loc.start for loc in node_locations]
         self.positions = positions or None
         source_positions = (
