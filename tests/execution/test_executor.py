@@ -9,16 +9,20 @@ import pytest
 
 from graphql.error import GraphQLError
 from graphql.execution import (
+    ExecutionResult,
     Executor,
+    create_source_event_stream,
     execute,
     execute_root_selection_set,
     execute_sync,
 )
 from graphql.execution.collect_fields import FieldDetails
 from graphql.execution.get_variable_signature import GraphQLVariableSignature
+from graphql.execution.incremental.incremental_executor import IncrementalExecutor
 from graphql.execution.values import VariableValues, VariableValueSource
 from graphql.language import FieldNode, OperationDefinitionNode, parse
-from graphql.pyutils import Undefined, inspect, is_awaitable
+from graphql.pyutils import SuggestionBudget, Undefined, inspect, is_awaitable
+from graphql.pyutils.suggestion_budget import DEFAULT_SUGGESTION_BUDGET
 from graphql.type import (
     GraphQLArgument,
     GraphQLBoolean,
@@ -1523,3 +1527,116 @@ def describe_base_executor_without_incremental_delivery():
         result = executor.execute_operation()
         assert is_awaitable(result)
         assert await result == ({"obj": {"echo": "hello"}}, None)
+
+
+def describe_execute_suggestion_budget():
+    schema = build_schema(
+        """
+        enum Color { RED }
+        type Query { nested: Query, color(value: Color): Color }
+        type Subscription { nested(value: Color): Query }
+        """
+    )
+    message = (
+        "Argument 'value' has invalid value:"
+        " Value 'REDD' does not exist in 'Color' enum."
+    )
+    fragment_message = (
+        "Variable '$value' defined by fragment 'F' has invalid value:"
+        " Value 'REDD' does not exist in 'Color' enum."
+    )
+    hint = " Did you mean the enum value 'RED'?"
+
+    def _build_executor(
+        document: str,
+        root_value: Any = None,
+        cls: type[Executor] = Executor,
+        exhausted: bool = False,
+        **kwargs: Any,
+    ) -> Executor:
+        executor = cls.build(
+            schema,
+            parse(document, experimental_fragment_arguments=True),
+            root_value,
+            **kwargs,
+        )
+        assert isinstance(executor, Executor)
+        if exhausted:
+            executor._suggestion_budget = SuggestionBudget(0)  # noqa: SLF001
+        return executor
+
+    def _get_messages(result: Any) -> list[str]:
+        assert isinstance(result, ExecutionResult)
+        return [error.message for error in result.errors or []]
+
+    def honors_hide_suggestions_for_root_fragment_arguments():
+        executor = _build_executor(
+            """
+            { ...F(value: REDD) }
+            fragment F($value: Color) on Query { color(value: $value) }
+            """,
+            hide_suggestions=True,
+        )
+
+        assert _get_messages(executor.execute_operation()) == [fragment_message]
+
+    def shares_the_budget_with_incremental_child_executors():
+        parent = _build_executor("{ color(value: REDD) }", cls=IncrementalExecutor)
+        assert isinstance(parent, IncrementalExecutor)
+        child = parent.create_sub_executor()
+        assert _get_messages(child.execute_operation()) == [message + hint]
+
+        parent._suggestion_budget.spend(DEFAULT_SUGGESTION_BUDGET // 2)  # noqa: SLF001
+        with pytest.raises(Exception, match="Suggestion budget exceeded"):
+            parent._suggestion_budget.spend(  # noqa: SLF001
+                DEFAULT_SUGGESTION_BUDGET // 2
+            )
+        child = parent.create_sub_executor()
+        assert _get_messages(child.execute_operation()) == [message]
+
+    def uses_the_execution_budget_for_fragment_arguments_when_collecting_subfields():
+        document = """
+            query { nested { ...F(value: REDD) } }
+            fragment F($value: Color) on Query { color(value: $value) }
+            """
+        executor = _build_executor(document, {"nested": {}})
+        assert _get_messages(executor.execute_operation()) == [fragment_message + hint]
+        executor = _build_executor(document, {"nested": {}}, exhausted=True)
+        assert _get_messages(executor.execute_operation()) == [fragment_message]
+
+    async def gives_overlapping_executions_separate_budgets():
+        async def nested(_info: GraphQLResolveInfo) -> dict:
+            return {}
+
+        document = "{ nested { color(value: REDD) } }"
+        first = _build_executor(document, {"nested": nested}, exhausted=True)
+        second = _build_executor(document, {"nested": nested})
+
+        results = await asyncio.gather(
+            first.execute_operation(),  # type: ignore[arg-type]
+            second.execute_operation(),  # type: ignore[arg-type]
+        )
+        assert [_get_messages(result) for result in results] == [
+            [message],
+            [message + hint],
+        ]
+
+    def gives_every_subscription_event_its_own_budget():
+        executor = _build_executor(
+            "subscription { nested { color(value: REDD) } }", exhausted=True
+        )
+
+        first = executor.build_per_event_executor({"nested": {}})
+        assert _get_messages(first.execute_operation()) == [message + hint]
+        first = executor.build_per_event_executor({"nested": {}})
+        first._suggestion_budget = SuggestionBudget(0)  # noqa: SLF001
+        assert _get_messages(first.execute_operation()) == [message]
+        second = first.build_per_event_executor({"nested": {}})
+        assert _get_messages(second.execute_operation()) == [message + hint]
+
+    def uses_the_execution_budget_when_creating_a_source_event_stream():
+        document = "subscription { nested(value: REDD) { color } }"
+        executor = _build_executor(document)
+        assert _get_messages(create_source_event_stream(executor)) == [message + hint]
+        executor = _build_executor(document, exhausted=True)
+        assert _get_messages(create_source_event_stream(executor)) == [message]

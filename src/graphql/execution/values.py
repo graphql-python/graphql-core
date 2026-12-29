@@ -23,7 +23,7 @@ from ..language import (
     VariableNode,
 )
 from ..language.parser import MAX_NESTING_DEPTH
-from ..pyutils import Undefined, print_path_list, truncate_string
+from ..pyutils import SuggestionBudget, Undefined, print_path_list, truncate_string
 from ..type import (
     GraphQLDirective,
     GraphQLField,
@@ -250,6 +250,7 @@ def coerce_variable_values(
 
     :meta private:
     """
+    suggestion_budget = SuggestionBudget()
     sources: dict[str, VariableValueSource] = {}
     coerced: dict[str, Any] = {}
     for var_def_node in var_def_nodes:
@@ -287,6 +288,7 @@ def coerce_variable_values(
                     var_signature,
                     on_default_value_error,
                     hide_suggestions,
+                    suggestion_budget,
                 )
                 continue
             if not is_non_null_type(var_type):
@@ -318,7 +320,11 @@ def coerce_variable_values(
                 )
 
             validate_input_value(
-                value, var_type, on_input_value_error, hide_suggestions
+                value,
+                var_type,
+                on_input_value_error,
+                hide_suggestions,
+                suggestion_budget,
             )
 
     return VariableValues(sources, coerced)
@@ -330,6 +336,7 @@ def maybe_use_default_value(
     input_value: GraphQLArgument | GraphQLVariableSignature,
     on_error: Callable[[GraphQLError, list[str | int]], None],
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> None:
     """Use the default value of the given input value definition, if it exists."""
     try:
@@ -357,7 +364,11 @@ def maybe_use_default_value(
             on_error(default_error, path)
 
         validate_default_input(
-            default_input, input_value.type, on_default_input_error, hide_suggestions
+            default_input,
+            input_value.type,
+            on_default_input_error,
+            hide_suggestions,
+            suggestion_budget,
         )
 
         if not reported_validation_error:
@@ -372,6 +383,7 @@ def get_fragment_variable_values(
     variable_values: VariableValues,
     fragment_variable_values: FragmentVariableValues | None = None,
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> FragmentVariableValues:
     """Get coerced variable values for a fragment spread.
 
@@ -401,6 +413,7 @@ def get_fragment_variable_values(
             variable_values,
             fragment_variable_values,
             hide_suggestions,
+            suggestion_budget,
         )
 
     return FragmentVariableValues(sources, coerced)
@@ -412,6 +425,7 @@ def get_argument_values(
     variable_values: VariableValues | None = None,
     fragment_variable_values: FragmentVariableValues | None = None,
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> dict[str, Any]:
     """Get coerced argument values based on provided definitions and nodes.
 
@@ -425,6 +439,7 @@ def get_argument_values(
     :param fragment_variable_values: Fragment variable values for the current
         fragment scope.
     :param hide_suggestions: Whether suggestion text should be omitted from errors.
+    :param suggestion_budget: Shared work allowance for computing error suggestions.
     :returns: A dict of coerced argument values.
 
     Read literal argument values and defaults:
@@ -480,6 +495,7 @@ def get_argument_values(
             variable_values,
             fragment_variable_values,
             hide_suggestions,
+            suggestion_budget,
         )
     return coerced_values
 
@@ -510,6 +526,7 @@ def coerce_argument(
     variable_values: VariableValues | None,
     fragment_variable_values: FragmentVariableValues | None,
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> None:
     """Coerce a single argument value into the given coerced values mapping."""
     arg_type = arg_def.type
@@ -531,6 +548,7 @@ def coerce_argument(
             arg_def,
             _default_value_error_handler(arg_def, arg_name, node),
             hide_suggestions,
+            suggestion_budget,
         )
         return
 
@@ -556,6 +574,7 @@ def coerce_argument(
                 arg_def,
                 _default_value_error_handler(arg_def, arg_name, node),
                 hide_suggestions,
+                suggestion_budget,
             )
             return
 
@@ -593,6 +612,7 @@ def coerce_argument(
             variable_values,
             fragment_variable_values,
             hide_suggestions,
+            suggestion_budget,
         )
         # Unreachable: validate_input_literal always reports an error here.
         msg = "Invalid argument"  # pragma: no cover

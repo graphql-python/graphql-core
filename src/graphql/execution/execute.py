@@ -1064,6 +1064,7 @@ def execute_subscription(
         root_type,
         executor.operation,
         executor.hide_suggestions,
+        suggestion_budget=executor._suggestion_budget,  # noqa: SLF001
     ).grouped_field_set
 
     if len(grouped_field_set) != 1:
@@ -1095,6 +1096,7 @@ def execute_subscription(
             executor.variable_values,
             field_details_list[0].fragment_variable_values,
             executor.hide_suggestions,
+            executor._suggestion_budget,  # noqa: SLF001
         )
 
         # Call the `subscribe()` resolver or the default resolver to produce an

@@ -14,7 +14,7 @@ from ..language import (
     OperationDefinitionNode,
     SelectionSetNode,
 )
-from ..pyutils import RefSet
+from ..pyutils import RefSet, SuggestionBudget
 from ..type import (
     GraphQLDeferDirective,
     GraphQLIncludeDirective,
@@ -92,6 +92,7 @@ class CollectFieldsContext(NamedTuple):
     forbidden_directive_instances: list[DirectiveNode]
     forbid_skip_and_include: bool
     on_selection_set: Callable[[SelectionSetNode], None] | None = None
+    suggestion_budget: SuggestionBudget | None = None
 
 
 class CollectedFields(NamedTuple):
@@ -111,6 +112,7 @@ def collect_fields(
     hide_suggestions: bool = False,
     forbid_skip_and_include: bool = False,
     on_selection_set: Callable[[SelectionSetNode], None] | None = None,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> CollectedFields:
     """Collect fields.
 
@@ -135,6 +137,7 @@ def collect_fields(
         [],
         forbid_skip_and_include,
         on_selection_set,
+        SuggestionBudget() if suggestion_budget is None else suggestion_budget,
     )
 
     visit_selection_sets(
@@ -153,6 +156,7 @@ def collect_subfields(
     return_type: GraphQLObjectType,
     field_details_list: FieldDetailsList,
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> CollectedFields:
     """Collect subfields.
 
@@ -175,6 +179,8 @@ def collect_subfields(
         hide_suggestions,
         [],
         False,
+        None,
+        SuggestionBudget() if suggestion_budget is None else suggestion_budget,
     )
     sub_grouped_field_set: dict[str, list[FieldDetails]] = defaultdict(list)
     new_defer_usages: list[DeferUsage] = []
@@ -219,6 +225,7 @@ def visit_selection_sets(
         _forbidden_directive_instances,
         _forbid_skip_and_include,
         on_selection_set,
+        suggestion_budget,
     ) = context
 
     if on_selection_set:
@@ -318,6 +325,7 @@ def visit_selection_sets(
                     variable_values,
                     fragment_variable_values,
                     hide_suggestions,
+                    suggestion_budget,
                 )
 
             visit_selection_sets(

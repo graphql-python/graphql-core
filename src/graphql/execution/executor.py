@@ -45,6 +45,7 @@ from ..pyutils import (
     AwaitableOrValue,
     Path,
     RefMap,
+    SuggestionBudget,
     Undefined,
     async_reduce,
     gather_with_cancel,
@@ -420,6 +421,8 @@ class Executor(Generic[TContext]):
             tuple[GraphQLObjectType, int], tuple[FieldDetailsList, CollectedFields]
         ] = {}
         self._stream_usages: RefMap[FieldDetailsList, StreamUsage] = RefMap()
+        # The work allowance for error suggestions is shared in the same way.
+        self._suggestion_budget = SuggestionBudget()
 
     @classmethod
     def build(  # noqa: PLR0913, PLR0917
@@ -646,6 +649,8 @@ class Executor(Generic[TContext]):
         # so sharing these caches would only keep the lists of past events alive.
         executor._relevant_sub_fields = {}  # noqa: SLF001
         executor._stream_usages = RefMap()  # noqa: SLF001
+        # An event must not find the work allowance of past events exhausted.
+        executor._suggestion_budget = SuggestionBudget()  # noqa: SLF001
         return executor
 
     def execute_operation(
@@ -725,6 +730,7 @@ class Executor(Generic[TContext]):
                     root_type,
                     operation,
                     self.hide_suggestions,
+                    suggestion_budget=self._suggestion_budget,
                 )
             except RecursionError:
                 collected_fields = None
@@ -991,6 +997,7 @@ class Executor(Generic[TContext]):
                     self.variable_values,
                     first_field_details.fragment_variable_values,
                     self.hide_suggestions,
+                    self._suggestion_budget,
                 )
                 if field_def.args or first_field_node.arguments
                 else {}
@@ -2243,6 +2250,7 @@ class Executor(Generic[TContext]):
             return_type,
             field_details_list,
             self.hide_suggestions,
+            self._suggestion_budget,
         )
         relevant_sub_fields[key] = (field_details_list, collected_fields)
         return collected_fields
