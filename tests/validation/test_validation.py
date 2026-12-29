@@ -2,6 +2,7 @@ import gc
 import sys
 import weakref
 from functools import lru_cache
+from math import inf
 from typing import List
 
 from pytest import mark, raises
@@ -327,7 +328,7 @@ def describe_validate_limits_fragment_work():
             fragment Card on QueryRoot { __typename }
             """)
         rules = [with_remaining_fragment_work(0), *specified_rules]
-        assert validate(test_schema, doc, rules) == []
+        assert validate(test_schema, doc, rules, max_fragment_reuse_work=inf) == []
 
     def charges_shared_variable_usages_across_different_fragment_groups():
         doc = parse("""

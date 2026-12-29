@@ -3,7 +3,7 @@ from inspect import isawaitable
 
 from pytest import mark, raises
 
-from graphql import graphql_sync
+from graphql import graphql, graphql_sync
 from graphql.execution import execute, execute_sync
 from graphql.language import parse
 from graphql.type import GraphQLField, GraphQLObjectType, GraphQLSchema, GraphQLString
@@ -30,6 +30,19 @@ def describe_execute_synchronously_when_possible():
             {"syncMutationField": GraphQLField(GraphQLString, resolve=_resolve_sync)},
         ),
     )
+
+    @mark.asyncio
+    async def forwards_max_fragment_reuse_work_through_graphql():
+        result = await graphql(
+            schema,
+            "{ __schema { queryType { ...Name } mutationType { ...Name } } }"
+            " fragment Name on __Type { name }",
+            max_fragment_reuse_work=0,
+        )
+        assert result == (
+            None,
+            [{"message": "Maximum fragment reuse exceeded", "locations": [(1, 1)]}],
+        )
 
     def does_not_return_an_awaitable_for_initial_errors():
         doc = "fragment Example on Query { syncField }"
@@ -123,6 +136,18 @@ def describe_execute_synchronously_when_possible():
             collect()
 
     def describe_graphql_sync():
+        def forwards_max_fragment_reuse_work_to_validation():
+            result = graphql_sync(
+                schema,
+                "{ __schema { queryType { ...Name } mutationType { ...Name } } }"
+                " fragment Name on __Type { name }",
+                max_fragment_reuse_work=0,
+            )
+            assert result == (
+                None,
+                [{"message": "Maximum fragment reuse exceeded", "locations": [(1, 1)]}],
+            )
+
         def reports_errors_raised_during_schema_validation():
             bad_schema = GraphQLSchema()
             result = graphql_sync(schema=bad_schema, source="{ __typename }")

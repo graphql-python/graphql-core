@@ -30,6 +30,7 @@ async def graphql(
     execution_context_class: Optional[Type[ExecutionContext]] = None,
     is_awaitable: Optional[Callable[[Any], bool]] = None,
     hide_suggestions: bool = False,
+    max_fragment_reuse_work: Optional[float] = None,
 ) -> ExecutionResult:
     """Execute a GraphQL operation asynchronously.
 
@@ -71,6 +72,9 @@ async def graphql(
         awaitable.
     :param hide_suggestions: Omit suggestions from validation and input coercion
         errors.
+    :param max_fragment_reuse_work: Limit per operation for
+        :class:`~graphql.validation.MaxFragmentReuseRule`. Defaults to 50,000 units.
+        Use ``math.inf`` to disable this rule. Document-wide limits still apply.
     :returns: The execution result, or the request errors if parsing or validation
         fails.
 
@@ -139,6 +143,7 @@ async def graphql(
         execution_context_class,
         is_awaitable,
         hide_suggestions,
+        max_fragment_reuse_work,
     )
 
     if isawaitable(result):
@@ -168,6 +173,7 @@ def graphql_sync(
     execution_context_class: Optional[Type[ExecutionContext]] = None,
     check_sync: bool = False,
     hide_suggestions: bool = False,
+    max_fragment_reuse_work: Optional[float] = None,
 ) -> ExecutionResult:
     """Execute a GraphQL operation synchronously.
 
@@ -201,6 +207,9 @@ def graphql_sync(
         values are returned. By default, everything is assumed to be synchronous.
     :param hide_suggestions: Omit suggestions from validation and input coercion
         errors.
+    :param max_fragment_reuse_work: Limit per operation for
+        :class:`~graphql.validation.MaxFragmentReuseRule`. Defaults to 50,000 units.
+        Use ``math.inf`` to disable this rule. Document-wide limits still apply.
     :returns: The completed execution result, or the request errors if parsing or
         validation fails.
 
@@ -254,6 +263,7 @@ def graphql_sync(
         execution_context_class,
         is_awaitable,
         hide_suggestions,
+        max_fragment_reuse_work,
     )
 
     # Assert that the execution was synchronous.
@@ -279,6 +289,7 @@ def graphql_impl(
     execution_context_class: Optional[Type[ExecutionContext]],
     is_awaitable: Optional[Callable[[Any], bool]],
     hide_suggestions: bool,
+    max_fragment_reuse_work: Optional[float],
 ) -> AwaitableOrValue[ExecutionResult]:
     """Execute a query, return asynchronously only if necessary.
 
@@ -298,7 +309,12 @@ def graphql_impl(
     # Validate
     from .validation import validate
 
-    validation_errors = validate(schema, document, hide_suggestions=hide_suggestions)
+    validation_errors = validate(
+        schema,
+        document,
+        hide_suggestions=hide_suggestions,
+        max_fragment_reuse_work=max_fragment_reuse_work,
+    )
     if validation_errors:
         return ExecutionResult(data=None, errors=validation_errors)
 

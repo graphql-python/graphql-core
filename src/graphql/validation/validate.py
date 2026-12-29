@@ -147,6 +147,7 @@ def validate(
     max_errors: Optional[int] = None,
     type_info: Optional[TypeInfo] = None,
     hide_suggestions: bool = False,
+    max_fragment_reuse_work: Optional[float] = None,
 ) -> List[GraphQLError]:
     """Implements the "Validation" section of the spec.
 
@@ -180,6 +181,10 @@ def validate(
     :param type_info: TypeInfo instance used to track traversal state during
         validation (deprecated, will be removed in v3.3).
     :param hide_suggestions: Omit suggestions from validation errors.
+    :param max_fragment_reuse_work: Work limit per operation for
+        :class:`~graphql.validation.MaxFragmentReuseRule`. The first use of each
+        fragment is free. Defaults to 50,000 units. Use ``math.inf`` to disable
+        this rule. Document-wide limits still apply.
     :returns: Validation errors, or an empty list when the document is valid.
 
     Validate with the default specified rules:
@@ -236,7 +241,12 @@ def validate(
         errors.append(error)
 
     context = ValidationContext(
-        schema, document_ast, type_info, on_error, hide_suggestions
+        schema,
+        document_ast,
+        type_info,
+        on_error,
+        hide_suggestions,
+        max_fragment_reuse_work,
     )
 
     # This uses a specialized visitor which runs multiple visitors in parallel,

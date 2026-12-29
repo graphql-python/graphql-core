@@ -424,6 +424,8 @@ class ValidationContext(ASTValidationContext):
     :param type_info: TypeInfo instance used to track traversal state.
     :param on_error: Callback invoked for each validation error.
     :param hide_suggestions: Omit suggestions from error messages.
+    :param max_fragment_reuse_work: The maximum work allowed for repeated fragment
+        expansions in one operation. Defaults to 50,000 units.
 
     >>> from graphql import GraphQLError, TypeInfo, build_schema, parse
     >>> from graphql.validation import ValidationContext
@@ -457,9 +459,13 @@ class ValidationContext(ASTValidationContext):
         type_info: TypeInfo,
         on_error: Callable[[GraphQLError], None],
         hide_suggestions: bool = False,
+        max_fragment_reuse_work: Optional[float] = None,
     ) -> None:
         super().__init__(ast, on_error)
         self._hide_suggestions = hide_suggestions
+        self._max_fragment_reuse_work = (
+            50_000 if max_fragment_reuse_work is None else max_fragment_reuse_work
+        )
         self.schema = schema
         self._type_info = type_info
         self._variable_usages = {}
@@ -470,6 +476,11 @@ class ValidationContext(ASTValidationContext):
     def hide_suggestions(self) -> bool:
         """Whether suggestions should be omitted from validation errors."""
         return self._hide_suggestions
+
+    @property
+    def max_fragment_reuse_work(self) -> float:
+        """The maximum work allowed for repeated fragment expansions per operation."""
+        return self._max_fragment_reuse_work
 
     def get_variable_usages(self, node: NodeWithSelectionSet) -> List[VariableUsage]:
         """Get variable usages found directly within the given node.

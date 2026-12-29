@@ -443,6 +443,7 @@ from .validation import (
     NoDeprecatedCustomRule,
     NoSchemaIntrospectionCustomRule,
     # Recommended validation rules
+    MaxFragmentReuseRule,
     MaxIntrospectionDepthRule,
 )
 
@@ -775,6 +776,7 @@ __all__ = [
     "PossibleTypeExtensionsRule",
     "NoDeprecatedCustomRule",
     "NoSchemaIntrospectionCustomRule",
+    "MaxFragmentReuseRule",
     "MaxIntrospectionDepthRule",
     "GraphQLError",
     "GraphQLErrorExtensions",
