@@ -298,7 +298,10 @@ class PendingList:
     def finish(self) -> bool:
         """Unregister the list, return whether it was still registered."""
         pending_lists = self.executor.pending_lists
-        return pending_lists is not None and pending_lists.pop(self, True) is None
+        if not pending_lists or self not in pending_lists:
+            return False
+        del pending_lists[self]
+        return True
 
     def stop(self, error: BaseException) -> None:
         """Stop the list with the given error and close its iterator.
@@ -2608,6 +2611,29 @@ def invalid_return_type_error(
 def is_unstarted_coroutine(value: Any) -> TypeGuard[CoroutineType]:
     """Check whether the value is a coroutine that has not made its first step."""
     return isinstance(value, CoroutineType) and getcoroutinestate(value) == CORO_CREATED
+
+
+def cancel_aborted(future: Future[Any]) -> None:
+    """Cancel the future of an execution that is also aborted.
+
+    If the task was cancelled before its first step, the coroutines held by it would
+    never be awaited. After it has been started, it notices that the execution has been
+    aborted and closes them. Every nested task needs one more iteration of the event
+    loop for this, so that a few iterations are granted before it is cancelled.
+    """
+    get_coro = getattr(future, "get_coro", None)
+    if get_coro is None or not is_unstarted_coroutine(get_coro()):
+        future.cancel()
+        return
+
+    def cancel_later(remaining_iterations: int) -> None:
+        if remaining_iterations:
+            loop.call_soon(cancel_later, remaining_iterations - 1)
+        else:
+            future.cancel()
+
+    loop = future.get_loop()
+    loop.call_soon(cancel_later, 10)
 
 
 def discard_awaitable(awaitable: Awaitable[Any]) -> None:

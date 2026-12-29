@@ -6,7 +6,7 @@ from asyncio import CancelledError, ensure_future
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from ...pyutils.is_awaitable import is_awaitable
-from .stream_item_queue import cancel_aborted
+from ..executor import cancel_aborted
 
 if TYPE_CHECKING:
     from asyncio import Future

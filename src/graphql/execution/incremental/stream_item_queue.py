@@ -19,7 +19,7 @@ from asyncio import (
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...pyutils.is_awaitable import is_awaitable
-from ..executor import is_unstarted_coroutine
+from ..executor import cancel_aborted
 
 if TYPE_CHECKING:
     from asyncio import Task
@@ -46,29 +46,6 @@ class _ErrorEntry(NamedTuple):
     """An entry marking the failure of the stream."""
 
     error: BaseException
-
-
-def cancel_aborted(future: Future[Any]) -> None:
-    """Cancel the future of an execution that is also aborted.
-
-    If the task was cancelled before its first step, the coroutines held by it would
-    never be awaited. After it has been started, it notices that the execution has been
-    aborted and closes them. Every nested task needs one more iteration of the event
-    loop for this, so that a few iterations are granted before it is cancelled.
-    """
-    get_coro = getattr(future, "get_coro", None)
-    if get_coro is None or not is_unstarted_coroutine(get_coro()):
-        future.cancel()
-        return
-
-    def cancel_later(remaining_iterations: int) -> None:
-        if remaining_iterations:
-            loop.call_soon(cancel_later, remaining_iterations - 1)
-        else:
-            future.cancel()
-
-    loop = future.get_loop()
-    loop.call_soon(cancel_later, 10)
 
 
 class StreamItemQueue:
@@ -180,6 +157,10 @@ class StreamItemQueue:
         except CancelledError:
             self._discard_entry(entry, None)
             raise
+        if self._discarded:
+            # the item was completed although it has been cancelled
+            self._discard_entry(entry, None)
+            return
         self._entries.put_nowait(entry)
 
     def _forget_future(self, future: Future[WorkResult]) -> None:
@@ -314,6 +295,8 @@ class StreamItemQueue:
         """Cancel all pending item futures and abort the work belonging to them."""
         pending_futures, self._pending_futures = self._pending_futures, {}
         for future, abort in pending_futures.items():
+            if future.done():
+                continue  # has just been completed and can still be delivered
             cancel_aborted(future)
             self._discarded_futures.add(future)
             self._discarded_work.append(future)

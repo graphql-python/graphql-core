@@ -526,3 +526,35 @@ def describe_stream_item_queue():
             assert exc_info.value is failure
             assert reasons
             assert set(reasons) == {failure}
+
+        async def delivers_items_completed_just_before_the_source_fails():
+            reasons, abort = _abort_spy()
+            failure = RuntimeError("source failed")
+            item: Future[WorkResult] = Future()
+
+            async def produce(queue: StreamItemQueue) -> None:
+                await queue.push(item, abort)
+                item.set_result(WorkResult(1))
+                raise failure
+
+            batches = StreamItemQueue(produce).batches()
+            assert await wait_for(anext(batches), 1) == [WorkResult(1)]
+            with pytest.raises(RuntimeError) as exc_info:
+                await wait_for(anext(batches), 1)
+            assert exc_info.value is failure
+            assert reasons == []
+
+        async def aborts_the_work_of_a_result_that_is_pushed_after_the_abort():
+            reasons, abort = _abort_spy()
+
+            async def produce(queue: StreamItemQueue) -> None:
+                with suppress(CancelledError):
+                    await Event().wait()
+                await queue.push(WorkResult(1), abort)
+
+            queue = StreamItemQueue(produce, eager=True)
+            await sleep(0)
+            cleanup = queue.abort()
+            assert cleanup is not None
+            await wait_for(cleanup, 1)
+            assert reasons == [None]
