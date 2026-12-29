@@ -249,7 +249,9 @@ def print_enum(type_: GraphQLEnumType) -> str:
 
 def print_input_object(type_: GraphQLInputObjectType) -> str:
     fields = [
-        print_description(field, "  ", not i) + "  " + print_input_value(name, field)
+        print_description(field, "  ", not i)
+        + "  "
+        + print_input_value(name, field, f"{type_.name}.{name}")
         for i, (name, field) in enumerate(type_.fields.items())
     ]
     return (
@@ -264,7 +266,7 @@ def print_fields(type_: Union[GraphQLObjectType, GraphQLInterfaceType]) -> str:
     fields = [
         print_description(field, "  ", not i)
         + f"  {name}"
-        + print_args(field.args, "  ")
+        + print_args(field.args, "  ", f"{type_.name}.{name}")
         + f": {field.type}"
         + print_deprecated(field.deprecation_reason)
         for i, (name, field) in enumerate(type_.fields.items())
@@ -276,32 +278,47 @@ def print_block(items: List[str]) -> str:
     return " {\n" + "\n".join(items) + "\n}" if items else ""
 
 
-def print_args(args: Dict[str, GraphQLArgument], indentation: str = "") -> str:
+def print_args(
+    args: Dict[str, GraphQLArgument],
+    indentation: str = "",
+    coordinate: Optional[str] = None,
+) -> str:
     if not args:
         return ""
 
+    printed_args = {
+        name: print_input_value(
+            name, arg, f"{coordinate}({name}:)" if coordinate else None
+        )
+        for name, arg in args.items()
+    }
+
     # If every arg does not have a description, print them on one line.
     if not any(arg.description for arg in args.values()):
-        return (
-            "("
-            + ", ".join(print_input_value(name, arg) for name, arg in args.items())
-            + ")"
-        )
+        return "(" + ", ".join(printed_args.values()) + ")"
 
     return (
         "(\n"
         + "\n".join(
             print_description(arg, f"  {indentation}", not i)
             + f"  {indentation}"
-            + print_input_value(name, arg)
+            + printed_args[name]
             for i, (name, arg) in enumerate(args.items())
         )
         + f"\n{indentation})"
     )
 
 
-def print_input_value(name: str, arg: GraphQLArgument) -> str:
-    default_ast = ast_from_value(arg.default_value, arg.type)
+def print_input_value(
+    name: str, arg: GraphQLArgument, coordinate: Optional[str] = None
+) -> str:
+    try:
+        default_ast = ast_from_value(arg.default_value, arg.type)
+    except Exception as error:
+        raise TypeError(
+            f"Cannot convert default value for '{coordinate or name}'"
+            f" to a literal of type '{arg.type}'."
+        ) from error
     arg_decl = f"{name}: {arg.type}"
     if default_ast:
         arg_decl += f" = {print_ast(default_ast)}"
@@ -312,7 +329,7 @@ def print_directive(directive: GraphQLDirective) -> str:
     return (
         print_description(directive)
         + f"directive @{directive.name}"
-        + print_args(directive.args)
+        + print_args(directive.args, coordinate=f"@{directive.name}")
         + print_deprecated(directive.deprecation_reason)
         + (" repeatable" if directive.is_repeatable else "")
         + " on "

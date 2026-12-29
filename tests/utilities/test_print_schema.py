@@ -1,5 +1,7 @@
 from typing import Any, Dict, cast
 
+from pytest import raises
+
 from graphql.language import DirectiveLocation
 from graphql.type import (
     GraphQLArgument,
@@ -26,6 +28,7 @@ from graphql.utilities import (
     print_schema,
     print_value,
 )
+from graphql.utilities.print_schema import print_args, print_directive
 
 from ..utils import dedent
 
@@ -181,6 +184,65 @@ def describe_type_system_printer():
               singleField(argOne: Int!): String
             }
             """)
+
+    def identifies_an_argument_whose_default_cannot_be_printed():
+        custom = GraphQLScalarType("Custom")
+        schema = build_single_field_schema(
+            GraphQLField(
+                GraphQLString,
+                args={"filter": GraphQLArgument(custom, default_value=object())},
+            )
+        )
+
+        with raises(TypeError) as exc_info:
+            print_schema(schema)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Query.singleField(filter:)'"
+            " to a literal of type 'Custom'."
+        )
+        assert str(exc_info.value.__cause__) == (
+            "Cannot convert value to AST: <object instance>."
+        )
+
+    def identifies_an_argument_when_serializing_its_default_fails():
+        error = RuntimeError("Cannot serialize")
+
+        def serialize(_value: Any) -> Any:
+            raise error
+
+        custom = GraphQLScalarType("Custom", serialize=serialize)
+        args = {
+            "filter": GraphQLArgument(custom, default_value=1, description="A filter")
+        }
+        schema = build_single_field_schema(GraphQLField(GraphQLString, args=args))
+
+        with raises(TypeError) as exc_info:
+            print_schema(schema)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Query.singleField(filter:)'"
+            " to a literal of type 'Custom'."
+        )
+        assert exc_info.value.__cause__ is error
+
+        # the position of the arguments does not need to be passed
+        with raises(TypeError) as exc_info:
+            print_args(args)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'filter' to a literal of type 'Custom'."
+        )
+
+    def omits_a_default_without_a_literal_form():
+        schema = build_single_field_schema(
+            GraphQLField(
+                GraphQLString,
+                args={
+                    "limit": GraphQLArgument(
+                        GraphQLNonNull(GraphQLInt), default_value=None
+                    )
+                },
+            )
+        )
+        assert "singleField(limit: Int!): String" in print_schema(schema)
 
     def prints_string_field_with_multiple_args():
         schema = build_single_field_schema(
@@ -472,6 +534,41 @@ def describe_type_system_printer():
               int: Int
             }
             """)
+
+    def identifies_an_input_field_whose_default_cannot_be_printed():
+        input_type = GraphQLInputObjectType(
+            "Filter",
+            {
+                "limit": GraphQLInputField(
+                    GraphQLScalarType("Custom"), default_value=object()
+                )
+            },
+        )
+
+        with raises(TypeError) as exc_info:
+            print_schema(GraphQLSchema(types=[input_type]))
+        assert str(exc_info.value) == (
+            "Cannot convert default value for 'Filter.limit'"
+            " to a literal of type 'Custom'."
+        )
+
+    def identifies_a_directive_argument_whose_default_cannot_be_printed():
+        directive = GraphQLDirective(
+            "custom",
+            [DirectiveLocation.FIELD],
+            {
+                "first": GraphQLArgument(
+                    GraphQLScalarType("Custom"), default_value=object()
+                )
+            },
+        )
+
+        with raises(TypeError) as exc_info:
+            print_directive(directive)
+        assert str(exc_info.value) == (
+            "Cannot convert default value for '@custom(first:)'"
+            " to a literal of type 'Custom'."
+        )
 
     def prints_custom_scalar():
         odd_type = GraphQLScalarType(name="Odd")
