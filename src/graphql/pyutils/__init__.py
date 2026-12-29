@@ -28,6 +28,7 @@ from .is_awaitable import is_awaitable, is_async_iterable
 from .is_iterable import is_collection, is_iterable
 from .natural_compare import natural_comparison_key
 from .awaitable_or_value import AwaitableOrValue
+from .suggestion_budget import SuggestionBudget, with_suggestion_budget
 from .suggestion_list import suggestion_list
 from .frozen_error import FrozenError
 from .merge_kwargs import merge_kwargs
@@ -52,6 +53,7 @@ __all__ = [
     "SetMap",
     "SimplePubSub",
     "SimplePubSubIterator",
+    "SuggestionBudget",
     "Undefined",
     "UndefinedType",
     "and_list",
@@ -77,4 +79,5 @@ __all__ = [
     "suggestion_list",
     "truncate_string",
     "unregister_description",
+    "with_suggestion_budget",
 ]

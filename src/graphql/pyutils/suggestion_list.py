@@ -2,38 +2,64 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from functools import cmp_to_key
 from typing import TYPE_CHECKING
 
 from .natural_compare import natural_comparison_key
+from .suggestion_budget import SuggestionBudget, with_suggestion_budget
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
 __all__ = ["suggestion_list"]
 
+# GraphQL.js counts characters in this number of buckets. Python counts them exactly,
+# but the work is measured in the same way.
+CHARACTER_BUCKETS = 32
 
-def suggestion_list(input_: str, options: Iterable[str]) -> list[str]:
+
+def suggestion_list(
+    input_: str, options: Iterable[str], budget: SuggestionBudget | None = None
+) -> list[str]:
     """Get list with suggestions for a given input.
 
     Given an invalid input string and list of valid options, returns a filtered list
     of valid options sorted based on their similarity with the input.
+
+    The list is empty if the given budget runs out before it is complete.
     """
-    options_by_distance = {}
+    if budget is None:
+        budget = SuggestionBudget()
+    return with_suggestion_budget(
+        budget, lambda: ranked_suggestions(input_, options, budget)
+    )
+
+
+def ranked_suggestions(
+    input_: str, options: Iterable[str], budget: SuggestionBudget
+) -> list[str]:
+    """Get the suggestions for a given input, spending from the given budget."""
+    budget.spend(1)
+    options_by_distance: dict[str, int] = {}
     lexical_distance = LexicalDistance(input_)
 
     threshold = int(len(input_) * 0.4) + 1
     for option in options:
-        distance = lexical_distance.measure(option, threshold)
+        budget.spend(1 + len(option))
+        distance = lexical_distance.measure(option, threshold, budget)
         if distance is not None:
             options_by_distance[option] = distance
 
-    return sorted(
-        options_by_distance,
-        key=lambda option: (
-            options_by_distance.get(option, 0),
-            natural_comparison_key(option),
-        ),
-    )
+    def compare(a: str, b: str) -> int:
+        distance_diff = options_by_distance[a] - options_by_distance[b]
+        budget.spend(1 if distance_diff else 1 + len(a) + len(b))
+        if distance_diff:
+            return distance_diff
+        key_a, key_b = natural_comparison_key(a), natural_comparison_key(b)
+        return (key_a > key_b) - (key_a < key_b)
+
+    return sorted(options_by_distance, key=cmp_to_key(compare))
 
 
 class LexicalDistance:
@@ -49,15 +75,19 @@ class LexicalDistance:
     _input: str
     _input_lower_case: str | None
     _input_list: list[int] | None
+    _input_counts: Counter[str] | None
     _rows: list[list[int]]
 
     def __init__(self, input_: str) -> None:
         self._input = input_
         self._input_lower_case = None
         self._input_list = None
+        self._input_counts = None
         self._rows = [[], [], []]
 
-    def measure(self, option: str, threshold: int) -> int | None:
+    def measure(
+        self, option: str, threshold: int, budget: SuggestionBudget
+    ) -> int | None:
         input_ = self._input
         if input_ == option:
             return 0
@@ -70,6 +100,7 @@ class LexicalDistance:
 
         input_lower_case = self._input_lower_case
         if input_lower_case is None:
+            budget.spend(len(input_))
             input_lower_case = self._input_lower_case = input_.lower()
         # Any case change counts as a single edit
         if input_lower_case == option_lower_case:
@@ -80,6 +111,16 @@ class LexicalDistance:
         if abs(len(input_lower_case) - len(option_lower_case)) > threshold:
             return None
 
+        # For small matrices, skip the character count check. Counting the characters
+        # can cost more than computing the edit distance directly.
+        if len(input_lower_case) * len(
+            option_lower_case
+        ) > CHARACTER_BUCKETS and not self.has_enough_matching_characters(
+            input_lower_case, option_lower_case, threshold, budget
+        ):
+            return None
+
+        budget.spend(min(len(input_lower_case), len(option_lower_case)) + 1)
         input_list = self._input_list
         if input_list is None:
             input_list = self._input_list = list(map(ord, input_lower_case))
@@ -98,6 +139,7 @@ class LexicalDistance:
             rows[0][j] = j
 
         for i in range(1, a_len + 1):
+            budget.spend(b_len + 1)
             up_row = rows[(i - 1) % 3]
             current_row = rows[i % 3]
 
@@ -128,3 +170,19 @@ class LexicalDistance:
 
         distance = rows[a_len % 3][b_len]
         return distance if distance <= threshold else None
+
+    def has_enough_matching_characters(
+        self, input_: str, option: str, threshold: int, budget: SuggestionBudget
+    ) -> bool:
+        """Check whether the number of unmatched characters is within the threshold."""
+        input_counts = self._input_counts
+        if input_counts is None:
+            budget.spend(2 * CHARACTER_BUCKETS + len(input_))
+            input_counts = self._input_counts = Counter(input_)
+
+        budget.spend(CHARACTER_BUCKETS + len(option))
+        # The excess input length requires deletions. Each unmatched option
+        # character requires another edit, and transpositions preserve counts.
+        unmatched = Counter(option) - input_counts
+        min_edits = max(0, len(input_) - len(option)) + sum(unmatched.values())
+        return min_edits <= threshold
