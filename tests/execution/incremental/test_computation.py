@@ -108,6 +108,21 @@ def describe_computation():
             computation.result()
         assert run_spy.call_count == 1
 
+    def runs_a_function_only_once_that_raises_a_cancelled_error():
+        calls = 0
+
+        def fn() -> int:
+            nonlocal calls
+            calls += 1
+            raise CancelledError
+
+        computation = Computation(fn)
+        computation.prime()
+        for _ in range(2):
+            with pytest.raises(CancelledError):
+                computation.result()
+        assert calls == 1
+
     def raises_a_sync_error_again_with_its_original_traceback():
         def run() -> None:
             raise RuntimeError("failure")

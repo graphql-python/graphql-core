@@ -82,7 +82,7 @@ class Computation(Generic[T]):
         self._started = True
         try:
             result = self._fn()
-        except Exception as reason:
+        except (Exception, CancelledError) as reason:
             if self._status is None:
                 self._reject(reason)
             return
