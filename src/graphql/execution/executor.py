@@ -9,6 +9,7 @@ from asyncio import (
     gather,
     get_running_loop,
     iscoroutine,
+    isfuture,
     wait,
 )
 from collections.abc import (
@@ -23,6 +24,8 @@ from collections.abc import (
 )
 from contextlib import suppress
 from copy import copy
+from inspect import CORO_CREATED, getcoroutinestate
+from types import CoroutineType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -350,6 +353,9 @@ class Executor(Generic[TContext]):
 
     middleware_manager: MiddlewareManager | None
     """The manager for the middleware that wraps the field resolvers, if any."""
+
+    tracked_awaitables: list[Any] | None = None
+    """The awaitables to discard if a synchronous execution fails, if tracked."""
 
     error_propagation: bool
     """Whether execution should use error propagation."""
@@ -769,9 +775,12 @@ class Executor(Generic[TContext]):
                         raise
                     return self.build_response(data)
 
+                awaitable_result = await_result()
                 if abort_signal is None:
-                    return await_result()
-                return self.with_aborted_execution_error(await_result())
+                    return awaitable_result
+                if self.tracked_awaitables is not None:
+                    self.tracked_awaitables.append(awaitable_result)
+                return self.with_aborted_execution_error(awaitable_result)
 
             data = cast("dict[str, Any]", result)
 
@@ -883,7 +892,7 @@ class Executor(Generic[TContext]):
             results[response_name] = result
             return results
 
-        return async_reduce(reducer, grouped_field_set.items(), {})
+        return async_reduce(reducer, grouped_field_set.items(), {}, is_awaitable)
 
     def execute_fields(
         self,
@@ -1353,6 +1362,35 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
+
+    def track_awaitables(self) -> None:
+        """Track the awaitables found during execution.
+
+        An execution that must be synchronous can thus discard them when it fails.
+
+        :meta private:
+        """
+        is_awaitable = self.is_awaitable
+        awaitables = self.tracked_awaitables = []
+
+        def track_awaitable(value: Any) -> TypeGuard[Awaitable]:
+            if not is_awaitable(value):
+                return False
+            awaitables.append(value)
+            return True
+
+        self.is_awaitable = track_awaitable
+
+    def discard_tracked_awaitables(self) -> None:
+        """Discard all tracked awaitables that have not been awaited.
+
+        Coroutines hold the coroutines they are waiting for, but these are not closed
+        together with them, which would cause "was never awaited" warnings.
+
+        :meta private:
+        """
+        for awaitable in self.tracked_awaitables or ():
+            discard_awaitable(awaitable)
 
     def track_incremental_future(self, future: Future[Any]) -> None:
         """Register a pending future belonging to incremental work.
@@ -1887,6 +1925,11 @@ class Executor(Generic[TContext]):
         if not awaitable_indices:
             return completed_results
 
+        if self.tracked_awaitables is not None:
+            self.tracked_awaitables.extend(
+                completed_results[index] for index in awaitable_indices
+            )
+
         async def get_completed_results() -> list[Any]:
             if len(awaitable_indices) == 1:
                 # If there is only one index, avoid the overhead of parallelization.
@@ -2269,6 +2312,28 @@ def invalid_return_type_error(
         f"Expected value of type '{return_type}' but got: {inspect(result)}.",
         to_nodes(field_details_list),
     )
+
+
+def is_unstarted_coroutine(value: Any) -> TypeGuard[CoroutineType]:
+    """Check whether the value is a coroutine that has not made its first step."""
+    return isinstance(value, CoroutineType) and getcoroutinestate(value) == CORO_CREATED
+
+
+def discard_awaitable(awaitable: Awaitable[Any]) -> None:
+    """Discard an awaitable that will not be awaited, without causing warnings.
+
+    Closes a coroutine that has not been started, and observes the outcome of a future.
+    """
+    if isfuture(awaitable):
+        awaitable.add_done_callback(observe_future)
+    elif is_unstarted_coroutine(awaitable):
+        awaitable.close()
+
+
+def observe_future(future: Future[Any]) -> None:
+    """Retrieve the exception of a discarded future."""
+    if not future.cancelled():
+        future.exception()
 
 
 def collect_iterator_awaitables(

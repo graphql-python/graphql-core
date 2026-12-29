@@ -1,3 +1,4 @@
+from asyncio import Event, get_running_loop, wait_for
 from inspect import isasyncgen
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from graphql.execution import (
     Executor,
     execute,
+    execute_sync,
     experimental_execute_incrementally,
     subscribe,
 )
@@ -98,6 +100,34 @@ def describe_customize_execution():
             {"foo": "bar"},
             None,
         )
+
+    async def uses_a_custom_executor_class_for_synchronous_execution():
+        schema = GraphQLSchema(
+            GraphQLObjectType("Query", {"foo": GraphQLField(GraphQLString)})
+        )
+        cleaned_up = Event()
+
+        class TestExecutor(Executor):
+            async def abort(self, reason=None):
+                assert str(reason).endswith("failed to complete synchronously.")
+                cleaned_up.set()
+
+        assert execute_sync(
+            schema, parse("{ foo }"), {"foo": "bar"}, executor_class=TestExecutor
+        ) == ({"foo": "bar"}, None)
+
+        future = get_running_loop().create_future()
+        with pytest.raises(RuntimeError, match="failed to complete synchronously"):
+            execute_sync(
+                schema,
+                parse("{ foo }"),
+                {"foo": future},
+                executor_class=TestExecutor,
+                check_sync=True,
+            )
+        await wait_for(cleaned_up.wait(), 1)
+        # only coroutines are closed, not other awaitables that are already running
+        assert not future.cancelled()
 
 
 def describe_customize_subscription():

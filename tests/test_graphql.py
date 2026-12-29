@@ -1,4 +1,4 @@
-from asyncio import sleep
+from asyncio import get_running_loop, sleep
 
 import pytest
 
@@ -397,6 +397,37 @@ def describe_graphql_sync():
             with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
                 graphql_sync(schema, "{ syncField }", harness=harness)
             await sleep(0)
+
+    def observes_an_asynchronous_custom_executor_result():
+        async def custom_execute(*_args, **_kwargs):  # pragma: no cover
+            raise RuntimeError("execution failed")
+
+        harness = default_harness._replace(execute=custom_execute)
+        with no_leftovers(), pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+            graphql_sync(schema, "{ syncField }", harness=harness)
+
+    async def observes_failed_futures_returned_by_a_custom_harness():
+        def fail(*_args, **_kwargs):
+            future = get_running_loop().create_future()
+            future.set_exception(RuntimeError("stage failed"))
+            return future
+
+        with no_leftovers():
+            for stage in ("parse", "validate", "execute"):
+                harness = default_harness._replace(**{stage: fail})
+                with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+                    graphql_sync(schema, "{ syncField }", harness=harness)
+            await sleep(0)
+
+    def stops_when_a_custom_harness_returns_a_custom_awaitable():
+        class CustomAwaitable:
+            def __await__(self):  # pragma: no cover
+                raise AssertionError("must not be awaited")
+                yield
+
+        harness = default_harness._replace(parse=lambda *_a, **_k: CustomAwaitable())
+        with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+            graphql_sync(schema, "{ syncField }", harness=harness)
 
     async def throws_for_asynchronous_execution():
         # Unlike graphql-js, graphql_sync only detects asynchronous execution when

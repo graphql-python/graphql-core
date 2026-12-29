@@ -1,7 +1,22 @@
+from asyncio import get_running_loop, sleep
+from inspect import CORO_CLOSED, getcoroutinestate, iscoroutine
+from typing import Any
+
 import pytest
 
-from graphql import graphql_sync
-from graphql.execution import execute, execute_sync
+from graphql import (
+    AbortController,
+    GraphQLError,
+    build_schema,
+    graphql_sync,
+    print_schema,
+)
+from graphql.execution import (
+    AsyncWorkFinishedInfo,
+    ExecutionHooks,
+    execute,
+    execute_sync,
+)
 from graphql.language import parse
 from graphql.pyutils import is_awaitable
 from graphql.type import (
@@ -9,16 +24,57 @@ from graphql.type import (
     GraphQLList,
     GraphQLObjectType,
     GraphQLSchema,
+    GraphQLStreamDirective,
     GraphQLString,
+    assert_object_type,
 )
 from graphql.validation import validate
 
-from ..fixtures import cleanup
+from ..fixtures import cleanup, no_leftovers
 
 pytestmark = [
     pytest.mark.anyio,
     pytest.mark.filterwarnings("ignore:coroutine .* was never awaited:RuntimeWarning"),
 ]
+
+
+NOT_SYNCHRONOUS = r"^GraphQL execution failed to complete synchronously\.$"
+
+
+def expect_pending_mutation_aborted(execute_synchronously, **kwargs):
+    coroutines = []
+
+    async def first():  # pragma: no cover
+        return "done"
+
+    def resolve_first(_info):
+        coroutines.append(first())
+        return coroutines[0]
+
+    def resolve_second(_info):  # pragma: no cover
+        raise AssertionError("must not be called")
+
+    with no_leftovers():
+        with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+            execute_synchronously(
+                build_schema(
+                    """
+                    type Query { noop: String }
+                    type Mutation { first: String second: String third: String }
+                    """
+                ),
+                root_value={
+                    "first": resolve_first,
+                    "second": resolve_second,
+                    "third": resolve_second,
+                },
+                check_sync=True,
+                **kwargs,
+            )
+        assert [getcoroutinestate(coroutine) for coroutine in coroutines] == [
+            CORO_CLOSED
+        ]
+        coroutines.clear()
 
 
 def describe_execute_synchronously_when_possible():
@@ -94,6 +150,141 @@ def describe_execute_synchronously_when_possible():
             {"syncField": "rootValue", "asyncField": "rootValue"},
             None,
         )
+
+    def describe_aborting_an_asynchronous_mutation_during_synchronous_execution():
+        source = "mutation { first second third }"
+
+        def aborts_pending_work_before_execute_sync_raises():
+            finished: list[AsyncWorkFinishedInfo] = []
+            expect_pending_mutation_aborted(
+                execute_sync,
+                document=parse(source),
+                hooks=ExecutionHooks(async_work_finished=finished.append),
+            )
+            assert len(finished) == 1
+
+        async def aborts_pending_work_before_execute_sync_raises_in_event_loop():
+            finished: list[AsyncWorkFinishedInfo] = []
+            expect_pending_mutation_aborted(
+                execute_sync,
+                document=parse(source),
+                hooks=ExecutionHooks(async_work_finished=finished.append),
+            )
+            assert len(finished) == 1
+
+        def aborts_pending_work_before_graphql_sync_raises():
+            expect_pending_mutation_aborted(graphql_sync, source=source)
+
+    def describe_closing_all_coroutines_when_execution_is_not_synchronous():
+        nested_schema = build_schema(
+            """
+            interface Named { name: String }
+
+            type Person implements Named {
+              name: String
+              names: [String]
+              friends: [Named]
+              matrix: [[String]]
+            }
+
+            type Query { person: Person named: Named people: [Person] }
+            """
+        )
+
+        async def _is_type_of(_value, _info):  # pragma: no cover
+            return True
+
+        person_type = assert_object_type(nested_schema.type_map["Person"])
+        person_type.is_type_of = _is_type_of
+
+        document = parse(
+            """
+            {
+              person { ...PersonFragment friends { ...PersonFragment } }
+              named { ...PersonFragment }
+              people { ...PersonFragment }
+            }
+
+            fragment PersonFragment on Person { name names matrix }
+            """
+        )
+
+        async def _value(_info=None):  # pragma: no cover
+            return "value"
+
+        def _person(depth=1):
+            result: dict[str, Any] = {
+                "name": _value,
+                "names": lambda _info: ["sync", _value(), _value()],
+                "matrix": lambda _info: [[_value()], ["sync", _value()]],
+            }
+            if depth:
+                result["friends"] = [_person(depth - 1), _person(depth - 1)]
+            return result
+
+        root_value = {"person": _person(), "named": _person(), "people": [_person()]}
+
+        def _expect_everything_closed(schema, **kwargs):
+            with (
+                no_leftovers(),
+                pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS),
+            ):
+                execute_sync(schema, document, root_value, check_sync=True, **kwargs)
+
+        def without_event_loop():
+            _expect_everything_closed(nested_schema)
+
+        async def with_event_loop():
+            _expect_everything_closed(nested_schema)
+
+        def with_abort_signal():
+            _expect_everything_closed(
+                nested_schema, abort_signal=AbortController().signal
+            )
+
+        def with_custom_predicate():
+            check_sync: Any = iscoroutine
+            with (
+                no_leftovers(),
+                pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS),
+            ):
+                execute_sync(nested_schema, document, root_value, check_sync=check_sync)
+
+        async def observes_futures_without_cancelling_them():
+            loop = get_running_loop()
+            failed, cancelled, pending = (loop.create_future() for _ in range(3))
+            root_value = {"person": failed, "named": cancelled, "people": pending}
+            failed.set_exception(RuntimeError("resolver failed"))
+            cancelled.cancel()
+            with no_leftovers():
+                with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+                    execute_sync(nested_schema, document, root_value, check_sync=True)
+                assert not pending.done()
+                pending.set_exception(RuntimeError("late failure"))
+                await sleep(0)
+                root_value.clear()
+                del failed, cancelled, pending
+
+        def with_synchronous_type_checks():
+            sync_schema = build_schema(print_schema(nested_schema))
+            person_type = assert_object_type(sync_schema.type_map["Person"])
+            person_type.is_type_of = lambda *_args: True
+            _expect_everything_closed(sync_schema)
+
+    def preserves_the_schema_policy_of_each_synchronous_entry_point():
+        stream_schema = GraphQLSchema(
+            schema.query_type, directives=[GraphQLStreamDirective]
+        )
+        source = "{ syncField }"
+        assert execute_sync(stream_schema, parse(source), "ok") == (
+            {"syncField": "ok"},
+            None,
+        )
+        with pytest.raises(
+            GraphQLError,
+            match="The provided schema unexpectedly contains experimental directives",
+        ):
+            graphql_sync(stream_schema, source)
 
     def describe_execute_sync():
         def does_not_return_an_awaitable_for_sync_execution():

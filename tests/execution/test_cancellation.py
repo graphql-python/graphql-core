@@ -34,11 +34,14 @@ from graphql.execution import (
     ExecutionHooks,
     ExperimentalIncrementalExecutionResults,
     execute,
+    execute_sync,
     experimental_execute_incrementally,
     subscribe,
 )
 from graphql.language import parse
 from graphql.pyutils import AbortController, AbortError, is_awaitable
+
+from ..fixtures import no_leftovers
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -535,6 +538,55 @@ def describe_execute_cancellation():
         # closing the exposed subsequent results stream cleans up incremental work
         with pytest.raises(RuntimeError, match="Custom abort error"):
             await anext(result.subsequent_results)
+
+    async def finishes_a_stream_discarded_with_pending_initial_result_of_execute_sync():
+        async def item() -> str:
+            settled.append("item")
+            return "item"
+
+        async def blocker(_info) -> str:
+            return "done"  # pragma: no cover
+
+        settled: list[str] = []
+        finished = Event()
+        with no_leftovers():
+            with pytest.raises(RuntimeError, match="failed to complete synchronously"):
+                execute_sync(
+                    schema,
+                    parse("{ todo { items @stream } blocker }"),
+                    {"todo": {"items": [item()]}, "blocker": blocker},
+                    hooks=ExecutionHooks(
+                        async_work_finished=lambda _info: finished.set()
+                    ),
+                    check_sync=True,
+                )
+            await wait_for(finished.wait(), 1)
+        assert settled == ["item"]
+
+    async def preserves_a_caller_abort_and_partial_incremental_result_in_execute_sync():
+        controller = AbortController()
+        reason = RuntimeError("caller stopped")
+
+        def aborter(_info) -> str:
+            controller.abort(reason)
+            return "done"
+
+        with pytest.raises(AbortedGraphQLExecutionError) as exc_info:
+            execute_sync(
+                schema,
+                parse("{ todo { items @stream } aborter }"),
+                {"todo": {"items": ["item"]}, "aborter": aborter},
+                abort_signal=controller.signal,
+            )
+        assert exc_info.value.__cause__ is reason
+        aborted_result = exc_info.value.aborted_result
+        assert isinstance(aborted_result, ExperimentalIncrementalExecutionResults)
+        assert aborted_result.initial_result.formatted == {
+            "data": {"todo": {"items": []}, "aborter": "done"},
+            "pending": [{"id": "0", "path": ["todo", "items"]}],
+            "hasNext": True,
+        }
+        await aborted_result.subsequent_results.aclose()
 
     async def does_not_wrap_aborts_after_the_initial_result():
         abort_controller = AbortController()

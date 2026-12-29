@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from graphql import build_schema, graphql_sync
 from graphql.error import GraphQLError
 from graphql.execution import (
     AbortedGraphQLExecutionError,
@@ -23,6 +24,7 @@ from graphql.execution import (
     ExperimentalIncrementalExecutionResults,
     IncrementalStreamResult,
     execute,
+    execute_sync,
     experimental_execute_incrementally,
 )
 from graphql.execution.incremental import ItemStream, StreamItemQueue
@@ -37,6 +39,8 @@ from graphql.type import (
     GraphQLSchema,
     GraphQLString,
 )
+
+from ...fixtures import no_leftovers
 
 pytestmark = [
     pytest.mark.anyio,
@@ -3548,6 +3552,40 @@ def describe_execute_stream_directive():
         with pytest.raises(GraphQLError, match="multiple payloads"):
             execute(schema, document, {"scalarList": [item()]})
         await wait_for(settled.wait(), 1)
+
+    async def observes_stored_items_when_execute_sync_discards_a_stream():
+        settled = Event()
+
+        async def item():
+            try:
+                raise RuntimeError("discarded item")
+            finally:
+                settled.set()
+
+        document = parse("{ scalarList @stream }")
+        with no_leftovers():
+            with pytest.raises(RuntimeError, match="failed to complete synchronously"):
+                execute_sync(
+                    schema, document, {"scalarList": [item()]}, check_sync=True
+                )
+            await wait_for(settled.wait(), 1)
+
+    def closes_stored_items_when_execute_sync_discards_a_stream_without_event_loop():
+        async def item():  # pragma: no cover
+            return "item"
+
+        document = parse("{ scalarList @stream }")
+        with (
+            no_leftovers(),
+            pytest.raises(RuntimeError, match="failed to complete synchronously"),
+        ):
+            execute_sync(schema, document, {"scalarList": [item()]}, check_sync=True)
+
+    def graphql_sync_raises_if_a_stream_is_not_covered_by_the_schema():
+        """Raises like execute if incremental directives are used without validation"""
+        plain_schema = build_schema("type Query { items: [String] }")
+        with pytest.raises(GraphQLError, match="multiple payloads"):
+            graphql_sync(plain_schema, "{ items @stream }", {"items": ["a"]}, rules=[])
 
     async def observes_a_list_discarded_by_async_single_payload_execution():
         settled = Event()

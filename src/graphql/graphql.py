@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from inspect import iscoroutine
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .error import GraphQLError
-from .execution import ExecutionResult, Executor, Middleware
-from .execution.execute import assume_not_async_iterable, assume_not_awaitable
+from .execution import ExecutionResult, Executor, Middleware, execute
+from .execution.execute import (
+    SYNC_EXECUTION_ERROR,
+    assume_not_async_iterable,
+    assume_not_awaitable,
+    execute_sync_impl,
+)
+from .execution.executor import discard_awaitable
 from .harness import GraphQLHarness, default_harness
 from .pyutils.is_awaitable import is_awaitable as default_is_awaitable
 from .type import (
@@ -202,7 +207,6 @@ async def graphql(  # noqa: PLR0913, PLR0917
     >>> stages
     ['parse', 'validate', 'execute']
     """
-    # Always return asynchronously for a consistent API.
     document = parse_request(
         schema,
         source,
@@ -375,13 +379,6 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     >>> result
     ExecutionResult(data={'greeting': 'Hello'}, errors=None)
     """
-    is_awaitable = (
-        cast("Callable[[Any], TypeGuard[Awaitable]]", check_sync)
-        if callable(check_sync)
-        else (None if check_sync else assume_not_awaitable)
-    )
-    is_async_iterable = assume_not_async_iterable if not check_sync else None
-
     # Stop at the first stage that does not complete synchronously.
     document = require_synchronous(
         parse_request(
@@ -398,6 +395,7 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     )
     if isinstance(document, ExecutionResult):
         return document
+    document = cast("DocumentNode", document)
 
     validation_errors = require_synchronous(
         harness.validate(
@@ -406,6 +404,32 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     )
     if validation_errors:
         return ExecutionResult(data=None, errors=validation_errors)
+
+    if harness.execute is execute:
+        return execute_sync_impl(
+            schema,
+            document,
+            root_value,
+            context_value,
+            variable_values,
+            operation_name,
+            field_resolver,
+            type_resolver,
+            50,
+            middleware,
+            executor_class,
+            check_sync,
+            hide_suggestions,
+            abort_signal,
+            single_payload_schema=True,
+        )
+
+    is_awaitable = (
+        cast("Callable[[Any], TypeGuard[Awaitable]]", check_sync)
+        if callable(check_sync)
+        else (None if check_sync else assume_not_awaitable)
+    )
+    is_async_iterable = assume_not_async_iterable if not check_sync else None
 
     return require_synchronous(
         harness.execute(
@@ -436,11 +460,8 @@ def require_synchronous(value: AwaitableOrValue[T]) -> T:
     :meta private:
     """
     if default_is_awaitable(value):
-        if iscoroutine(value):  # pragma: no branch
-            # close the coroutine to avoid a "was never awaited" warning
-            value.close()
-        msg = "GraphQL execution failed to complete synchronously."
-        raise RuntimeError(msg)
+        discard_awaitable(value)
+        raise RuntimeError(SYNC_EXECUTION_ERROR)
     return cast("T", value)
 
 

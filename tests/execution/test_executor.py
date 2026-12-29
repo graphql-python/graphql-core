@@ -15,6 +15,7 @@ from graphql.execution import (
     execute,
     execute_root_selection_set,
     execute_sync,
+    experimental_execute_incrementally,
 )
 from graphql.execution.collect_fields import FieldDetails
 from graphql.execution.get_variable_signature import GraphQLVariableSignature
@@ -886,6 +887,19 @@ def describe_execute_handles_basic_execution_tasks():
         )
 
         result = execute_sync(schema, document, operation_name="UnknownExample")
+        assert result == (
+            None,
+            [{"message": "Unknown operation named 'UnknownExample'."}],
+        )
+
+    def errors_if_unknown_operation_name_is_provided_for_incremental_execution():
+        schema = GraphQLSchema(
+            GraphQLObjectType("Type", {"a": GraphQLField(GraphQLString)})
+        )
+
+        result = experimental_execute_incrementally(
+            schema, parse("query Example { a }"), operation_name="UnknownExample"
+        )
         assert result == (
             None,
             [{"message": "Unknown operation named 'UnknownExample'."}],

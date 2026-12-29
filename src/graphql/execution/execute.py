@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from inspect import iscoroutine
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -33,6 +32,7 @@ from .executor import (
     Middleware,
     default_field_resolver,
     default_type_resolver,
+    discard_awaitable,
 )
 from .executor_throwing_on_incremental import ExecutorThrowingOnIncremental
 from .incremental.incremental_executor import IncrementalExecutor
@@ -95,6 +95,8 @@ UNEXPECTED_EXPERIMENTAL_DIRECTIVES = (
     " (@defer or @stream). These directives may only be utilized"
     " if experimental execution features are explicitly enabled."
 )
+
+SYNC_EXECUTION_ERROR = "GraphQL execution failed to complete synchronously."
 
 
 def execute(  # noqa: PLR0913, PLR0917
@@ -281,8 +283,7 @@ def execute(  # noqa: PLR0913, PLR0917
     >>> result.errors[1].message
     'Too many errors processing variables, error limit reached. Execution aborted.'
     """
-    if schema.get_directive("defer") or schema.get_directive("stream"):
-        raise GraphQLError(UNEXPECTED_EXPERIMENTAL_DIRECTIVES)
+    assert_single_payload_schema(schema)
 
     if executor_class is None:
         executor_class = IncrementalExecutor
@@ -327,6 +328,15 @@ def execute(  # noqa: PLR0913, PLR0917
         raise discard_incremental_results(executor, awaited_result)
 
     return await_result()
+
+
+def assert_single_payload_schema(schema: GraphQLSchema) -> None:
+    """Assert that the schema does not contain experimental directives.
+
+    :meta private:
+    """
+    if schema.get_directive("defer") or schema.get_directive("stream"):
+        raise GraphQLError(UNEXPECTED_EXPERIMENTAL_DIRECTIVES)
 
 
 def discard_incremental_results(
@@ -560,34 +570,65 @@ def execute_sync(
     ExecutionResult(data={'greeting': 'Hello'}, errors=None)
 
     This variant shows ``execute_sync`` raising an error when ``check_sync`` is set
-    and a resolver returns an awaitable (the check requires a running event loop, and
-    warnings about the resulting unawaited coroutines are suppressed here):
+    and a resolver returns an awaitable. Coroutines returned by resolvers are closed in
+    this case, without having been run:
 
-    >>> import asyncio, gc, warnings
     >>> async def greeting(_info):
     ...     return 'Hello'
-    >>> async def main():
-    ...     try:
-    ...         execute_sync(
-    ...             schema, document, {'greeting': greeting}, check_sync=True
-    ...         )
-    ...     except RuntimeError as error:
-    ...         return str(error)
-    >>> with warnings.catch_warnings():
-    ...     warnings.simplefilter('ignore', RuntimeWarning)
-    ...     message = asyncio.run(main())
-    ...     _ = gc.collect()
-    >>> message
-    'GraphQL execution failed to complete synchronously.'
+    >>> try:
+    ...     execute_sync(schema, document, {'greeting': greeting}, check_sync=True)
+    ... except RuntimeError as error:
+    ...     print(error)
+    GraphQL execution failed to complete synchronously.
     """
-    is_awaitable = (
-        cast("Callable[[Any], TypeGuard[Awaitable]]", check_sync)
-        if callable(check_sync)
-        else (None if check_sync else assume_not_awaitable)
+    return execute_sync_impl(
+        schema,
+        document,
+        root_value,
+        context_value,
+        variable_values,
+        operation_name,
+        field_resolver,
+        type_resolver,
+        max_coercion_errors,
+        middleware,
+        executor_class,
+        check_sync,
+        hide_suggestions,
+        abort_signal,
+        hooks,
     )
-    is_async_iterable = assume_not_async_iterable if not check_sync else None
 
-    result = experimental_execute_incrementally(
+
+def execute_sync_impl(  # noqa: PLR0913, PLR0917
+    schema: GraphQLSchema,
+    document: DocumentNode,
+    root_value: Any,
+    context_value: Any,
+    variable_values: dict[str, Any] | None,
+    operation_name: str | None,
+    field_resolver: GraphQLFieldResolver | None,
+    type_resolver: GraphQLTypeResolver | None,
+    max_coercion_errors: int,
+    middleware: Middleware | None,
+    executor_class: type[Executor] | None,
+    check_sync: bool | Callable[[Any], TypeGuard[Awaitable]],
+    hide_suggestions: bool,
+    abort_signal: AbortSignal | None,
+    hooks: ExecutionHooks | None = None,
+    single_payload_schema: bool = False,
+) -> ExecutionResult:
+    """Execute a GraphQL operation synchronously for one of the entry points.
+
+    :meta private:
+    """
+    if single_payload_schema:
+        assert_single_payload_schema(schema)
+
+    if executor_class is None:
+        executor_class = IncrementalExecutor
+
+    executor = executor_class.build(
         schema,
         document,
         root_value,
@@ -600,23 +641,41 @@ def execute_sync(
         max_coercion_errors,
         False,
         middleware,
-        executor_class,
-        is_awaitable,
-        is_async_iterable,
+        check_sync
+        if callable(check_sync)
+        else (None if check_sync else assume_not_awaitable),
+        None if check_sync else assume_not_async_iterable,
         hide_suggestions=hide_suggestions,
         abort_signal=abort_signal,
         hooks=hooks,
     )
 
+    # Return early errors if executor failed.
+    if isinstance(executor, list):
+        return ExecutionResult(None, errors=executor)
+
+    if check_sync:
+        executor.track_awaitables()
+
+    result = executor.execute_operation()
+
     # Assert that the execution was synchronous.
     if default_is_awaitable(result) or isinstance(
         result, ExperimentalIncrementalExecutionResults
     ):
-        if iscoroutine(result):
-            # close the coroutine to avoid a "was never awaited" warning
-            result.close()
-        msg = "GraphQL execution failed to complete synchronously."
-        raise RuntimeError(msg)
+        error = (
+            GraphQLError(UNEXPECTED_MULTIPLE_PAYLOADS)
+            if single_payload_schema and not default_is_awaitable(result)
+            else RuntimeError(SYNC_EXECUTION_ERROR)
+        )
+        if default_is_awaitable(result):
+            discard_awaitable(result)
+        executor.discard_tracked_awaitables()
+        abort_result = executor.abort(error)
+        if default_is_awaitable(abort_result):
+            executor.settle_in_background([abort_result])
+        executor.run_async_work_finished_hook()
+        raise error
 
     return cast("ExecutionResult", result)
 
