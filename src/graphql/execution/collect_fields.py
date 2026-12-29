@@ -90,7 +90,7 @@ class CollectFieldsContext(NamedTuple):
     visited_fragment_names: VisitedFragmentNames
     hide_suggestions: bool
     forbidden_directive_instances: list[DirectiveNode]
-    forbid_skip_and_include: bool
+    for_subscription_validation: bool
     on_selection_set: Callable[[SelectionSetNode], None] | None = None
     suggestion_budget: SuggestionBudget | None = None
 
@@ -110,7 +110,7 @@ def collect_fields(
     runtime_type: GraphQLObjectType,
     operation: OperationDefinitionNode,
     hide_suggestions: bool = False,
-    forbid_skip_and_include: bool = False,
+    for_subscription_validation: bool = False,
     on_selection_set: Callable[[SelectionSetNode], None] | None = None,
     suggestion_budget: SuggestionBudget | None = None,
 ) -> CollectedFields:
@@ -135,7 +135,7 @@ def collect_fields(
         {},
         hide_suggestions,
         [],
-        forbid_skip_and_include,
+        for_subscription_validation,
         on_selection_set,
         SuggestionBudget() if suggestion_budget is None else suggestion_budget,
     )
@@ -223,7 +223,7 @@ def visit_selection_sets(
         visited_fragment_names,
         hide_suggestions,
         _forbidden_directive_instances,
-        _forbid_skip_and_include,
+        _for_subscription_validation,
         on_selection_set,
         suggestion_budget,
     ) = context
@@ -248,6 +248,7 @@ def visit_selection_sets(
                 continue
 
             new_defer_usage = get_defer_usage(
+                context,
                 variable_values,
                 fragment_variable_values,
                 selection,
@@ -288,6 +289,7 @@ def visit_selection_sets(
                 continue
 
             new_defer_usage = get_defer_usage(
+                context,
                 variable_values,
                 fragment_variable_values,
                 selection,
@@ -339,6 +341,7 @@ def visit_selection_sets(
 
 
 def get_defer_usage(
+    context: CollectFieldsContext,
     variable_values: VariableValues,
     fragment_variable_values: FragmentVariableValues | None,
     node: FragmentSpreadNode | InlineFragmentNode,
@@ -350,6 +353,11 @@ def get_defer_usage(
     deferred based on the experimental flag, defer directive present and
     not disabled by the "if" argument.
     """
+    # Subscription validation only needs the root fields. Other rules validate
+    # directive arguments, which may not be valid for execution yet.
+    if context.for_subscription_validation:
+        return None
+
     defer_name = GraphQLDeferDirective.name
     directive_node = next(
         (
@@ -399,7 +407,7 @@ def should_include_node(
         if node.directives
         else None
     )
-    if skip_directive_node and context.forbid_skip_and_include:
+    if skip_directive_node and context.for_subscription_validation:
         context.forbidden_directive_instances.append(skip_directive_node)
         return False
     skip = (
@@ -428,7 +436,7 @@ def should_include_node(
         if node.directives
         else None
     )
-    if include_directive_node and context.forbid_skip_and_include:
+    if include_directive_node and context.for_subscription_validation:
         context.forbidden_directive_instances.append(include_directive_node)
         return False
     include = (

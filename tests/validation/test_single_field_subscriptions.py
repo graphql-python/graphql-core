@@ -41,6 +41,17 @@ assert_valid = partial(assert_errors, errors=[])
 
 
 def describe_validate_subscriptions_with_single_field():
+    def leaves_invalid_defer_arguments_to_other_rules():
+        assert_valid(
+            """
+            subscription {
+              ... @defer(if: 1) {
+                importantEmails
+              }
+            }
+            """
+        )
+
     def valid_subscription():
         assert_valid(
             """
