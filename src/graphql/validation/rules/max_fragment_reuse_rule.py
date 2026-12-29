@@ -43,6 +43,10 @@ class MaxFragmentReuseRule(ValidationRule):
     to ``@skip``, ``@include`` or ``@defer`` and for each value node in field and
     fragment arguments.
 
+    The limit is set with the ``max_fragment_reuse_work`` option. Its default can be
+    changed by assigning to
+    ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
+
     :param context: The validation context used while checking the document.
 
     >>> from graphql import build_schema, parse, validate

@@ -190,7 +190,8 @@ def validate(
     :param max_fragment_reuse_work: Limit per operation for
         :class:`~graphql.validation.MaxFragmentReuseRule`. The first use of each
         fragment is free. Defaults to 50,000 units. Use ``math.inf`` to disable this
-        rule. Document-wide limits still apply.
+        rule. Document-wide limits still apply. The default can be changed by assigning
+        to ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
     :returns: Validation errors, or an empty list when the document is valid.
 
     Validate with the default specified rules:

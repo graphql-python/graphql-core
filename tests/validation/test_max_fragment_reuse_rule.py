@@ -1,5 +1,7 @@
 from math import inf
+from typing import Any
 
+from graphql import graphql_sync
 from graphql.language import DocumentNode, OperationDefinitionNode, parse
 from graphql.type import GraphQLSchema
 from graphql.utilities import TypeInfo, build_schema
@@ -9,6 +11,7 @@ from graphql.validation import (
     ValidationContext,
     specified_rules,
     validate,
+    validation_context,
 )
 
 from .harness import test_schema, with_remaining_fragment_work
@@ -155,6 +158,34 @@ def describe_validate_max_fragment_reuse():
         assert check(doc) == []
         assert check(operation_at_limit) == []
         assert [error.message for error in check(large_operation)] == [exceeded]
+
+    def uses_a_default_limit_that_can_be_assigned(monkeypatch):
+        source = "{ ...Name ...Name } fragment Name on QueryRoot { __typename }"
+        doc = parse(source)
+
+        def check(**kwargs: Any) -> list[list[str]]:
+            result = graphql_sync(test_schema, source, **kwargs)
+            return [
+                [error.message for error in errors]
+                for errors in (
+                    validate(test_schema, doc, **kwargs),
+                    result.errors or [],
+                )
+            ]
+
+        assert validation_context.MAX_FRAGMENT_REUSE_WORK == 50_000
+        assert check() == [[], []]
+
+        monkeypatch.setattr(validation_context, "MAX_FRAGMENT_REUSE_WORK", 0)
+        assert check() == [[exceeded], [exceeded]]
+        assert check(max_fragment_reuse_work=None) == [[exceeded], [exceeded]]
+        # An explicit argument takes precedence over the default.
+        assert check(max_fragment_reuse_work=1) == [[], []]
+        assert check(max_fragment_reuse_work=inf) == [[], []]
+
+        monkeypatch.setattr(validation_context, "MAX_FRAGMENT_REUSE_WORK", inf)
+        assert validate(test_schema, large_operation) == []
+        assert check(max_fragment_reuse_work=0) == [[exceeded], [exceeded]]
 
     def skips_the_limit_when_custom_rules_omit_max_fragment_reuse_rule():
         assert MaxFragmentReuseRule in specified_rules
