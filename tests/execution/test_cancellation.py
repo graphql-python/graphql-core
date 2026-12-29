@@ -2398,6 +2398,42 @@ def describe_execute_cancellation():
             )
         assert exc_info.value.aborted_result == ({"todo": {"items": ["item"]}}, None)
 
+    @pytest.mark.parametrize("early", [False, True])
+    async def stops_streaming_a_synchronous_source_after_an_abort(early):
+        controller = AbortController()
+        log: list[Any] = []
+
+        def todos(_info):
+            try:
+                for index in range(5):  # pragma: no branch
+                    log.append(index)
+                    yield {"id": str(index), "name": name}
+            finally:
+                log.append("closed")
+
+        def name(_info):
+            if log[-1] == 1:
+                controller.abort(RuntimeError("Custom abort error"))
+            return "name"
+
+        result = experimental_execute_incrementally(
+            build_schema(
+                "type Query { todos: [Todo] } type Todo { id: ID name: String }"
+            ),
+            parse("{ todos @stream { name } }"),
+            {"todos": todos},
+            abort_signal=controller.signal,
+            enable_early_execution=early,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with (
+            no_leftovers(),
+            pytest.raises(RuntimeError, match="Custom abort error"),
+        ):
+            async for _payload in result.subsequent_results:
+                pass  # pragma: no cover
+        assert log == [0, 1, "closed"]
+
     async def does_not_close_a_sync_stream_that_aborts_on_its_final_pull():
         class Items:
             pulls = closed = 0

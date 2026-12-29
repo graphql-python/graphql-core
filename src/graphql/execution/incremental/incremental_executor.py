@@ -740,11 +740,14 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         """Build the stream item queue for a streamed list field."""
         enable_early_execution = self.enable_early_execution
         is_awaitable = self.is_awaitable
+        abort_signal = self.abort_signal
 
         async def produce(queue: StreamItemQueue) -> None:
             nonlocal materialized
             index = initial_index
             while True:
+                if abort_signal is not None and abort_signal.aborted:
+                    raise self.abort_error()
                 try:
                     item = (
                         await anext(cast("AsyncIterator[Any]", iterator))
