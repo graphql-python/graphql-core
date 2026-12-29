@@ -27,3 +27,13 @@ def describe_natural_compare():
         assert key("a0a1") < key("a0a9")
         assert key("a10a11a") < key("a10a19a")
         assert key("a10a11a") < key("a10a11b")
+
+    def handles_numbers_with_different_leading_zeros_by_their_value():
+        assert key("a2") < key("a03") < key("a11") < key("a012")
+        assert key("a007b") < key("a7b") < key("a008a")
+
+    def handles_numbers_with_very_many_digits():
+        digits = "9" * 5000
+        assert key(f"a{digits}1") < key(f"a{digits}2") < key(f"a1{digits}1")
+        zeros = "0" * 5000
+        assert key(f"a{zeros}1") < key(f"a{zeros}2") < key("a3")
