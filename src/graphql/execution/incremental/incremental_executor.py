@@ -690,6 +690,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         is_awaitable = self.is_awaitable
 
         async def produce(queue: StreamItemQueue) -> None:
+            nonlocal materialized
             index = initial_index
             while True:
                 try:
@@ -701,6 +702,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                 except (StopAsyncIteration, StopIteration):
                     return
                 except Exception as raw_error:
+                    materialized = False  # do not pull from the iterator again
                     raise located_error(
                         raw_error,
                         to_error_nodes(field_details_list),

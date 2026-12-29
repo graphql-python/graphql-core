@@ -10,7 +10,7 @@ from asyncio import (
     sleep,
     wait_for,
 )
-from collections import OrderedDict, UserList, deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable
 from itertools import repeat
 from typing import Any, TypeGuard
@@ -255,10 +255,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         next_calls = 0
         returned = False
 
-        class ListField:
-            def __len__(self) -> int:  # pragma: no cover
-                return 3
-
+        class ListField(list):
             def __iter__(self):
                 nonlocal next_calls, returned
                 try:
@@ -367,7 +364,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         async def plain_row():
             return ["plain"]
 
-        assert await _complete(iter([None, plain_row(), row()]), "[[String]!]") == (
+        assert await _complete([None, plain_row(), row()], "[[String]!]") == (
             {"listField": None},
             _null_row_error(),
         )
@@ -403,7 +400,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         closed = False
 
         class Row:
-            def __iter__(self):
+            def __iter__(self):  # pragma: no cover
                 return self
 
             def __next__(self):  # pragma: no cover
@@ -413,7 +410,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 nonlocal closed
                 closed = True
 
-        assert await _complete(iter([None, Row(), None]), "[[String]!]") == (
+        assert await _complete([None, Row(), None], "[[String]!]") == (
             {"listField": None},
             _null_row_error(),
         )
@@ -435,7 +432,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
                 calls["aclose"] += 1
                 closed.set()
 
-        assert await _complete(iter([None, Row()]), "[[String]!]") == (
+        assert await _complete([None, Row()], "[[String]!]") == (
             {"listField": None},
             _null_row_error(),
         )
@@ -445,7 +442,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
     async def continues_past_a_discarded_row_whose_iterator_cannot_be_acquired():
         settled = Event()
 
-        class InvalidRow:
+        class InvalidRow(list):
             def __iter__(self):
                 raise RuntimeError("invalid")
 
@@ -453,7 +450,7 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
             settled.set()
             return "ok"
 
-        assert await _complete(iter([None, InvalidRow(), [item()]]), "[[String]!]") == (
+        assert await _complete([None, InvalidRow(), [item()]], "[[String]!]") == (
             {"listField": None},
             _null_row_error(),
         )
@@ -506,12 +503,9 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
         [
             list,
             tuple,
-            iter,
             deque,
-            UserList,
             lambda items: dict(enumerate(items)).values(),
             lambda items: OrderedDict(enumerate(items)).values(),
-            lambda items: reversed([*reversed(items)]),
         ],
     )
     async def handles_sync_errors_with_later_pending_awaitables_of_a_collection(
@@ -540,6 +534,37 @@ def describe_execute_handles_abrupt_completion_in_synchronous_iterables():
             await sleep(0)
         # both awaitables were settled in the background instead of being orphaned
         assert sorted(awaited) == ["first bad", "third bad"]
+
+    async def does_not_evaluate_discarded_lists_that_can_be_lazy():
+        calls: list[str] = []
+
+        class LazyRow:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def __len__(self) -> int:  # pragma: no cover
+                calls.append(f"len {self.name}")
+                return 2
+
+            def __iter__(self):
+                calls.append(f"iter {self.name}")
+                return iter([None, 1])
+
+        rows = [LazyRow("first"), LazyRow("second"), LazyRow("third")]
+        result = await _complete(rows, "[[Int!]!]")
+        assert result == (
+            {"listField": None},
+            [
+                {
+                    "message": "Cannot return null"
+                    " for non-nullable field Query.listField.",
+                    "locations": [(1, 3)],
+                    "path": ["listField", 0, 0],
+                }
+            ],
+        )
+        # Only the row that has been completed is evaluated.
+        assert calls == ["iter first"]
 
     async def does_not_pull_from_endless_iterators_after_an_error():
         pulled = 0

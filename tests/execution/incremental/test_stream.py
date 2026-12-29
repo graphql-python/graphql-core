@@ -498,7 +498,7 @@ def describe_execute_stream_directive():
         }
 
     async def preserves_stream_directive_error_if_acquiring_unused_iterator_raises():
-        class ScalarList:
+        class ScalarList(list):
             def __iter__(self):
                 raise RuntimeError("cannot open iterator")
 
@@ -2060,6 +2060,33 @@ def describe_execute_stream_directive():
         for _ in range(2):
             await sleep(0)
         assert rejected
+
+    async def does_not_pull_from_a_collection_again_when_reading_it_throws():
+        """Does not pull from a collection again when reading it throws"""
+        document = parse("{ scalarList @stream(initialCount: 0) }")
+        pulls = 0
+        closed = False
+
+        class Items(list):
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal pulls
+                pulls += 1
+                if pulls == 2:
+                    raise RuntimeError("bad item")
+                return "item"
+
+            def close(self):
+                nonlocal closed
+                closed = True
+
+        result = await complete(document, {"scalarList": Items()})
+        assert isinstance(result, list)
+        assert result[-1]["completed"][0]["errors"][0]["message"] == "bad item"
+        assert pulls == 2
+        assert closed
 
     async def closes_endless_sync_iterators_when_null_bubbles():
         """Closes sync iterators without draining them when null bubbles

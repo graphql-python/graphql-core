@@ -13,7 +13,7 @@ from asyncio import (
     isfuture,
     wait,
 )
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -23,7 +23,6 @@ from collections.abc import (
     Iterator,
     Mapping,
     Sequence,
-    Sized,
 )
 from contextlib import suppress
 from copy import copy
@@ -2170,7 +2169,7 @@ class Executor(Generic[TContext]):
                         stream_usage,
                         info,
                         item_type,
-                        is_materialized(items, iterator),
+                        is_materialized(items),
                     )
                 ):
                     break
@@ -2220,7 +2219,7 @@ class Executor(Generic[TContext]):
             maybe_awaitables.extend(
                 collect_iterator_awaitables(
                     iterator,
-                    not read_failed and is_materialized(items, iterator),
+                    not read_failed and is_materialized(items),
                     is_awaitable,
                     item_type,
                 )
@@ -2707,33 +2706,28 @@ def observe_future(future: Future[Any]) -> None:
         future.exception()
 
 
-def is_materialized(items: Any, iterator: Any) -> bool:
+materialized_types: tuple[type, ...] = (
+    list,
+    tuple,
+    set,
+    frozenset,
+    deque,
+    dict,
+    type({}.keys()),
+    type({}.values()),
+    type({}.items()),
+)
+
+
+def is_materialized(items: Any) -> bool:
     """Check whether all items of a list exist before they are pulled.
 
-    This holds for collections with a known size, but not for generators and other
-    iterators, which can create their items on demand and can even be endless, and not
-    for ranges. The iterators of the builtin collections are supported as well.
+    This holds for the builtin collections, but not for generators and other iterators,
+    which can create their items on demand and can even be endless. It is also not
+    assumed for custom collections, since these could load their items on demand. This
+    is decided by the type, so that nothing is evaluated.
     """
-    return type(iterator) in collection_iterators or (
-        iterator is not items
-        and isinstance(items, Sized)
-        and not isinstance(items, range)
-    )
-
-
-collections: list[Iterable[Any]] = [
-    [],
-    (),
-    set(),
-    deque(),
-    {},
-    {}.values(),
-    {}.items(),
-    OrderedDict(),
-    reversed([]),
-    reversed({}),
-]
-collection_iterators = frozenset(type(iter(items)) for items in collections)
+    return isinstance(items, materialized_types)
 
 
 def collect_iterator_awaitables(
@@ -2795,13 +2789,13 @@ def discard_list(
     """Close a discarded list value or collect the awaitables that it holds."""
     if default_is_async_iterable(items):
         awaitables.append(close_async_iterator(items.__aiter__()))
-    elif is_iterable(items):
-        iterator = iter(items)
+    elif is_materialized(items):
         awaitables.extend(
-            collect_iterator_awaitables(
-                iterator, is_materialized(items, iterator), is_awaitable, item_type
-            )
+            collect_iterator_awaitables(iter(items), True, is_awaitable, item_type)
         )
+    elif isinstance(items, Iterator):
+        close_iterator(items)
+    # Other values are not touched, since they could load their items on demand.
 
 
 async def discard_awaited_list(
