@@ -10,7 +10,7 @@ from ...language import (
     OperationDefinitionNode,
     ValueNode,
 )
-from ...pyutils import Undefined
+from ...pyutils import Undefined, truncate_string
 from ...type import (
     GraphQLSchema,
     GraphQLType,
@@ -94,8 +94,9 @@ class VariablesInAllowedPositionRule(ValidationRule):
                 ):
                     self.report_error(
                         GraphQLError(
-                            f"Variable '${var_name}' of type '{var_type}' used"
-                            f" in position expecting type '{type_}'.",
+                            f"Variable '${truncate_string(var_name)}'"
+                            f" of type '{var_type}' used in position"
+                            f" expecting type '{type_}'.",
                             [var_def, node],
                         )
                     )
@@ -103,7 +104,8 @@ class VariablesInAllowedPositionRule(ValidationRule):
                 if is_one_of_field_position(usage) and is_nullable_type(var_type):
                     self.report_error(
                         GraphQLError(
-                            f"Variable '${var_name}' is of type '{var_type}'"
+                            f"Variable '${truncate_string(var_name)}'"
+                            f" is of type '{var_type}'"
                             " but must be non-nullable to be used for OneOf"
                             f" Input Object '{get_named_type(usage.parent_type)}'.",
                             [var_def, node],

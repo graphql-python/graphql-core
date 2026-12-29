@@ -17,6 +17,7 @@ from ...language import (
     OperationDefinitionNode,
     OperationType,
 )
+from ...pyutils import truncate_string
 from ...type import GraphQLDeferDirective
 from . import ValidationContext, ValidationRule
 
@@ -92,7 +93,7 @@ class SingleFieldSubscriptionsRule(ValidationRule):
         schema = self.context.schema
         subscription_type = schema.subscription_type
         if subscription_type:
-            operation_name = node.name.value if node.name else None
+            operation_name = truncate_string(node.name.value) if node.name else None
             variable_values: VariableValues = VariableValues({}, {})
             fragments = self._fragments
             if fragments is None:

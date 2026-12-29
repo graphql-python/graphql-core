@@ -18,7 +18,7 @@ from ...language import (
     VisitorAction,
     print_ast,
 )
-from ...pyutils import RefMap
+from ...pyutils import RefMap, truncate_string
 from ...type import (
     GraphQLArgument,
     get_named_type,
@@ -89,7 +89,8 @@ class ProvidedRequiredArgumentsOnDirectivesRule(ASTValidationRule):
                     )
                     self.report_error(
                         GraphQLError(
-                            f"Argument '@{directive_name}({arg_name}:)'"
+                            f"Argument '@{truncate_string(directive_name)}"
+                            f"({truncate_string(arg_name)}:)'"
                             f" of type '{arg_type_str}' is required,"
                             " but it was not provided.",
                             directive_node,
@@ -188,9 +189,9 @@ class ProvidedRequiredArgumentsRule(ProvidedRequiredArgumentsOnDirectivesRule):
                 arg_type_str = print_ast(variable_definition.type)
                 self.report_error(
                     GraphQLError(
-                        f"Fragment '{spread_node.name.value}' argument"
-                        f" '{var_name}' of type '{arg_type_str}' is required,"
-                        " but it was not provided.",
+                        f"Fragment '{truncate_string(spread_node.name.value)}' argument"
+                        f" '{truncate_string(var_name)}' of type '{arg_type_str}'"
+                        " is required, but it was not provided.",
                         spread_node,
                     )
                 )

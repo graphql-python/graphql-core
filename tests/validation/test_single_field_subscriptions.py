@@ -325,6 +325,23 @@ def describe_validate_subscriptions_with_single_field():
             ],
         )
 
+    def truncates_the_subscription_name_in_introspection_errors():
+        prefix = "S" * 100
+        assert_errors(
+            f"""
+            subscription {prefix}X {{
+              __typename
+            }}
+            """,
+            [
+                {
+                    "message": f"Subscription '{prefix}...'"
+                    " must not select an introspection top level field.",
+                    "locations": [(3, 15)],
+                }
+            ],
+        )
+
     def fails_with_introspection_field():
         assert_errors(
             """

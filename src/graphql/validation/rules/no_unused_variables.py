@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ...error import GraphQLError
+from ...pyutils import truncate_string
 from . import ValidationRule
 
 if TYPE_CHECKING:
@@ -49,8 +50,8 @@ class NoUnusedVariablesRule(ValidationRule):
             if arg_name not in argument_name_used:
                 self.report_error(
                     GraphQLError(
-                        f"Variable '${arg_name}' is never used"
-                        f" in fragment '{fragment.name.value}'.",
+                        f"Variable '${truncate_string(arg_name)}' is never used"
+                        f" in fragment '{truncate_string(fragment.name.value)}'.",
                         var_def,
                     )
                 )
@@ -72,12 +73,13 @@ class NoUnusedVariablesRule(ValidationRule):
         for variable_def in operation.variable_definitions or ():
             variable_name = variable_def.variable.name.value
             if variable_name not in operation_variable_name_used:
+                printed_name = truncate_string(variable_name)
                 self.report_error(
                     GraphQLError(
-                        f"Variable '${variable_name}' is never used"
-                        f" in operation '{operation.name.value}'."
+                        f"Variable '${printed_name}' is never used"
+                        f" in operation '{truncate_string(operation.name.value)}'."
                         if operation.name
-                        else f"Variable '${variable_name}' is never used.",
+                        else f"Variable '${printed_name}' is never used.",
                         variable_def,
                     )
                 )

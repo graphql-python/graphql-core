@@ -71,6 +71,27 @@ def describe_validate_no_circular_fragment_spreads():
             ],
         )
 
+    def truncates_long_fragment_names_in_the_cycle():
+        a = "A" * 100
+        b = "B" * 100
+        assert_errors(
+            f"""
+            fragment {a}X on Dog {{
+              ...{b}X
+            }}
+            fragment {b}X on Dog {{
+              ...{a}X
+            }}
+            """,
+            [
+                {
+                    "message": f"Cannot spread fragment '{a}...' within itself"
+                    f" via '{b}...'.",
+                    "locations": [(3, 15), (6, 15)],
+                }
+            ],
+        )
+
     def limits_the_cycle_path_and_keeps_the_closing_spread_location():
         assert_errors(
             """

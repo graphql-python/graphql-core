@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ...error import GraphQLError
+from ...pyutils import truncate_string
 from . import ValidationRule
 
 if TYPE_CHECKING:
@@ -52,12 +53,13 @@ class NoUndefinedVariablesRule(ValidationRule):
             node = usage.node
             var_name = node.name.value
             if var_name not in variable_name_defined:
+                printed_name = truncate_string(var_name)
                 self.report_error(
                     GraphQLError(
-                        f"Variable '${var_name}' is not defined"
-                        f" by operation '{operation.name.value}'."
+                        f"Variable '${printed_name}' is not defined"
+                        f" by operation '{truncate_string(operation.name.value)}'."
                         if operation.name
-                        else f"Variable '${var_name}' is not defined.",
+                        else f"Variable '${printed_name}' is not defined.",
                         [node, operation],
                     )
                 )

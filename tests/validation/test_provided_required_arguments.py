@@ -43,6 +43,22 @@ def describe_validate_provided_required_arguments():
                 """
             )
 
+        def truncates_fragment_and_missing_argument_names():
+            prefix = "F" * 100
+            assert_errors(
+                f"""
+                {{ ...{prefix}X }}
+                fragment {prefix}X(${prefix}Y: Int!) on Query {{ dog }}
+                """,
+                [
+                    {
+                        "message": f"Fragment '{prefix}...' argument '{prefix}...'"
+                        " of type 'Int!' is required, but it was not provided.",
+                        "locations": [(2, 19)],
+                    }
+                ],
+            )
+
         def missing_nullable_argument_with_default_is_allowed():
             assert_valid(
                 """

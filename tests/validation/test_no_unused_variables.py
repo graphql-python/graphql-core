@@ -151,6 +151,24 @@ def describe_validate_no_unused_variables():
             """
         )
 
+    def shortens_the_operation_and_variable_names_in_the_error():
+        op = "O" * 100
+        variable = "v" * 100
+        assert_errors(
+            f"""
+            query {op}X(
+              ${variable}Y: String
+            ) {{ field }}
+            """,
+            [
+                {
+                    "message": f"Variable '${variable}...' is never used"
+                    f" in operation '{op}...'.",
+                    "locations": [(3, 15)],
+                }
+            ],
+        )
+
     def variable_not_used():
         assert_errors(
             """
@@ -286,6 +304,23 @@ def describe_validate_no_unused_variables():
                     "message": "Variable '$a' is never used in operation 'Bar'.",
                     "locations": [(5, 23)],
                 },
+            ],
+        )
+
+    def shortens_the_fragment_name_in_an_unused_fragment_variable_error():
+        prefix = "F" * 100
+        assert_errors(
+            f"""
+            fragment {prefix}X(
+              $arg: String
+            ) on Type {{ field }}
+            """,
+            [
+                {
+                    "message": "Variable '$arg' is never used"
+                    f" in fragment '{prefix}...'.",
+                    "locations": [(3, 15)],
+                }
             ],
         )
 

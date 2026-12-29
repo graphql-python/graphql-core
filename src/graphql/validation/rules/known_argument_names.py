@@ -13,7 +13,7 @@ from ...language import (
     FragmentArgumentNode,
     VisitorAction,
 )
-from ...pyutils import did_you_mean, suggestion_list
+from ...pyutils import did_you_mean, suggestion_list, truncate_string
 from ...type import specified_directives
 from . import ASTValidationRule, SDLValidationContext, ValidationContext
 
@@ -69,8 +69,9 @@ class KnownArgumentNamesOnDirectivesRule(ASTValidationRule):
                     )
                     self.report_error(
                         GraphQLError(
-                            f"Unknown argument '{arg_name}'"
-                            f" on directive '@{directive_name}'." + suggestion,
+                            f"Unknown argument '{truncate_string(arg_name)}'"
+                            f" on directive '@{truncate_string(directive_name)}'."
+                            + suggestion,
                             arg_node,
                         )
                     )
@@ -127,10 +128,11 @@ class KnownArgumentNamesRule(KnownArgumentNamesOnDirectivesRule):
                         context.suggestion_budget,
                     )
                 )
+                fragment_name = fragment_signature.definition.name.value
                 context.report_error(
                     GraphQLError(
-                        f"Unknown argument '{arg_name}'"
-                        f" on fragment '{fragment_signature.definition.name.value}'."
+                        f"Unknown argument '{truncate_string(arg_name)}'"
+                        f" on fragment '{truncate_string(fragment_name)}'."
                         + did_you_mean(suggestions),
                         arg_node,
                     )
@@ -157,7 +159,7 @@ class KnownArgumentNamesRule(KnownArgumentNamesOnDirectivesRule):
             )
             context.report_error(
                 GraphQLError(
-                    f"Unknown argument '{arg_name}'"
+                    f"Unknown argument '{truncate_string(arg_name)}'"
                     f" on field '{parent_type}.{field_name}'."
                     + did_you_mean(suggestions),
                     arg_node,
