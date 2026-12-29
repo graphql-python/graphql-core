@@ -1226,6 +1226,15 @@ def describe_validate_values_of_correct_type():
             )
 
     def describe_directive_arguments():
+        def ignores_arguments_of_unknown_directives():
+            assert_valid("""
+                {
+                  dog {
+                    isAtLocation(x: 1, y: 2) @unknown(x: "a", y: { b: true })
+                  }
+                }
+                """)
+
         def with_directives_of_valid_types():
             assert_valid("""
                 {

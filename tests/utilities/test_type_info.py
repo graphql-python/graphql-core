@@ -110,6 +110,20 @@ def describe_visit_with_type_info():
             "subscription": "SubscriptionRoot",
         }
 
+    def does_not_use_field_arguments_for_an_unknown_directive():
+        type_info = TypeInfo(test_schema)
+        ast = parse("{ human(id: 1) @unknown(id: 4) { name } }")
+        arguments = []
+
+        class TestVisitor(Visitor):
+            @staticmethod
+            def enter_argument(*_args):
+                arguments.append((type_info.get_argument(), type_info.get_input_type()))
+
+        visit(ast, TypeInfoVisitor(type_info, TestVisitor()))
+        id_arg = test_schema.query_type.fields["human"].args["id"]  # type: ignore
+        assert arguments == [(id_arg, id_arg.type), (None, None)]
+
     def provide_exact_same_arguments_to_wrapped_visitor():
         ast = parse("{ human(id: 4) { name, pets { ... { name } }, unknown } }")
 
