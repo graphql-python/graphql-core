@@ -16,6 +16,7 @@ from graphql.type import (
     GraphQLBoolean,
     GraphQLID,
     GraphQLScalarType,
+    scalars,
 )
 
 
@@ -617,6 +618,20 @@ def describe_type_system_specified_scalar_types():
             assert pickle.loads(pickle.dumps(GraphQLBoolean)) is GraphQLBoolean
 
     def describe_graphql_id():
+        def rejects_integers_with_too_many_digits_for_a_string_conversion(monkeypatch):
+            class LimitedStr(str):
+                def __new__(cls, _value: Any):
+                    raise ValueError("Exceeds the limit for string conversion")
+
+            # The limit does not exist in old Python versions and can be changed.
+            monkeypatch.setattr(scalars, "str", LimitedStr, raising=False)
+            for convert in GraphQLID.parse_value, GraphQLID.serialize:
+                with raises(GraphQLError) as exc_info:
+                    convert(10**5000)
+                assert exc_info.value.message == (
+                    "ID cannot represent value: <very large int>"
+                )
+
         def parse_value():
             _parse_value = GraphQLID.parse_value
 

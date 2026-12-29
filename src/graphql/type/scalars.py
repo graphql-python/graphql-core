@@ -264,11 +264,18 @@ GraphQLBoolean = GraphQLScalarType(
 """The built-in ``Boolean`` scalar type."""
 
 
+def get_id_from_int(value: int) -> str:
+    try:
+        return str(value)
+    except ValueError:  # too many digits for the Python interpreter
+        raise GraphQLError("ID cannot represent value: " + inspect(value))
+
+
 def serialize_id(output_value: Any) -> str:
     if isinstance(output_value, str):
         return output_value
     if isinstance(output_value, int) and not isinstance(output_value, bool):
-        return str(output_value)
+        return get_id_from_int(output_value)
     if (
         isinstance(output_value, float)
         and isfinite(output_value)
@@ -286,7 +293,7 @@ def coerce_id(input_value: Any) -> str:
     if isinstance(input_value, str):
         return input_value
     if isinstance(input_value, int) and not isinstance(input_value, bool):
-        return str(input_value)
+        return get_id_from_int(input_value)
     if (
         isinstance(input_value, float)
         and isfinite(input_value)

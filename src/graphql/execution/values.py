@@ -21,7 +21,7 @@ from ..language import (
     VariableNode,
 )
 from ..language.parser import MAX_NESTING_DEPTH
-from ..language.printer import print_for_error
+from ..language.printer import MAX_ERROR_LENGTH, print_for_error
 from ..pyutils import (
     SuggestionBudget,
     Undefined,
@@ -245,7 +245,8 @@ def coerce_variable_values(
         ) -> None:
             nonlocal previous_path, prefix
             if path != previous_path:
-                invalid_str = inspect(invalid_value)
+                # The same value can be shown in many errors, so limit its size.
+                invalid_str = truncate_string(inspect(invalid_value), MAX_ERROR_LENGTH)
                 prefix = f"Variable '${printed_name}' got invalid value {invalid_str}"
                 if path:
                     prefix += f" at '{printed_name}{print_path_list(path)}'"

@@ -204,14 +204,21 @@ def coerce_input_value_impl(
         # Ensure every provided field is defined.
         for field_name in input_value:
             if field_name not in fields:
+                is_name = isinstance(field_name, str)
+                printed_name = (
+                    truncate_string(field_name) if is_name else inspect(field_name)
+                )
                 suggestion = suggest_input_field(
-                    fields, field_name, hide_suggestions, suggestion_budget
+                    fields,
+                    field_name,
+                    hide_suggestions or not is_name,
+                    suggestion_budget,
                 )
                 on_error(
                     path.as_list() if path else [],
                     input_value,
                     GraphQLError(
-                        f"Field '{truncate_string(field_name)}'"
+                        f"Field '{printed_name}'"
                         f" is not defined by type '{type_.name}'." + suggestion
                     ),
                 )

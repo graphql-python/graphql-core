@@ -12,7 +12,7 @@ from graphql.execution import ExecutionResult, execute_sync
 from graphql.execution.values import get_variable_values, input_is_nested_too_deeply
 from graphql.language import OperationDefinitionNode, StringValueNode, ValueNode, parse
 from graphql.language.parser import MAX_NESTING_DEPTH
-from graphql.pyutils import Undefined, suggestion_budget
+from graphql.pyutils import Undefined, inspect, suggestion_budget
 from graphql.type import (
     GraphQLArgument,
     GraphQLEnumType,
@@ -547,6 +547,35 @@ def describe_execute_handles_inputs():
                     f" Field '{key_prefix}...' is not defined"
                     " by type 'TestInputObject'."
                 ]
+
+            def limits_the_size_of_the_printed_object_in_each_error():
+                unknown = {f"field{i}": ["x" * 200] * 10 for i in range(10)}
+                result = execute_query(doc, {"input": unknown})
+
+                assert result.errors
+                assert len(result.errors) == 11
+                preview = inspect(unknown)
+                assert len(preview) > 10_000
+                for error in result.errors:
+                    assert error.message.startswith(
+                        f"Variable '$input' got invalid value {preview[:1000]}...; "
+                    )
+
+            def reports_an_unknown_field_that_is_not_a_string():
+                params: Any = {"input": {"c": "foo", 3: 1}}
+                result = execute_query(doc, params)
+
+                assert result == (
+                    None,
+                    [
+                        {
+                            "message": "Variable '$input' got invalid value"
+                            " {'c': 'foo', 3: 1}; Field '3' is not defined"
+                            " by type 'TestInputObject'.",
+                            "locations": [(2, 24)],
+                        }
+                    ],
+                )
 
     def describe_handles_custom_enum_values():
         def allows_custom_enum_values_as_inputs():
