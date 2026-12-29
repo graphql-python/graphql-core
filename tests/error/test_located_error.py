@@ -141,15 +141,37 @@ def describe_located_error():
             assert e.locations == [(1, 3)]
             assert next(iterator) is other_node
 
-    def ignores_a_nodes_attribute_of_an_exception_that_cannot_be_read():
+    def ignores_attributes_of_an_exception_that_cannot_be_read():
+        node = parse("{ f }").definitions[0].selection_set.selections[0]  # type: ignore
+
+        def cannot_read(_self: Any) -> Any:
+            raise RuntimeError("Cannot read")
+
+        for name in ("nodes", "source", "positions"):
+            custom_error = type(
+                "CustomError", (Exception,), {name: property(cannot_read)}
+            )
+            e = located_error(custom_error("failed"), [node], ["f"])
+            assert e.message == "failed"
+            assert e.nodes == [node]
+            assert e.locations == [(1, 3)]
+            assert e.path == ["f"]
+
+    def ignores_positions_of_an_exception_that_cannot_be_iterated():
         node = parse("{ f }").definitions[0].selection_set.selections[0]  # type: ignore
 
         class CustomError(Exception):
-            @property
-            def nodes(self) -> Any:
-                raise RuntimeError("Cannot read")
+            source = "some text"
 
-        e = located_error(CustomError("failed"), [node], ["f"])
+            def __init__(self, positions: Any) -> None:
+                super().__init__("failed")
+                self.positions = positions
+
+        def cannot_iterate() -> Any:
+            yield 5
+            raise RuntimeError("Cannot iterate")
+
+        e = located_error(CustomError(cannot_iterate()), [node], ["f"])
         assert e.message == "failed"
         assert e.nodes == [node]
         assert e.locations == [(1, 3)]
