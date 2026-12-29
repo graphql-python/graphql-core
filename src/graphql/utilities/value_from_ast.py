@@ -21,6 +21,7 @@ from ..type import (
     is_non_null_type,
 )
 from ..type.definition import supports_suggestion_options
+from .coerce_input_value import coerce_default_value
 
 __all__ = ["value_from_ast"]
 
@@ -143,10 +144,11 @@ def value_from_ast(
         for field_name, field in fields.items():
             field_node = field_nodes.get(field_name)
             if not field_node or is_missing_variable(field_node.value, variables):
-                if field.default_value is not Undefined:
+                coerced_default_value = coerce_default_value(field)
+                if coerced_default_value is not Undefined:
                     # Use out name as name if it exists (extension of GraphQL.js).
-                    coerced_obj[field.out_name or field_name] = field.default_value
-                elif is_non_null_type(field.type):  # pragma: no branch
+                    coerced_obj[field.out_name or field_name] = coerced_default_value
+                elif is_non_null_type(field.type):
                     return Undefined
                 continue
             field_value = value_from_ast(field_node.value, field.type, variables)

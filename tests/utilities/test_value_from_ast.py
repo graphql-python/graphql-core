@@ -6,10 +6,11 @@ from typing import Any
 import pytest
 
 from graphql.error import GraphQLError
-from graphql.language import ValueNode, parse_value
+from graphql.language import ValueNode, parse_const_value, parse_value
 from graphql.pyutils import Undefined
 from graphql.type import (
     GraphQLBoolean,
+    GraphQLDefaultInput,
     GraphQLEnumType,
     GraphQLFloat,
     GraphQLID,
@@ -247,6 +248,35 @@ def describe_value_from_ast():
         assert _value_from('{ a: "abc", c: "def" }', test_one_of_input_obj) is Undefined
         assert _value_from("{}", test_one_of_input_obj) is Undefined
         assert _value_from('{ c: "abc" }', test_one_of_input_obj) is Undefined
+
+    def uses_default_values_provided_as_values_or_literals():
+        input_obj = GraphQLInputObjectType(
+            "TestInputWithDefaults",
+            {
+                "value": GraphQLInputField(
+                    GraphQLInt, default=GraphQLDefaultInput(value=42)
+                ),
+                "literal": GraphQLInputField(
+                    GraphQLNonNull(GraphQLInt),
+                    default=GraphQLDefaultInput(literal=parse_const_value("5")),
+                    out_name="external",
+                ),
+                "nullable": GraphQLInputField(
+                    GraphQLInt,
+                    default=GraphQLDefaultInput(literal=parse_const_value("null")),
+                ),
+            },
+        )
+
+        defaults = {"value": 42, "external": 5, "nullable": None}
+        assert _value_from("{}", input_obj) == defaults
+        assert _value_from("{ value: $foo, literal: $foo }", input_obj, {}) == defaults
+        assert _value_from("{ value: 1, literal: 2, nullable: 3 }", input_obj) == {
+            "value": 1,
+            "external": 2,
+            "nullable": 3,
+        }
+        assert _value_from("{ literal: null }", input_obj) is Undefined
 
     def accepts_variable_values_assuming_already_coerced():
         assert _value_from("$var", GraphQLBoolean, {}) is Undefined
