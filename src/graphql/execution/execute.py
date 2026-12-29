@@ -1,16 +1,18 @@
 """GraphQL execution"""
 
-from asyncio import gather
+from asyncio import Future, ensure_future, gather, get_running_loop
 from collections.abc import Mapping
 from contextlib import suppress
 from inspect import isawaitable, iscoroutine
 from typing import (
     Any,
     AsyncIterable,
+    AsyncIterator,
     Awaitable,
     Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     NoReturn,
     Optional,
@@ -51,6 +53,7 @@ from ..type import (
     GraphQLLeafType,
     GraphQLList,
     GraphQLNonNull,
+    GraphQLNullableType,
     GraphQLObjectType,
     GraphQLOutputType,
     GraphQLResolveInfo,
@@ -60,6 +63,7 @@ from ..type import (
     TypeMetaFieldDef,
     TypeNameMetaFieldDef,
     assert_valid_schema,
+    get_nullable_type,
     is_abstract_type,
     is_leaf_type,
     is_list_type,
@@ -364,6 +368,7 @@ class ExecutionContext:
         if is_awaitable:
             self.is_awaitable = is_awaitable  # type: ignore
         self._subfields_cache: Dict[Tuple, Dict[str, List[FieldNode]]] = {}
+        self._background_futures: Set[Future] = set()
 
     @classmethod
     def build(
@@ -849,6 +854,9 @@ class ExecutionContext:
 
         :meta private:
         """
+        item_type = return_type.of_type
+        is_awaitable = self.is_awaitable
+
         if not is_iterable(result):
             # experimental: allow async iterables
             if isinstance(result, AsyncIterable):
@@ -856,7 +864,17 @@ class ExecutionContext:
                 async def async_iterable_to_list(
                     async_result: AsyncIterable[Any],
                 ) -> Any:
-                    sync_result = [item async for item in async_result]
+                    sync_result: List[Any] = []
+                    try:
+                        async for item in async_result:
+                            sync_result.append(item)
+                    except Exception:
+                        self.settle_in_background(
+                            collect_iterator_awaitables(
+                                iter(sync_result), is_awaitable, item_type
+                            )
+                        )
+                        raise
                     return self.complete_list_value(
                         return_type, field_nodes, info, path, sync_result
                     )
@@ -872,61 +890,81 @@ class ExecutionContext:
         # This is specified as a simple map, however we're optimizing the path where
         # the list contains no coroutine objects by avoiding creating another coroutine
         # object.
-        item_type = return_type.of_type
-        is_awaitable = self.is_awaitable
         awaitable_indices: List[int] = []
         append_awaitable = awaitable_indices.append
         completed_results: List[Any] = []
         append_result = completed_results.append
-        for index, item in enumerate(result):
-            # No need to modify the info object containing the path, since from here on
-            # it is not ever accessed by resolver functions.
-            item_path = path.add_key(index, None)
-            completed_item: AwaitableOrValue[Any]
-            if is_awaitable(item):
-                # noinspection PyShadowingNames
-                async def await_completed(item: Any, item_path: Path) -> Any:
+        iterator = iter(result)
+        reading = True
+        try:
+            for index, item in enumerate(iterator):
+                reading = False
+                # No need to modify the info object containing the path, since from
+                # here on it is not ever accessed by resolver functions.
+                item_path = path.add_key(index, None)
+                completed_item: AwaitableOrValue[Any]
+                if is_awaitable(item):
+                    # noinspection PyShadowingNames
+                    async def await_completed(item: Any, item_path: Path) -> Any:
+                        try:
+                            completed = self.complete_value(
+                                item_type, field_nodes, info, item_path, await item
+                            )
+                            if is_awaitable(completed):
+                                return await completed
+                            return completed
+                        except Exception as raw_error:
+                            error = located_error(
+                                raw_error, field_nodes, item_path.as_list()
+                            )
+                            self.handle_field_error(error, item_type, item_path)
+                            return None
+
+                    completed_item = await_completed(item, item_path)
+                else:
                     try:
-                        completed = self.complete_value(
-                            item_type, field_nodes, info, item_path, await item
+                        completed_item = self.complete_value(
+                            item_type, field_nodes, info, item_path, item
                         )
-                        if is_awaitable(completed):
-                            return await completed
-                        return completed
+                        if is_awaitable(completed_item):
+                            # noinspection PyShadowingNames
+                            async def await_completed(
+                                item: Any, item_path: Path
+                            ) -> Any:
+                                try:
+                                    return await item
+                                except Exception as raw_error:
+                                    error = located_error(
+                                        raw_error, field_nodes, item_path.as_list()
+                                    )
+                                    self.handle_field_error(error, item_type, item_path)
+                                    return None
+
+                            completed_item = await_completed(completed_item, item_path)
                     except Exception as raw_error:
                         error = located_error(
                             raw_error, field_nodes, item_path.as_list()
                         )
                         self.handle_field_error(error, item_type, item_path)
-                        return None
+                        completed_item = None
 
-                completed_item = await_completed(item, item_path)
+                if is_awaitable(completed_item):
+                    append_awaitable(index)
+                append_result(completed_item)
+                reading = True
+        except Exception:
+            # Settle the awaitable items in the background before they would be
+            # orphaned. Close the iterator if pulling from it failed, otherwise
+            # drain it so that the awaitable items it still holds are settled, too.
+            awaitables = [completed_results[index] for index in awaitable_indices]
+            if reading:
+                close_iterator(iterator)
             else:
-                try:
-                    completed_item = self.complete_value(
-                        item_type, field_nodes, info, item_path, item
-                    )
-                    if is_awaitable(completed_item):
-                        # noinspection PyShadowingNames
-                        async def await_completed(item: Any, item_path: Path) -> Any:
-                            try:
-                                return await item
-                            except Exception as raw_error:
-                                error = located_error(
-                                    raw_error, field_nodes, item_path.as_list()
-                                )
-                                self.handle_field_error(error, item_type, item_path)
-                                return None
-
-                        completed_item = await_completed(completed_item, item_path)
-                except Exception as raw_error:
-                    error = located_error(raw_error, field_nodes, item_path.as_list())
-                    self.handle_field_error(error, item_type, item_path)
-                    completed_item = None
-
-            if is_awaitable(completed_item):
-                append_awaitable(index)
-            append_result(completed_item)
+                awaitables.extend(
+                    collect_iterator_awaitables(iterator, is_awaitable, item_type)
+                )
+            self.settle_in_background(awaitables)
+            raise
 
         if not awaitable_indices:
             return completed_results
@@ -943,6 +981,30 @@ class ExecutionContext:
             return completed_results
 
         return get_completed_results()
+
+    def settle_in_background(self, awaitables: List[Awaitable[Any]]) -> None:
+        """Settle the given pending awaitables in the background.
+
+        A bubbling synchronous error must not wait for pending awaitables of the same
+        list, but they must still be settled so that their errors can be observed
+        before they would be orphaned. Without a running event loop the awaitables can
+        never run. Pending coroutines are then closed instead to dispose of them.
+
+        :meta private:
+        """
+        if not awaitables:
+            return
+        try:
+            get_running_loop()
+        except RuntimeError:  # no running event loop
+            for awaitable in awaitables:
+                if iscoroutine(awaitable):
+                    awaitable.close()
+            return
+        future = gather(*ensure_futures(awaitables), return_exceptions=True)
+        background_futures = self._background_futures
+        background_futures.add(future)
+        future.add_done_callback(background_futures.discard)
 
     @staticmethod
     def complete_leaf_value(return_type: GraphQLLeafType, result: Any) -> Any:
@@ -1563,6 +1625,104 @@ def invalid_return_type_error(
         f"Expected value of type '{return_type.name}' but got: {inspect(result)}.",
         field_nodes,
     )
+
+
+def collect_iterator_awaitables(
+    iterator: Iterator[Any],
+    is_awaitable: Callable[[Any], bool],
+    item_type: GraphQLOutputType,
+) -> List[Awaitable[Any]]:
+    """Drain a synchronous iterator after an abrupt completion.
+
+    Collects any awaitable values the iterator still holds so that their errors can be
+    observed before they would otherwise be left orphaned. Items of list types are
+    followed according to the given item type, without running field resolvers. If
+    pulling from the iterator fails, the iterator is closed without pulling from it
+    again.
+    """
+    awaitables: List[Awaitable[Any]] = []
+    try:
+        for item in iterator:
+            collect_discarded_value(item, item_type, is_awaitable, awaitables)
+    except Exception:
+        close_iterator(iterator)
+    return awaitables
+
+
+def collect_discarded_value(
+    value: Any,
+    type_: GraphQLOutputType,
+    is_awaitable: Callable[[Any], bool],
+    awaitables: List[Awaitable[Any]],
+) -> None:
+    """Collect the awaitables of a discarded value following its declared type."""
+    # Discarded values must not replace the execution error.
+    with suppress(Exception):
+        nullable_type = get_nullable_type(cast(GraphQLNullableType, type_))
+        if not is_list_type(nullable_type):
+            if is_awaitable(value):
+                awaitables.append(value)
+            return
+        item_type = cast(GraphQLList, nullable_type).of_type
+        if is_awaitable(value):
+            awaitables.append(discard_awaited_list(value, item_type, is_awaitable))
+        else:
+            discard_list(value, item_type, is_awaitable, awaitables)
+
+
+def discard_list(
+    items: Any,
+    item_type: GraphQLOutputType,
+    is_awaitable: Callable[[Any], bool],
+    awaitables: List[Awaitable[Any]],
+) -> None:
+    """Drain a discarded list value or close it without pulling async items."""
+    if is_iterable(items):
+        awaitables.extend(
+            collect_iterator_awaitables(iter(items), is_awaitable, item_type)
+        )
+    elif isinstance(items, AsyncIterable):
+        awaitables.append(close_async_iterator(items.__aiter__()))
+
+
+async def discard_awaited_list(
+    value: Awaitable[Any],
+    item_type: GraphQLOutputType,
+    is_awaitable: Callable[[Any], bool],
+) -> None:
+    """Await a discarded list value, then settle what it still holds."""
+    awaitables: List[Awaitable[Any]] = []
+    discard_list(await value, item_type, is_awaitable, awaitables)
+    await gather(*ensure_futures(awaitables), return_exceptions=True)
+
+
+def ensure_futures(awaitables: List[Awaitable[Any]]) -> List[Future]:
+    """Schedule all discarded awaitables that can be scheduled.
+
+    An awaitable that cannot be run in the current event loop must neither replace the
+    execution error nor prevent the other awaitables from being run.
+    """
+    loop = get_running_loop()
+    futures: List[Future] = []
+    for awaitable in awaitables:
+        with suppress(Exception):
+            futures.append(ensure_future(awaitable, loop=loop))
+    return futures
+
+
+async def close_async_iterator(iterator: AsyncIterator[Any]) -> None:
+    """Close an asynchronous iterator if it can be closed."""
+    aclose = getattr(iterator, "aclose", None)
+    if aclose:
+        await aclose()
+
+
+def close_iterator(iterator: Iterator[Any]) -> None:
+    """Close a synchronous iterator if it can be closed, ignoring any errors."""
+    with suppress(Exception):
+        close = getattr(iterator, "close", None)
+        if close:
+            close()
 
 
 def get_typename(value: Any) -> Optional[str]:

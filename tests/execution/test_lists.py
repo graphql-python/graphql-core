@@ -1,4 +1,5 @@
-from typing import cast, Any, Awaitable
+from asyncio import new_event_loop, sleep
+from typing import cast, Any, Awaitable, List
 
 from pytest import mark
 
@@ -99,6 +100,261 @@ def describe_execute_accepts_any_iterable_as_list_value():
                 }
             ],
         )
+
+
+def describe_execute_discarded_list_items():
+    def _execute(list_field: Any, as_type: str = "[Int!]"):
+        return execute(
+            build_schema(f"type Query {{ listField: {as_type} }}"),
+            parse("{ listField }"),
+            {"listField": list_field},
+        )
+
+    def _expect_list_item_error(list_field: Any, index: int, as_type: str = "[Int!]"):
+        result = _execute(list_field, as_type)
+        assert not is_awaitable(result)
+        assert result == (
+            {"listField": None},
+            [
+                {
+                    "message": "Cannot return null"
+                    " for non-nullable field Query.listField.",
+                    "locations": [(1, 3)],
+                    "path": ["listField", index],
+                }
+            ],
+        )
+
+    async def _settle():
+        for _ in range(5):
+            await sleep(0)
+
+    class Observer:
+        """A factory for failing coroutines that records which have been run."""
+
+        def __init__(self) -> None:
+            self.observed: List[str] = []
+
+        async def item(self, name: str) -> int:
+            self.observed.append(name)
+            raise RuntimeError(f"Item {name} failed")
+
+    class ListField:
+        """An iterator that yields the given values and then fails."""
+
+        def __init__(self, *values: Any, close_error: bool = False) -> None:
+            self.values = iter(values)
+            self.close_error = close_error
+            self.calls: List[str] = []
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self.calls.append("next")
+            for value in self.values:
+                return value
+            raise RuntimeError("Cannot read")
+
+        def close(self):
+            self.calls.append("close")
+            if self.close_error:
+                raise RuntimeError("Cannot close")
+
+    class UnclosableListField:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise RuntimeError("Cannot read")
+
+    @mark.asyncio
+    async def observes_a_pending_item_when_the_next_pull_throws():
+        observer = Observer()
+
+        def items():
+            yield observer.item("a")
+            raise RuntimeError("Cannot read")
+
+        result = _execute(items())
+        assert not is_awaitable(result)
+        assert result == (
+            {"listField": None},
+            [{"message": "Cannot read", "locations": [(1, 3)], "path": ["listField"]}],
+        )
+        await _settle()
+        assert observer.observed == ["a"]
+
+    @mark.asyncio
+    @mark.parametrize("make_list", [list, tuple, iter, dict.fromkeys])
+    async def observes_remaining_items_after_a_non_null_item_fails(make_list):
+        observer = Observer()
+        items = make_list([observer.item("a"), None, observer.item("b"), 1])
+        if isinstance(items, dict):
+            items = items.keys()
+        _expect_list_item_error(items, 1)
+        await _settle()
+        assert observer.observed == ["a", "b"]
+
+    @mark.asyncio
+    async def drains_a_generator_after_a_non_null_item_fails():
+        observer = Observer()
+        calls: List[str] = []
+
+        def items():
+            try:
+                yield None
+                calls.append("next")
+                yield observer.item("a")
+            finally:
+                calls.append("finally")
+
+        _expect_list_item_error(items(), 0)
+        assert calls == ["next", "finally"]
+        await _settle()
+        assert observer.observed == ["a"]
+
+    def closes_a_list_after_a_failed_pull_and_preserves_the_original_error():
+        list_field = ListField(close_error=True)
+        assert _execute(list_field) == (
+            {"listField": None},
+            [{"message": "Cannot read", "locations": [(1, 3)], "path": ["listField"]}],
+        )
+        assert list_field.calls == ["next", "close"]
+
+    def handles_a_failed_pull_from_an_iterator_that_cannot_be_closed():
+        result = _execute(UnclosableListField())
+        assert isinstance(result, ExecutionResult)
+        assert result.errors == [
+            {"message": "Cannot read", "locations": [(1, 3)], "path": ["listField"]}
+        ]
+
+    def closes_an_interrupted_list_when_draining_it_fails():
+        list_field = ListField(None, close_error=True)
+        _expect_list_item_error(list_field, 0)
+        assert list_field.calls == ["next", "next", "close"]
+
+    @mark.asyncio
+    async def continues_past_a_discarded_list_that_cannot_create_an_iterator():
+        observer = Observer()
+
+        class InvalidList:
+            def __iter__(self):
+                raise RuntimeError("Cannot create iterator")
+
+        _expect_list_item_error(
+            [None, InvalidList(), [observer.item("a")]], 0, "[[Int]!]"
+        )
+        await _settle()
+        assert observer.observed == ["a"]
+
+    @mark.asyncio
+    async def observes_items_inside_discarded_lists_and_awaited_lists():
+        observer = Observer()
+
+        def nested_items():
+            yield observer.item("generator")
+
+        async def awaited(items):
+            return items
+
+        async def failing_row():
+            raise RuntimeError("Cannot get row")
+
+        _expect_list_item_error(
+            [
+                None,
+                [1, observer.item("list")],
+                awaited({observer.item("set")}),
+                awaited(nested_items()),
+                failing_row(),
+                "no list",
+            ],
+            0,
+            "[[Int]!]",
+        )
+        await _settle()
+        assert observer.observed == ["list", "set", "generator"]
+
+    def closes_a_discarded_nested_iterator_when_its_pull_fails():
+        nested = ListField()
+        _expect_list_item_error([None, nested], 0, "[[Int]!]")
+        assert nested.calls == ["next", "close"]
+
+    @mark.asyncio
+    async def closes_discarded_async_iterables_without_pulling_from_them():
+        calls: List[str] = []
+
+        class AsyncRow:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):  # pragma: no cover
+                calls.append("anext")
+                raise StopAsyncIteration
+
+        class ClosableAsyncRow(AsyncRow):
+            async def aclose(self):
+                calls.append("aclose")
+
+        rows = [None, AsyncRow(), ClosableAsyncRow()]
+        _expect_list_item_error(rows, 0, "[[Int]!]")
+        await _settle()
+        assert calls == ["aclose"]
+
+    @mark.asyncio
+    async def observes_pending_items_when_an_async_iterable_fails():
+        observer = Observer()
+
+        async def items():
+            yield observer.item("a")
+            raise RuntimeError("Cannot read")
+
+        result = _execute(items())
+        assert is_awaitable(result)
+        assert await cast(Awaitable[Any], result) == (
+            {"listField": None},
+            [{"message": "Cannot read", "locations": [(1, 3)], "path": ["listField"]}],
+        )
+        await _settle()
+        assert observer.observed == ["a"]
+
+    @mark.asyncio
+    @mark.parametrize("nested", [False, True])
+    async def keeps_the_item_error_when_a_discarded_item_cannot_be_scheduled(nested):
+        class InvalidAwaitable:
+            __await__ = None
+
+        observer = Observer()
+        loop = new_event_loop()
+        try:
+            items = [
+                None,
+                InvalidAwaitable(),
+                loop.create_future(),
+                observer.item("a"),
+            ]
+            if nested:
+
+                async def row():
+                    return items
+
+                _expect_list_item_error([None, row()], 0, "[[Int]!]")
+            else:
+                _expect_list_item_error(items, 0)
+            await _settle()
+        finally:
+            loop.close()
+        assert observer.observed == ["a"]
+
+    def disposes_of_discarded_items_without_a_running_event_loop():
+        class AwaitableItem:
+            def __await__(self):  # pragma: no cover
+                raise RuntimeError("Must not be awaited")
+
+        observer = Observer()
+        _expect_list_item_error([None, observer.item("a"), AwaitableItem()], 0)
+        assert observer.observed == []
 
 
 def describe_execute_handles_list_nullability():
