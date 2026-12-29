@@ -73,6 +73,19 @@ def describe_located_error():
         assert e.nodes
         assert len(e.nodes) == 50
 
+    def ignores_a_different_positions_attribute_of_an_exception():
+        node = parse("{ f }").definitions[0].selection_set.selections[0]  # type: ignore
+        for positions in (3, True, object(), iter([1])):
+
+            class CustomError(Exception):
+                pass
+
+            original_error: Any = CustomError("failed")
+            original_error.positions = positions
+            e = located_error(original_error, [node], ["f"])
+            assert e.message == "failed"
+            assert e.locations == [(1, 3)]
+
     def handles_lazy_error_messages():
         class LazyString:
             def __str__(self) -> str:

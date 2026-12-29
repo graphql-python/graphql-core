@@ -292,6 +292,39 @@ def describe_graphql_error():
             (11, 1),
         ]
 
+    @pytest.mark.parametrize("count", [99, 100, 101, 250])
+    def limits_the_number_of_positions_and_locations(count):
+        limited = min(count, 100)
+        many_fields = Source("{" + " f" * count + " }")
+        document = parse(many_fields)
+        operation = cast("OperationDefinitionNode", document.definitions[0])
+        nodes = list(operation.selection_set.selections)
+        assert len(nodes) == count
+        positions = [2 + 2 * i for i in range(count)]
+        locations = [SourceLocation(1, 3 + 2 * i) for i in range(limited)]
+
+        e = GraphQLError("msg", nodes)
+        assert e.nodes is nodes  # all nodes are kept
+        assert e.source is many_fields
+        assert e.positions == positions[:limited]
+        assert e.locations == locations
+        assert len(e.formatted["locations"]) == limited
+        assert str(e).count("GraphQL request:1:") == limited
+        assert str(e).startswith("msg\n\nGraphQL request:1:3\n")
+        assert f"GraphQL request:1:{1 + 2 * limited}\n" in str(e)
+
+        e = GraphQLError("msg", source=many_fields, positions=positions)
+        assert e.nodes is None
+        assert e.positions == positions[:limited]
+        assert e.locations == locations
+        assert str(e).count("GraphQL request:1:") == limited
+
+        # Other collections are supported as well.
+        e = GraphQLError("msg", tuple(nodes), many_fields, dict.fromkeys(positions))
+        assert e.nodes == nodes
+        assert list(e.positions or []) == positions[:limited]
+        assert e.locations == locations
+
     def defaults_to_original_error_extension_only_if_arg_is_not_passed():
         original_extensions = {"original": "extensions"}
         original_error = GraphQLError("original", extensions=original_extensions)

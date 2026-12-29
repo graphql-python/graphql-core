@@ -1893,6 +1893,32 @@ def describe_execute_fields_that_are_selected_many_times():
         assert [len(error.nodes or []) for error in result.errors] == [10]
         assert "Expected value of type 'Item'" in result.errors[0].message
 
+    @pytest.mark.parametrize("with_path", [False, True])
+    def limits_the_locations_of_errors_that_a_resolver_creates(with_path):
+        raised: list[GraphQLError] = []
+
+        def fail(info: GraphQLResolveInfo) -> Any:
+            path = info.path.as_list() if with_path else None
+            error = GraphQLError("failed", info.field_nodes, path=path)
+            raised.append(error)
+            raise error
+
+        schema = build_schema("type Item { field: Int } type Query { items: [Item] }")
+        source = f"{{ items {{ {'field ' * 150} }} }}"
+        result = execute_sync(schema, parse(source), {"items": [{"field": fail}] * 3})
+
+        assert result.errors
+        assert [error.path for error in result.errors] == [
+            ["items", index, "field"] for index in range(3)
+        ]
+        # An error that already has a path is not changed.
+        limit = 100 if with_path else 10
+        for error, original_error in zip(result.errors, raised, strict=True):
+            assert (error is original_error) is with_path
+            assert len(error.locations or []) == len(error.positions or []) == limit
+            assert len(original_error.locations or []) == 100
+            assert len(original_error.nodes or []) == 150
+
     async def limits_the_number_of_nodes_in_errors_of_subscriptions():
         schema = build_schema(
             "type Query { field: Int } type Subscription { field: Int }"

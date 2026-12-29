@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 from ..pyutils import Undefined
 
 if TYPE_CHECKING:
-    from ..language.ast import Node
+    from ..language.ast import Location, Node
     from ..language.location import (
         FormattedSourceLocation,
         SourceLocation,
@@ -78,6 +79,12 @@ class GraphQLFormattedError(TypedDict, total=False):
     Reserved for implementors to extend the protocol however they see fit, and hence
     there are no additional restrictions on its contents.
     """
+
+
+# The maximum number of locations in an error. The same field can be selected or the
+# same name can be used very many times. Therefore, only the
+# positions and locations of the first nodes are computed and printed.
+MAX_ERROR_LOCATIONS = 100
 
 
 class GraphQLError(Exception):
@@ -177,6 +184,8 @@ class GraphQLError(Exception):
     Errors during validation often contain multiple locations, for example to point out
     two things with the same name. Errors during execution include a single location,
     the field which produced the error.
+
+    Only the locations of the first 100 nodes or positions are listed.
     """
 
     path: list[str | int] | None
@@ -202,7 +211,7 @@ class GraphQLError(Exception):
     """Error positions
 
     A list of character offsets within the source GraphQL document which correspond
-    to this error.
+    to this error. Only the first 100 positions are listed.
     """
 
     original_error: Exception | None
@@ -274,9 +283,7 @@ class GraphQLError(Exception):
             # The parser creates tuples of nodes, so any collection is accepted.
             nodes = list(nodes) if isinstance(nodes, Collection) else [nodes]
         self.nodes = nodes or None  # type: ignore
-        node_locations = (
-            [node.loc for node in nodes if node.loc] if nodes else []  # type: ignore
-        )
+        node_locations = get_node_locations(self.nodes) if self.nodes else []
 
         # Compute locations in the source for the given nodes/positions.
         self.source = source
@@ -284,7 +291,14 @@ class GraphQLError(Exception):
             loc = node_locations[0]
             if loc.source:  # pragma: no branch
                 self.source = loc.source
-        if not positions and node_locations:
+        if positions:
+            # Exceptions of an application can have a different attribute of this name.
+            if (
+                isinstance(positions, Collection)
+                and len(positions) > MAX_ERROR_LOCATIONS
+            ):
+                positions = [*islice(positions, MAX_ERROR_LOCATIONS)]
+        elif node_locations:
             positions = [loc.start for loc in node_locations]
         self.positions = positions or None
         source_positions = (
@@ -344,7 +358,7 @@ class GraphQLError(Exception):
         output = [self.message]
 
         if self.nodes:
-            output.extend(print_location(node.loc) for node in self.nodes if node.loc)
+            output.extend(map(print_location, get_node_locations(self.nodes)))
         elif self.source and self.locations:
             source = self.source
             output.extend(
@@ -412,3 +426,10 @@ class GraphQLError(Exception):
         if self.extensions:
             formatted["extensions"] = self.extensions
         return formatted
+
+
+def get_node_locations(nodes: list[Node]) -> list[Location]:
+    """Get the locations of the first nodes of an error."""
+    if len(nodes) > MAX_ERROR_LOCATIONS:
+        nodes = nodes[:MAX_ERROR_LOCATIONS]
+    return [node.loc for node in nodes if node.loc]
