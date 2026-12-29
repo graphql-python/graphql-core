@@ -209,7 +209,9 @@ class CollectedErrors:
     ended: bool
     """Whether the execution collecting these errors has ended or been aborted."""
 
-    _error_positions: set[Path | None] | None
+    # The nulled positions by the id of their paths, since hashing a path takes longer
+    # the deeper it is. The values keep the paths alive.
+    _error_positions: dict[int, Path | None] | None
     _last_live_parent: Path | None
     _errors: list[GraphQLError]
 
@@ -237,9 +239,9 @@ class CollectedErrors:
             return
         error_positions = self._error_positions
         if error_positions is None:
-            self._error_positions = {path}
+            self._error_positions = {id(path): path}
         else:
-            error_positions.add(path)
+            error_positions[id(path)] = path
         self._errors.append(error)
 
     def has_nulled_position(self, start_path: Path | None) -> bool:
@@ -248,7 +250,7 @@ class CollectedErrors:
         if not error_positions:
             return False
         path = start_path
-        while path not in error_positions:
+        while id(path) not in error_positions:
             # Sibling fields and list items share the same ancestors.
             if path is None or path is self._last_live_parent:
                 self._last_live_parent = start_path.prev if start_path else None
