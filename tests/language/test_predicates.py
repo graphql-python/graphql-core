@@ -202,6 +202,14 @@ def describe_ast_node_predicates():
         assert is_const_value_node(parse_value('[ "value" ]')) is True
         assert is_const_value_node(parse_value("[ $var ]")) is False
 
+        # A list or object is constant only if all of its values are,
+        # and empty lists and objects are constant.
+        assert is_const_value_node(parse_value("[]")) is True
+        assert is_const_value_node(parse_value("{}")) is True
+        assert is_const_value_node(parse_value('[ "value", $var ]')) is False
+        assert is_const_value_node(parse_value('{ a: "value", b: $var }')) is False
+        assert is_const_value_node(parse_value("[[1], [$var]]")) is False
+
     def check_type_node():
         assert filter_nodes(is_type_node) == [
             "list_type",
