@@ -10,7 +10,7 @@ __all__ = ["version", "version_info", "version_info_js", "version_js"]
 
 version = "3.3.3"
 
-version_js = "17.1.0"
+version_js = "17.2.0"
 
 
 _re_version = re.compile(r"(\d+)\.(\d+)\.(\d+)(\D*)(\d*)")

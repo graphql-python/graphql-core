@@ -16,7 +16,7 @@ complete test suite of GraphQL.js, ensuring that this port is reliable and compa
 with GraphQL.js.
 
 The current stable version 3.3.3 of GraphQL-core is up-to-date with GraphQL.js
-version 17.1.0 and supports Python versions 3.10 to 3.15.
+version 17.2.0 and supports Python versions 3.10 to 3.15.
 
 If you need compatibility with GraphQL.js 16 or support for Python 3.7 to 3.9,
 you can use the latest version 3.2.15 from the 3.2 branch.
