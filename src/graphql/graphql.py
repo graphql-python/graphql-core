@@ -12,6 +12,7 @@ from .execution.execute import (
     assume_not_awaitable,
 )
 from .execution.executor import discard_awaitable
+from .execution.types import request_error_result
 from .harness import GraphQLHarness, default_harness
 from .pyutils.is_awaitable import is_awaitable as default_is_awaitable
 from .type import (
@@ -453,7 +454,7 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
         validation_errors: list[GraphQLError], document: DocumentNode
     ) -> AwaitableOrValue[ExecutionResult]:
         if validation_errors:
-            return ExecutionResult(data=None, errors=validation_errors)
+            return request_error_result(validation_errors)
 
         if sync and harness.execute is default_harness.execute:
             return execute_sync(
@@ -551,7 +552,7 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
             try:
                 parsed_document = await awaitable_document
             except GraphQLError as error:
-                return ExecutionResult(data=None, errors=[error])
+                return request_error_result([error])
             if isinstance(parsed_document, ExecutionResult):
                 return parsed_document
             result = validate_and_execute(parsed_document)
@@ -595,7 +596,7 @@ def parse_request(
     :meta private:
     """
     if schema_validation_errors := validate_schema(schema):
-        return ExecutionResult(data=None, errors=schema_validation_errors)
+        return request_error_result(schema_validation_errors)
 
     # Pass these limits only when set, so that a custom harness
     # with a parse function that does not know them keeps working.
@@ -618,7 +619,7 @@ def parse_request(
             **parse_limits,
         )
     except GraphQLError as error:
-        return ExecutionResult(data=None, errors=[error])
+        return request_error_result([error])
 
 
 def get_validation_limits(max_fragment_reuse_work: float | None) -> dict[str, Any]:

@@ -84,7 +84,10 @@ class ExecutionResult:  # noqa: PLW1641
     extensions: dict[str, Any] | None
     """Extension fields to include in the formatted result."""
 
-    __slots__ = "data", "errors", "extensions"
+    __slots__ = "_is_request_error", "data", "errors", "extensions"
+
+    # Whether the request failed before the execution could begin.
+    _is_request_error: bool
 
     def __init__(
         self,
@@ -95,6 +98,7 @@ class ExecutionResult:  # noqa: PLW1641
         self.data = data
         self.errors = errors
         self.extensions = extensions
+        self._is_request_error = False
 
     def __repr__(self) -> str:
         name = self.__class__.__name__
@@ -106,8 +110,16 @@ class ExecutionResult:  # noqa: PLW1641
 
     @property
     def formatted(self) -> FormattedExecutionResult:
-        """Get execution result formatted according to the specification."""
-        formatted: FormattedExecutionResult = {"data": self.data}
+        """Get execution result formatted according to the specification.
+
+        If the request failed before the execution could begin, for instance because
+        of invalid variable values, then the formatted result does not contain "data".
+        """
+        formatted: FormattedExecutionResult = {}
+        # The attribute is missing in subclasses that do not call the constructor.
+        is_request_error = getattr(self, "_is_request_error", False)
+        if self.data is not None or not is_request_error:
+            formatted["data"] = self.data
         if self.errors is not None:
             formatted["errors"] = [error.formatted for error in self.errors]
         if self.extensions is not None:
@@ -134,6 +146,16 @@ class ExecutionResult:  # noqa: PLW1641
 
     def __ne__(self, other: object) -> bool:
         return not self == other
+
+
+def request_error_result(errors: list[GraphQLError]) -> ExecutionResult:
+    """Create the result of a request that failed before the execution could begin.
+
+    For internal use only.
+    """
+    result = ExecutionResult(None, errors)
+    result._is_request_error = True  # noqa: SLF001
+    return result
 
 
 class FormattedExecutionResult(TypedDict, total=False):

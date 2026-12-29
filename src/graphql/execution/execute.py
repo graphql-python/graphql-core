@@ -37,7 +37,11 @@ from .executor import (
 )
 from .executor_throwing_on_incremental import ExecutorThrowingOnIncremental
 from .incremental.incremental_executor import IncrementalExecutor
-from .types import ExecutionResult, ExperimentalIncrementalExecutionResults
+from .types import (
+    ExecutionResult,
+    ExperimentalIncrementalExecutionResults,
+    request_error_result,
+)
 from .values import get_argument_values
 
 if TYPE_CHECKING:
@@ -337,7 +341,7 @@ def execute(  # noqa: PLR0913, PLR0917
 
     # Return early errors if executor failed.
     if isinstance(executor, list):
-        return ExecutionResult(None, errors=executor)
+        return request_error_result(executor)
 
     result = executor.execute_operation()
     if isinstance(result, ExecutionResult):
@@ -519,7 +523,7 @@ def experimental_execute_incrementally(  # noqa: PLR0913, PLR0917
 
     # Return early errors if executor failed.
     if isinstance(executor, list):
-        return ExecutionResult(None, errors=executor)
+        return request_error_result(executor)
 
     return executor.execute_operation()
 
@@ -649,7 +653,7 @@ def execute_sync(  # noqa: PLR0913, PLR0917
 
     # Return early errors if executor failed.
     if isinstance(executor, list):
-        return ExecutionResult(None, errors=executor)
+        return request_error_result(executor)
 
     if check_sync:
         executor.track_awaitables()
@@ -854,7 +858,7 @@ def subscribe(
 
     # Return early errors if executor failed.
     if isinstance(executor, list):
-        return ExecutionResult(None, errors=executor)
+        return request_error_result(executor)
 
     if not is_subscription_operation_definition_node(executor.operation):
         msg = "Expected subscription operation."
@@ -1086,13 +1090,12 @@ def create_source_event_stream(
     try:
         event_stream = execute_subscription(executor)
     except GraphQLError as error:
-        return ExecutionResult(None, errors=[error])
+        return request_error_result([error])
     except RecursionError:
         # This error is never raised, so it has no traceback or context
         # that would keep all the frames of the recursion alive.
-        return ExecutionResult(
-            None,
-            errors=[GraphQLError(SELECTIONS_NESTED_TOO_DEEPLY, executor.operation)],
+        return request_error_result(
+            [GraphQLError(SELECTIONS_NESTED_TOO_DEEPLY, executor.operation)]
         )
 
     if executor.is_awaitable(event_stream):
@@ -1101,7 +1104,7 @@ def create_source_event_stream(
             try:
                 return await event_stream
             except GraphQLError as error:
-                return ExecutionResult(None, errors=[error])
+                return request_error_result([error])
 
         return await_event_stream()
 

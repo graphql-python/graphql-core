@@ -1,7 +1,22 @@
+from copy import copy
+from typing import Any
+
 import pytest
 
 from graphql.error import GraphQLError
-from graphql.execution import ExecutionResult
+from graphql.execution import (
+    ExecutionResult,
+    execute,
+    execute_sync,
+    experimental_execute_incrementally,
+    subscribe,
+)
+from graphql.graphql import graphql, graphql_sync
+from graphql.language import parse
+from graphql.type import GraphQLSchema
+from graphql.utilities import build_schema
+
+pytestmark = pytest.mark.anyio
 
 
 def describe_execution_result():
@@ -113,3 +128,88 @@ def describe_execution_result():
         res = ExecutionResult(data, errors, extensions)
         with pytest.raises(ValueError, match="not enough values to unpack"):
             _res_data, _res_errors, _res_extensions = res
+
+
+def describe_formatted_result_without_data():
+    schema = build_schema(
+        """
+        type Query {
+          field(arg: Int): String
+          required: String!
+        }
+
+        type Subscription {
+          field(arg: Int): String
+        }
+        """
+    )
+    message = (
+        "Variable '$v' has invalid value: Int cannot represent non-integer value: 'bad'"
+    )
+    source = "query ($v: Int) { field(arg: $v) }"
+    variables = {"v": "bad"}
+
+    def _check(result: Any, error_message: str) -> None:
+        assert isinstance(result, ExecutionResult)
+        assert result.data is None
+        assert result.errors
+        assert [error.message for error in result.errors] == [error_message]
+        assert result.formatted == {"errors": [result.errors[0].formatted]}
+        assert result == ExecutionResult(None, result.errors)
+        assert copy(result).formatted == result.formatted
+        result.extensions = {"foo": "bar"}
+        assert result.formatted == {
+            "errors": [result.errors[0].formatted],
+            "extensions": {"foo": "bar"},
+        }
+
+    async def omits_data_for_invalid_variable_values():
+        document = parse(source)
+        for function in (execute, execute_sync, experimental_execute_incrementally):
+            _check(function(schema, document, variable_values=variables), message)
+        _check(graphql_sync(schema, source, variable_values=variables), message)
+        _check(await graphql(schema, source, variable_values=variables), message)
+        document = parse("subscription ($v: Int) { field(arg: $v) }")
+        _check(subscribe(schema, document, variable_values=variables), message)
+
+    async def omits_data_for_other_request_errors():
+        for invalid_schema, invalid_source, error_message in (
+            (GraphQLSchema(), "{ field }", "Query root type must be provided."),
+            (schema, "{", "Syntax Error: Expected Name, found <EOF>."),
+            (schema, "{ foo }", "Cannot query field 'foo' on type 'Query'."),
+        ):
+            _check(graphql_sync(invalid_schema, invalid_source), error_message)
+            _check(await graphql(invalid_schema, invalid_source), error_message)
+        _check(
+            execute(schema, parse("fragment F on Query { field }")),
+            "Must provide an operation.",
+        )
+
+    def omits_data_if_the_source_event_stream_cannot_be_created():
+        def fail(_root: Any, _info: Any) -> Any:
+            raise RuntimeError("Oops")
+
+        document = parse("subscription { field }")
+        _check(subscribe(schema, document, subscribe_field_resolver=fail), "Oops")
+
+    def keeps_data_if_a_field_error_makes_the_whole_result_null():
+        result = graphql_sync(schema, "{ required }")
+        assert result.errors
+        assert result.formatted == {
+            "data": None,
+            "errors": [result.errors[0].formatted],
+        }
+
+    def keeps_data_in_results_created_by_applications():
+        error = GraphQLError("Some error")
+        assert ExecutionResult(None, [error]).formatted == {
+            "data": None,
+            "errors": [{"message": "Some error"}],
+        }
+
+    def keeps_data_in_subclasses_that_do_not_call_the_constructor():
+        class CustomResult(ExecutionResult):
+            def __init__(self) -> None:
+                self.data = self.errors = self.extensions = None
+
+        assert CustomResult().formatted == {"data": None}
