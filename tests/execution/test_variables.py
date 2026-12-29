@@ -11,8 +11,19 @@ import pytest
 from graphql import graphql_sync
 from graphql.error import GraphQLError
 from graphql.execution import ExecutionResult, execute_sync
-from graphql.execution.values import get_variable_values, input_is_nested_too_deeply
-from graphql.language import OperationDefinitionNode, StringValueNode, ValueNode, parse
+from graphql.execution.values import (
+    get_argument_values,
+    get_variable_values,
+    input_is_nested_too_deeply,
+)
+from graphql.language import (
+    FieldNode,
+    NameNode,
+    OperationDefinitionNode,
+    StringValueNode,
+    ValueNode,
+    parse,
+)
 from graphql.language.parser import MAX_NESTING_DEPTH
 from graphql.pyutils import Undefined, suggestion_budget
 from graphql.type import (
@@ -1826,6 +1837,12 @@ def describe_execute_handles_inputs():
             result = execute_query("{ fieldWithDefaultArgumentValue }")
 
             assert result == ({"fieldWithDefaultArgumentValue": "'Hello World'"}, None)
+
+        def when_the_field_node_has_no_arguments():
+            field = TestType.fields["fieldWithDefaultArgumentValue"]
+            node = FieldNode(name=NameNode(value="fieldWithDefaultArgumentValue"))
+            assert not node.arguments
+            assert get_argument_values(field, node) == {"input": "Hello World"}
 
         def when_omitted_variable_provided():
             result = execute_query(

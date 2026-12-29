@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, TypeVar
 
 from ..error import GraphQLError
 from ..language import (
@@ -52,6 +52,8 @@ if TYPE_CHECKING:
 
     from ..language import ArgumentNode, FragmentArgumentNode, ValueNode
     from ..type import GraphQLArgument, GraphQLInputType
+
+TArg = TypeVar("TArg", "ArgumentNode", "FragmentArgumentNode")
 
 __all__ = [
     "FragmentVariableValueSource",
@@ -392,7 +394,7 @@ def get_fragment_variable_values(
 
     :meta private:
     """
-    arg_node_map = {arg.name.value: arg for arg in fragment_spread_node.arguments or []}
+    arg_node_map = get_argument_node_map(fragment_spread_node.arguments)
     sources: dict[str, FragmentVariableValueSource] = {}
     coerced: dict[str, Any] = {}
     for var_name, var_signature in fragment_signatures.items():
@@ -482,7 +484,7 @@ def get_argument_values(
     if not type_def.args:
         return coerced_values
 
-    arg_node_map = {arg.name.value: arg for arg in node.arguments or []}
+    arg_node_map = get_argument_node_map(node.arguments)
 
     for name, arg_def in type_def.args.items():
         coerce_argument(
@@ -497,6 +499,11 @@ def get_argument_values(
             suggestion_budget,
         )
     return coerced_values
+
+
+def get_argument_node_map(argument_nodes: Collection[TArg] | None) -> dict[str, TArg]:
+    """Get a mapping from argument names to argument nodes."""
+    return {arg.name.value: arg for arg in argument_nodes} if argument_nodes else {}
 
 
 def _default_value_error_handler(
