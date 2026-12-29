@@ -39,6 +39,7 @@ from .replace_variables import replace_variables
 
 if TYPE_CHECKING:
     from ..execution.values import FragmentVariableValues, VariableValues
+    from ..type import GraphQLInputFieldMap
 
 __all__ = ["validate_input_literal", "validate_input_value"]
 
@@ -195,10 +196,8 @@ def validate_input_value_impl(
                 printed_name = (
                     truncate_string(field_name) if is_name else inspect(field_name)
                 )
-                suggestion = (
-                    did_you_mean(suggestion_list(field_name, field_defs))
-                    if is_name and not hide_suggestions
-                    else ""
+                suggestion = suggest_input_field(
+                    field_defs, field_name, hide_suggestions or not is_name
                 )
                 printed_value = printed_value or inspect(input_value)
                 report_invalid_value(
@@ -263,6 +262,12 @@ def validate_input_value_impl(
                 path,
                 caught_error,
             )
+
+
+def suggest_input_field(
+    fields: GraphQLInputFieldMap, field_name: str, hide_suggestions: bool
+) -> str:
+    return "" if hide_suggestions else did_you_mean(suggestion_list(field_name, fields))
 
 
 def report_invalid_value(
@@ -520,10 +525,8 @@ def validate_input_literal_impl(
         for field_node in fields:
             field_name = field_node.name.value
             if field_name not in field_defs:
-                suggestion = (
-                    ""
-                    if hide_suggestions
-                    else did_you_mean(suggestion_list(field_name, field_defs))
+                suggestion = suggest_input_field(
+                    field_defs, field_name, hide_suggestions
                 )
                 printed_value = printed_value or print_for_error(value_node)
                 report_invalid_literal(

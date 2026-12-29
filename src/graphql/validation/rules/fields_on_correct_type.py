@@ -62,21 +62,11 @@ class FieldsOnCorrectTypeRule(ValidationRule):
         schema = self.context.schema
         field_name = node.name.value
 
-        # First determine if there are any suggested types to condition on.
-        suggestion = did_you_mean(
-            []
+        suggestion = (
+            ""
             if self.context.hide_suggestions
-            else get_suggested_type_names(schema, type_, field_name),
-            "to use an inline fragment on",
+            else get_field_suggestion(schema, type_, field_name)
         )
-
-        # If there are no suggested types, then perhaps this was a typo?
-        if not suggestion:
-            suggestion = did_you_mean(
-                []
-                if self.context.hide_suggestions
-                else get_suggested_field_names(type_, field_name)
-            )
 
         # Report an error, including helpful suggestions.
         self.report_error(
@@ -85,6 +75,16 @@ class FieldsOnCorrectTypeRule(ValidationRule):
                 node,
             )
         )
+
+
+def get_field_suggestion(
+    schema: GraphQLSchema, type_: GraphQLOutputType, field_name: str
+) -> str:
+    """Suggest types to condition on or, if there are none, similar field names."""
+    suggested_types = get_suggested_type_names(schema, type_, field_name)
+    if suggested_types:
+        return did_you_mean(suggested_types, "to use an inline fragment on")
+    return did_you_mean(get_suggested_field_names(type_, field_name))
 
 
 def get_suggested_type_names(

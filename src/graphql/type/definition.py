@@ -2645,16 +2645,16 @@ class GraphQLEnumType(GraphQLNamedType):
                 enum_value = self.values[input_value]
             except KeyError as error:
                 value_str = truncate_string(input_value)
-                msg = f"Value '{value_str}' does not exist in '{self.name}' enum." + (
-                    ""
-                    if hide_suggestions
-                    else did_you_mean_enum_value(self, input_value)
+                msg = (
+                    f"Value '{value_str}' does not exist in '{self.name}' enum."
+                    + did_you_mean_enum_value(self, input_value, hide_suggestions)
                 )
                 raise GraphQLError(msg) from error
             return enum_value.value
         value_str = inspect(input_value)
-        msg = f"Enum '{self.name}' cannot represent non-string value: {value_str}." + (
-            "" if hide_suggestions else did_you_mean_enum_value(self, value_str)
+        msg = (
+            f"Enum '{self.name}' cannot represent non-string value: {value_str}."
+            + did_you_mean_enum_value(self, value_str, hide_suggestions)
         )
         raise GraphQLError(msg)
 
@@ -2714,18 +2714,18 @@ class GraphQLEnumType(GraphQLNamedType):
                 enum_value = self.values[value_node.value]
             except KeyError as error:
                 value_str = print_for_error(value_node)
-                msg = f"Value '{value_str}' does not exist in '{self.name}' enum." + (
-                    ""
-                    if hide_suggestions
-                    else did_you_mean_enum_value(self, value_node.value)
+                msg = (
+                    f"Value '{value_str}' does not exist in '{self.name}' enum."
+                    + did_you_mean_enum_value(self, value_node.value, hide_suggestions)
                 )
                 raise GraphQLError(msg, value_node) from error
             return enum_value.value
         value_str = print_for_error(value_node)
-        msg = f"Enum '{self.name}' cannot represent non-enum value: {value_str}." + (
-            ""
-            if hide_suggestions or value_str.endswith("...")
-            else did_you_mean_enum_value(self, value_str)
+        msg = (
+            f"Enum '{self.name}' cannot represent non-enum value: {value_str}."
+            + did_you_mean_enum_value(
+                self, value_str, hide_suggestions or value_str.endswith("...")
+            )
         )
         raise GraphQLError(msg, value_node)
 
@@ -2805,8 +2805,12 @@ def assert_enum_type(type_: Any) -> GraphQLEnumType:
     return type_
 
 
-def did_you_mean_enum_value(enum_type: GraphQLEnumType, unknown_value_str: str) -> str:
+def did_you_mean_enum_value(
+    enum_type: GraphQLEnumType, unknown_value_str: str, hide_suggestions: bool
+) -> str:
     """Return suggestions for enum value."""
+    if hide_suggestions:
+        return ""
     suggested_values = suggestion_list(unknown_value_str, enum_type.values)
     return did_you_mean(suggested_values, "the enum value")
 
