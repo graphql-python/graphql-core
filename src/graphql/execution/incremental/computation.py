@@ -130,14 +130,15 @@ class Computation(Generic[T]):
         started and had not yet settled, None otherwise.
         """
         status = self._status
-        if status is None or status is _PENDING:
-            self._reject(reason)
-            future = self._future
-            if future is not None:
-                cancel_once(future)
-            on_abort = self._on_abort
-            if self._started and on_abort is not None:
-                return on_abort(reason)
+        if status is _FULFILLED or status is _REJECTED:
+            return None
+        self._reject(reason)
+        future = self._future
+        if future is not None:
+            cancel_once(future)
+        on_abort = self._on_abort
+        if self._started and on_abort is not None:
+            return on_abort(reason)
         return None
 
     def _settle(self, future: Future[T]) -> None:

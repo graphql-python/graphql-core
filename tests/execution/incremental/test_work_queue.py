@@ -136,6 +136,33 @@ async def collect_work_run(work: Work) -> tuple[Any, Any, list[Any]]:
 
 
 def describe_work_queue():
+    async def cancels_the_child_after_the_queue_accepts_its_parent_result():
+        group = Group()
+        started = Event()
+
+        async def never() -> Any:
+            started.set()
+            await Event().wait()
+
+        abort_parent = Spy(lambda _reason: None)
+        abort_child = Spy(lambda _reason: None)
+        child = WorkTask([group], Computation(never, abort_child))
+        parent = WorkTask(
+            [group],
+            Computation(
+                lambda: WorkResult("parent", Work(tasks=[child])), abort_parent
+            ),
+        )
+        work_queue = WorkQueue(Work(groups=[group], tasks=[parent]))
+        next_task = ensure_future(anext(work_queue.events()))
+        await wait_for(started.wait(), 1)
+
+        await wait_for(work_queue.cancel(), 1)
+        with pytest.raises(StopAsyncIteration):
+            await wait_for(next_task, 1)
+        assert abort_parent.call_count == 0
+        assert abort_child.call_count == 1
+
     async def cancels_sibling_tasks_and_streams_when_a_new_task_closes_the_queue():
         group = Group()
         stream = Stream(FakeStreamQueue())

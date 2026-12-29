@@ -40,8 +40,6 @@ __all__ = [
     "WorkTask",
 ]
 
-_UNSET: Any = object()
-
 _STOP: Any = object()  # sentinel waking up the event consumer on cancellation
 
 
@@ -215,19 +213,6 @@ class _GroupNode:
         self.pending = 0
 
 
-class _TaskNode:
-    """Bookkeeping for a started task in the work graph."""
-
-    __slots__ = "child_streams", "value"
-
-    value: Any
-    child_streams: list[Stream]
-
-    def __init__(self) -> None:
-        self.value = _UNSET
-        self.child_streams = []
-
-
 class WorkQueue:
     """Dependency-graph scheduler for incremental delivery.
 
@@ -247,7 +232,8 @@ class WorkQueue:
         self._root_groups: dict[Group, None] = {}  # used as ordered set
         self._root_streams: dict[Stream, None] = {}  # used as ordered set
         self._group_nodes: dict[Group, _GroupNode] = {}
-        self._task_nodes: dict[WorkTask, _TaskNode] = {}
+        # The results of the started tasks, None if they have not been completed yet
+        self._task_results: dict[WorkTask, WorkResult | None] = {}
         self._channel: Queue[Any] = Queue()
         self._stopped = False
         self._pump_tasks: set[Task[None]] = set()
@@ -299,62 +285,47 @@ class WorkQueue:
         """Cancel all pending work, awaiting any asynchronous cleanup."""
         self._stopped = True
         self._channel.put_nowait(_STOP)  # wake up a parked event consumer
-        cancel_awaitables: list[Awaitable[Any]] = []
+        cleanups: list[Awaitable[Any]] = []
+
+        def cancel_group(group: Group) -> None:
+            group_node = self._group_nodes.get(group)
+            # defensive guard mirroring the JS version; while pending groups are
+            # never cancelled twice, their nodes always exist
+            if group_node:  # pragma: no branch
+                for task in group_node.tasks:
+                    cleanups.extend(self._cancel_task(task, reason))
+                for child_group in group_node.child_groups:
+                    cancel_group(child_group)
+
         for group in list(self._root_groups):
-            self._cancel_group(group, reason, cancel_awaitables)
+            cancel_group(group)
         for stream in list(self._root_streams):
-            self._cancel_stream(stream, reason, cancel_awaitables)
+            cleanup = stream.queue.abort(reason)
+            if is_awaitable(cleanup):
+                cleanups.append(cleanup)
         for pump_task in self._pump_tasks:
             pump_task.cancel()
-        cancel_awaitables.extend(self._pump_tasks)
-        if cancel_awaitables:
-            await gather(*cancel_awaitables, return_exceptions=True)
-
-    def _cancel_group(
-        self,
-        group: Group,
-        reason: BaseException | None,
-        cancel_awaitables: list[Awaitable[Any]],
-    ) -> None:
-        """Recursively cancel a group with its tasks and child groups."""
-        group_node = self._group_nodes.get(group)
-        # defensive guard mirroring the JS version; while pending groups are
-        # never cancelled twice, their nodes always exist
-        if group_node:  # pragma: no branch
-            for task in group_node.tasks:
-                self._cancel_task(task, reason, cancel_awaitables)
-            for child_group in group_node.child_groups:
-                self._cancel_group(child_group, reason, cancel_awaitables)
+        cleanups.extend(self._pump_tasks)
+        if cleanups:
+            await gather(*cleanups, return_exceptions=True)
 
     def _cancel_task(
-        self,
-        task: WorkTask,
-        reason: BaseException | None,
-        cancel_awaitables: list[Awaitable[Any]],
-    ) -> None:
-        """Cancel a task with the streams produced by it."""
-        # not in GraphQL.js: also settle the future that abort() cancels
-        pending_future = task.computation.pending_future
-        abort_result = task.computation.abort(reason)
-        if pending_future is not None:
-            cancel_awaitables.append(pending_future)
-        if is_awaitable(abort_result):
-            cancel_awaitables.append(abort_result)
-        task_node = self._task_nodes.get(task)
-        if task_node:
-            for child_stream in task_node.child_streams:
-                self._cancel_stream(child_stream, reason, cancel_awaitables)
-
-    def _cancel_stream(
-        self,
-        stream: Stream,
-        reason: BaseException | None,
-        cancel_awaitables: list[Awaitable[Any]],
-    ) -> None:
-        """Cancel a stream."""
-        abort_result = stream.queue.abort(reason)
-        if is_awaitable(abort_result):
-            cancel_awaitables.append(abort_result)
+        self, task: WorkTask, reason: BaseException | None
+    ) -> list[Awaitable[Any]]:
+        """Cancel a task or the streams of its result, returning the cleanups."""
+        cleanups: list[Any] = []
+        task_result = self._task_results.get(task)
+        if task_result:
+            if task_result.work:
+                cleanups.extend(
+                    child_stream.queue.abort(reason)
+                    for child_stream in task_result.work.streams
+                )
+        else:
+            # not in GraphQL.js: also settle the future that abort() cancels
+            cleanups.append(task.computation.pending_future)
+            cleanups.append(task.computation.abort(reason))
+        return [cleanup for cleanup in cleanups if is_awaitable(cleanup)]
 
     def _push(self, graph_event: Any) -> None:
         """Push a graph event to the channel unless already stopped."""
@@ -476,10 +447,10 @@ class WorkQueue:
 
     def _start_task(self, task: WorkTask) -> None:
         """Start a task, pushing a graph event when its computation settles."""
-        task_nodes = self._task_nodes
-        already_started = task in task_nodes
+        task_results = self._task_results
+        already_started = task in task_results
         if not already_started:
-            task_nodes[task] = _TaskNode()
+            task_results[task] = None
         try:
             result = task.computation.result()
         except (Exception, CancelledError) as error:
@@ -559,14 +530,10 @@ class WorkQueue:
     ) -> Sequence[GroupValuesEvent | GroupSuccessEvent]:
         """Handle a task success, finishing groups that become complete."""
         task, result = graph_event
-        value, work = result
-        task_node = self._task_nodes.get(task)
-        if not task_node:
+        if task not in self._task_results:
             return []
-        task_node.value = value
-        self._add_groups_and_tasks(work)
-        if work:
-            task_node.child_streams.extend(work.streams)
+        self._task_results[task] = result
+        self._add_groups_and_tasks(result.work)
 
         group_events: list[GroupValuesEvent | GroupSuccessEvent] = []
         new_groups: list[Group] = []
@@ -584,7 +551,7 @@ class WorkQueue:
     def _task_failure(self, graph_event: _TaskFailure) -> Sequence[GroupFailureEvent]:
         """Handle a task failure, removing all groups it belongs to."""
         task, error = graph_event
-        if task not in self._task_nodes:
+        if task not in self._task_results:
             return []
         group_failure_events: list[GroupFailureEvent] = []
         root_groups = self._root_groups
@@ -641,14 +608,12 @@ class WorkQueue:
         del self._group_nodes[group]
         values: list[Any] = []
         new_streams: list[Stream] = []
-        task_nodes = self._task_nodes
         for task in list(group_node.tasks):
-            task_node = task_nodes.get(task)
-            if task_node:  # pragma: no branch
-                value = task_node.value
-                if value is not _UNSET:  # pragma: no branch
-                    values.append(value)
-                new_streams.extend(task_node.child_streams)
+            task_result = self._task_results.get(task)
+            if task_result:  # pragma: no branch
+                values.append(task_result.value)
+                if task_result.work:
+                    new_streams.extend(task_result.work.streams)
                 self._remove_task(task)
         new_groups = self._prune_empty_groups(group_node.child_groups)
         del self._root_groups[group]
@@ -687,4 +652,4 @@ class WorkQueue:
             group_node = group_nodes.get(group)
             if group_node:
                 group_node.tasks.pop(task, None)
-        self._task_nodes.pop(task, None)
+        self._task_results.pop(task, None)
