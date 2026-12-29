@@ -46,7 +46,7 @@ def no_leftovers():
         )
     # Do not report what other tests have left behind. In PyPy, coroutines held by other
     # coroutines are only collected in the next round.
-    cleanup(20 if python_implementation() == "PyPy" else 2)
+    cleanup(6 if python_implementation() == "PyPy" else 2)
     messages.clear()
     try:
         with catch_warnings(record=True) as caught:

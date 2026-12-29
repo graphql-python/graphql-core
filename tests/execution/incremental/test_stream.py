@@ -15,6 +15,7 @@ from asyncio import (
 )
 from collections.abc import Awaitable
 from contextlib import suppress
+from itertools import product
 from typing import Any, NamedTuple
 
 import pytest
@@ -1488,10 +1489,8 @@ def describe_execute_stream_directive():
         await wait_for(results.aclose(), 1)
         await nested.check_all_closed()
 
-    @pytest.mark.parametrize("ticks", range(5))
-    @pytest.mark.parametrize("kind", ["coroutine", "future"])
     @pytest.mark.parametrize("late", ["value", "list item", "type", "type check"])
-    async def leaves_no_leftovers_when_items_are_discarded_early(late, kind, ticks):
+    async def leaves_no_leftovers_when_items_are_discarded_early(late):
         item_schema = build_schema(
             """
             interface Named { name: String }
@@ -1507,7 +1506,15 @@ def describe_execute_stream_directive():
         async def coroutine():
             await Event().wait()
 
+        class CustomAwaitable:
+            def __await__(self):
+                yield from sleep(0).__await__()
+
+        kind = ""
+
         def deliver(*_args):
+            if kind == "custom":
+                return CustomAwaitable()
             return ensure_future(coroutine()) if kind == "future" else coroutine()
 
         field = "user"
@@ -1523,19 +1530,22 @@ def describe_execute_stream_directive():
             user_type.is_type_of = deliver
 
         selections = f"{field} {{ name }} again: {field} {{ name }}"
-        result = experimental_execute_incrementally(
-            item_schema,
-            parse(f"{{ items @stream {{ {selections} }} }}"),
-            {"items": [item, item]},
-            enable_early_execution=True,
-        )
-        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        document = parse(f"{{ items @stream {{ {selections} }} }}")
         with no_leftovers():
-            for _ in range(ticks):
-                await sleep(0)
-            await wait_for(result.subsequent_results.aclose(), 1)
-            for _ in range(20):
-                await sleep(0)
+            kinds = ["coroutine", "future", "custom"]
+            for kind, ticks in product(kinds, range(5)):  # noqa: B007
+                result = experimental_execute_incrementally(
+                    item_schema,
+                    document,
+                    {"items": [item, item]},
+                    enable_early_execution=True,
+                )
+                assert isinstance(result, ExperimentalIncrementalExecutionResults)
+                for _ in range(ticks):
+                    await sleep(0)
+                await wait_for(result.subsequent_results.aclose(), 1)
+                for _ in range(20):
+                    await sleep(0)
 
     async def closes_nested_streams_when_an_item_fails():
         nested = NestedStreams()
@@ -2898,6 +2908,8 @@ def describe_execute_stream_directive():
 
         # the pending stream item was cancelled instead of being resolved late
         for _ in range(2):
+            await sleep(0)
+        for _ in range(12):  # the item is cancelled soon after the failure
             await sleep(0)
         assert name_future.cancelled()
 

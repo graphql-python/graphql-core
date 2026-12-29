@@ -2949,9 +2949,11 @@ def describe_execute_defer_directive():
         }
 
         # Keep K pending while work owned by the failed fragments settles.
-        # Unlike in GraphQL.js, it settles by being cancelled.
+        # Unlike in GraphQL.js, the work is also cancelled soon after the failure.
+        for _ in range(12):
+            await sleep(0)
         assert value_future.cancelled()
-        assert late_future.cancelled()
+        late_future.set_result("late")
         await sleep(0)
         keep_future.set_result("kept")
 

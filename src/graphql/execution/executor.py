@@ -1650,14 +1650,18 @@ class Executor(Generic[TContext]):
     ) -> None:
         """Discard an awaitable when the execution was aborted before awaiting it.
 
-        A coroutine that has not been started is closed, everything else is settled in
-        the background, and its value is discarded following the given type.
+        A coroutine that has not been started is closed. Everything else is settled in
+        the background after cancelling it if possible, as if it was already awaited,
+        and a value that it still provides is discarded following the given type.
 
         :meta private:
         """
         if is_unstarted_coroutine(awaitable):
             awaitable.close()
-        elif type_ is None:
+            return
+        if isfuture(awaitable):
+            awaitable.cancel()
+        if type_ is None:
             self.settle_in_background([awaitable])
         else:
             self.discard_value(type_, awaitable)
@@ -2616,24 +2620,20 @@ def is_unstarted_coroutine(value: Any) -> TypeGuard[CoroutineType]:
 def cancel_aborted(future: Future[Any]) -> None:
     """Cancel the future of an execution that is also aborted.
 
-    If the task was cancelled before its first step, the coroutines held by it would
-    never be awaited. After it has been started, it notices that the execution has been
-    aborted and closes them. Every nested task needs one more iteration of the event
-    loop for this, so that a few iterations are granted before it is cancelled.
+    If a task is cancelled before its first step, the coroutines and tasks held by it
+    are left behind. When it has been started, it notices that the execution has been
+    aborted and discards them. Nested tasks need one more iteration of the event loop
+    for this on every level, so a few iterations are granted before the cancellation.
     """
-    get_coro = getattr(future, "get_coro", None)
-    if get_coro is None or not is_unstarted_coroutine(get_coro()):
-        future.cancel()
-        return
 
     def cancel_later(remaining_iterations: int) -> None:
-        if remaining_iterations:
+        if remaining_iterations and not future.done():
             loop.call_soon(cancel_later, remaining_iterations - 1)
         else:
             future.cancel()
 
     loop = future.get_loop()
-    loop.call_soon(cancel_later, 10)
+    cancel_later(10)
 
 
 def discard_awaitable(awaitable: Awaitable[Any]) -> None:
