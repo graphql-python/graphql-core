@@ -14,18 +14,18 @@ from ..pyutils import (
     Undefined,
 )
 from ..type import (
+    GraphQLEnumType,
     GraphQLInputObjectType,
     GraphQLInputType,
     GraphQLList,
     GraphQLScalarType,
-    is_enum_type,
     is_leaf_type,
     is_input_object_type,
     is_list_type,
     is_non_null_type,
     GraphQLNonNull,
 )
-from ..type.definition import supports_suggestion_options
+from ..type.definition import coerce_enum_input
 from .suggest_input_field import suggest_input_field
 
 __all__ = ["coerce_input_value"]
@@ -253,17 +253,13 @@ def coerce_input_value_impl(
         # indicate failure. If it throws, maintain a reference to the original error.
         type_ = cast(GraphQLScalarType, type_)
         try:
-            parse_value: Callable[..., Any] = type_.parse_value
-            # Note: only enum types accept `hide_suggestions`, since scalar
-            # `parse_value` functions are user-provided with a fixed signature.
-            if supports_suggestion_options(parse_value):
-                parse_result = parse_value(
-                    input_value, hide_suggestions, suggestion_budget
+            # The functions of scalars are user-provided with a fixed signature.
+            if isinstance(type_, GraphQLEnumType):
+                parse_result = coerce_enum_input(
+                    type_.parse_value, input_value, hide_suggestions, suggestion_budget
                 )
-            elif is_enum_type(type_):
-                parse_result = parse_value(input_value, hide_suggestions)
             else:
-                parse_result = parse_value(input_value)
+                parse_result = type_.parse_value(input_value)
         except GraphQLError as error:
             on_error(path.as_list() if path else [], input_value, error)
             return Undefined

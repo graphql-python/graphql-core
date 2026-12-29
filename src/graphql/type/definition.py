@@ -59,6 +59,7 @@ from ..pyutils import (
     suggestion_list,
     truncate_string,
 )
+from ..pyutils.suggestion_budget import current_suggestion_budget
 from ..utilities.value_from_ast_untyped import value_from_ast_untyped
 from .assert_name import assert_enum_value_name, assert_name
 
@@ -2558,21 +2559,40 @@ def assert_enum_type(type_: Any) -> GraphQLEnumType:
     return cast(GraphQLEnumType, type_)
 
 
-def supports_suggestion_options(coercer: Any) -> bool:
-    """Check whether additional options for suggestions can be passed to the coercer.
+_enum_coercers = (GraphQLEnumType.parse_value, GraphQLEnumType.parse_literal)
 
-    This holds only for the methods of ``GraphQLEnumType``. The methods of scalars are
-    user-provided with a fixed signature, and custom enum types may have overridden
-    the methods without supporting these optional parameters.
+
+def coerce_enum_input(
+    coercer: Callable[..., Any],
+    input_: Any,
+    hide_suggestions: bool,
+    suggestion_budget: SuggestionBudget,
+    is_literal: bool = False,
+) -> Any:
+    """Call the given coercion method of an enum type with a suggestion budget.
+
+    Custom enum types may have overridden the method without supporting the optional
+    parameters. In this case, ``hide_suggestions`` is only passed when it is needed, and
+    the original method can get the budget from the context when it is called by the
+    overriding one. Otherwise, it would start with a new budget for every error.
+
+    The method for literals also has a parameter for variables, which is not used.
 
     For internal use only.
 
     :meta private:
     """
-    return getattr(coercer, "__func__", None) in (
-        GraphQLEnumType.parse_value,
-        GraphQLEnumType.parse_literal,
-    )
+    if getattr(coercer, "__func__", None) in _enum_coercers:
+        if is_literal:
+            return coercer(input_, None, hide_suggestions, suggestion_budget)
+        return coercer(input_, hide_suggestions, suggestion_budget)
+    token = current_suggestion_budget.set(suggestion_budget)
+    try:
+        if not hide_suggestions:
+            return coercer(input_)
+        return coercer(input_, None, True) if is_literal else coercer(input_, True)
+    finally:
+        current_suggestion_budget.reset(token)
 
 
 def did_you_mean_enum_value(
@@ -2581,7 +2601,9 @@ def did_you_mean_enum_value(
     hide_suggestions: bool,
     budget: Optional[SuggestionBudget],
 ) -> str:
-    if hide_suggestions or (budget and budget.exhausted):
+    if budget is None:
+        budget = current_suggestion_budget.get()
+    if hide_suggestions or (budget is not None and budget.exhausted):
         return ""
     suggested_values = suggestion_list(unknown_value_str, enum_type.values, budget)
     return did_you_mean(suggested_values, "the enum value")

@@ -10,6 +10,7 @@ from ..language import (
     VariableNode,
 )
 from ..pyutils import inspect, Undefined
+from ..pyutils.suggestion_budget import NO_SUGGESTIONS, current_suggestion_budget
 from ..type import (
     GraphQLInputObjectType,
     GraphQLInputType,
@@ -21,7 +22,6 @@ from ..type import (
     is_list_type,
     is_non_null_type,
 )
-from ..type.definition import supports_suggestion_options
 
 __all__ = ["value_from_ast"]
 
@@ -163,19 +163,18 @@ def value_from_ast(
         # Scalars fulfill parsing a literal value via `parse_literal()`. Invalid values
         # represent a failure to parse correctly, in which case Undefined is returned.
         type_ = cast(GraphQLScalarType, type_)
+        # This helper discards coercion errors, including the suggestions of enum types.
+        token = current_suggestion_budget.set(NO_SUGGESTIONS)
         # noinspection PyBroadException
         try:
-            if supports_suggestion_options(type_.parse_literal):
-                # This helper discards coercion errors, including their suggestions.
-                result = type_.parse_literal(  # type: ignore
-                    value_node, variables, True
-                )
-            elif variables:
+            if variables:
                 result = type_.parse_literal(value_node, variables)
             else:
                 result = type_.parse_literal(value_node)
         except Exception:
             return Undefined
+        finally:
+            current_suggestion_budget.reset(token)
         return result
 
     # Not reachable. All possible input types have been considered.

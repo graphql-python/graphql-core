@@ -1,6 +1,6 @@
 """Value literals of correct type rule"""
 
-from typing import cast, Any, Callable, Mapping
+from typing import cast, Any, Mapping
 
 from ...error import GraphQLError
 from ...language import (
@@ -20,18 +20,18 @@ from ...language import (
 from ...language.printer import print_for_error
 from ...pyutils import Undefined, truncate_string
 from ...type import (
+    GraphQLEnumType,
     GraphQLInputObjectType,
     GraphQLScalarType,
     get_named_type,
     get_nullable_type,
-    is_enum_type,
     is_input_object_type,
     is_leaf_type,
     is_list_type,
     is_non_null_type,
     is_required_input_field,
 )
-from ...type.definition import supports_suggestion_options
+from ...type.definition import coerce_enum_input
 from ...utilities.suggest_input_field import suggest_input_field
 from . import ValidationContext, ValidationRule
 
@@ -208,18 +208,17 @@ class ValuesOfCorrectTypeRule(ValidationRule):
         # throw or return an invalid value to indicate failure.
         type_ = cast(GraphQLScalarType, type_)
         try:
-            hide_suggestions = self.context.hide_suggestions
-            parse_literal: Callable[..., Any] = type_.parse_literal
-            # Note: only enum types accept `hide_suggestions`, since scalar
-            # `parse_literal` functions are user-provided with a fixed signature.
-            if supports_suggestion_options(parse_literal):
-                parse_result = parse_literal(
-                    node, None, hide_suggestions, self.context.suggestion_budget
+            # The functions of scalars are user-provided with a fixed signature.
+            if isinstance(type_, GraphQLEnumType):
+                parse_result = coerce_enum_input(
+                    type_.parse_literal,
+                    node,
+                    self.context.hide_suggestions,
+                    self.context.suggestion_budget,
+                    True,
                 )
-            elif is_enum_type(type_):
-                parse_result = parse_literal(node, None, hide_suggestions)
             else:
-                parse_result = parse_literal(node)
+                parse_result = type_.parse_literal(node)
             if parse_result is Undefined:
                 self.report_error(
                     GraphQLError(
