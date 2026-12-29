@@ -230,10 +230,18 @@ class ValuesOfCorrectTypeRule(ValidationRule):
         except GraphQLError as error:
             self.report_error(error)
         except Exception as error:
+            message = (
+                f"Expected value of type '{location_type}',"
+                f" found {print_for_error(node)}"
+            )
+            # The exception may be one that cannot be converted to a string.
+            try:
+                message += f"; {error}"
+            except Exception:
+                message += "."
             self.report_error(
                 GraphQLError(
-                    f"Expected value of type '{location_type}',"
-                    f" found {print_for_error(node)}; {error}",
+                    message,
                     node,
                     # Ensure a reference to the original error is maintained.
                     original_error=error,

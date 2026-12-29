@@ -1,5 +1,6 @@
 """Input value coercion"""
 
+from contextlib import suppress
 from typing import Any, Callable, Dict, List, Optional, Union, cast
 
 
@@ -317,12 +318,14 @@ def coerce_leaf_value(
         on_error(path.as_list() if path else [], input_value, error)
         return Undefined
     except Exception as error:
+        message = f"Expected type '{type_.name}'."
+        # The exception may be one that cannot be converted to a string.
+        with suppress(Exception):
+            message += f" {error}"
         on_error(
             path.as_list() if path else [],
             input_value,
-            GraphQLError(
-                f"Expected type '{type_.name}'. {error}", original_error=error
-            ),
+            GraphQLError(message, original_error=error),
         )
         return Undefined
     if parse_result is Undefined:

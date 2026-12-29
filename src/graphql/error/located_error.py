@@ -52,11 +52,7 @@ def located_error(
     # other contexts.
     if isinstance(original_error, GraphQLError) and original_error.path is not None:
         return original_error
-    try:
-        # noinspection PyUnresolvedReferences
-        message = str(original_error.message)  # type: ignore
-    except AttributeError:
-        message = str(original_error)
+    message = get_error_message(original_error)
     try:
         # noinspection PyUnresolvedReferences
         source = original_error.source  # type: ignore
@@ -87,3 +83,16 @@ def limit_error_nodes(nodes: Any) -> Any:
     if isinstance(nodes, Collection) and len(nodes) > MAX_ERROR_NODES:
         return list(islice(nodes, MAX_ERROR_NODES))
     return nodes
+
+
+def get_error_message(error: Exception) -> str:
+    """Get the message of an arbitrary exception, even if it cannot be formatted."""
+    # noinspection PyBroadException
+    try:
+        try:
+            # noinspection PyUnresolvedReferences
+            return str(error.message)  # type: ignore
+        except AttributeError:
+            return str(error)
+    except Exception:
+        return f"Unexpected error value: {inspect(error)}"

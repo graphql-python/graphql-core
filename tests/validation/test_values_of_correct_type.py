@@ -1059,6 +1059,44 @@ def describe_validate_values_of_correct_type():
                 "Invalid scalar is always invalid: 123"
             )
 
+        def reports_custom_scalar_exceptions_that_cannot_be_formatted():
+            class FaultyError(Exception):
+                def __str__(self) -> str:
+                    raise RuntimeError("Cannot format")
+
+            def parse_value(_value):
+                raise FaultyError
+
+            schema = GraphQLSchema(
+                GraphQLObjectType(
+                    "Query",
+                    {
+                        "invalidArg": GraphQLField(
+                            GraphQLString,
+                            {
+                                "arg": GraphQLArgument(
+                                    GraphQLScalarType(
+                                        "Invalid", parse_value=parse_value
+                                    )
+                                )
+                            },
+                        )
+                    },
+                )
+            )
+
+            errors = assert_errors(
+                "{ invalidArg(arg: 123) }",
+                [
+                    {
+                        "message": "Expected value of type 'Invalid', found 123.",
+                        "locations": [(1, 19)],
+                    }
+                ],
+                schema=schema,
+            )
+            assert isinstance(errors[0].original_error, FaultyError)
+
         def reports_error_for_custom_scalar_that_returns_undefined():
             custom_scalar = GraphQLScalarType(
                 "CustomScalar", parse_value=lambda value: Undefined

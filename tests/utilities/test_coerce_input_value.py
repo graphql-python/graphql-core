@@ -111,6 +111,18 @@ def describe_coerce_input_value():
                 )
             ]
 
+        def returns_an_error_for_an_exception_that_cannot_be_formatted():
+            class FaultyError(Exception):
+                def __str__(self) -> str:
+                    raise RuntimeError("Cannot format")
+
+            def parse_value(_value):
+                raise FaultyError
+
+            scalar = GraphQLScalarType("TestScalar", parse_value=parse_value)
+            result = _coerce_value(1, scalar)
+            assert expect_errors(result) == [("Expected type 'TestScalar'.", [], 1)]
+
     def describe_for_graphql_enum():
         def shares_a_suggestion_allowance_across_enum_list_items():
             color = GraphQLEnumType("Color", {"RED": None})

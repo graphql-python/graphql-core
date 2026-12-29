@@ -63,3 +63,25 @@ def describe_located_error():
             original_error = GraphQLError("Oops", nodes, path=["f"])
             assert located_error(original_error, nodes, ["g"]) is original_error
             assert len(original_error.nodes or ()) == 25
+
+    def describe_exceptions_that_cannot_be_formatted():
+        def handles_a_failing_str_method():
+            class FaultyError(Exception):
+                def __str__(self) -> str:
+                    raise RuntimeError("Cannot format")
+
+            original_error = FaultyError()
+            e = located_error(original_error, None, ["f"])
+            assert e.message == "Unexpected error value: <exception FaultyError>"
+            assert e.path == ["f"]
+            assert e.original_error is original_error
+
+        def handles_a_failing_message_property():
+            class FaultyError(Exception):
+                @property
+                def message(self) -> str:
+                    raise RuntimeError("Cannot read message")
+
+            e = located_error(FaultyError("Oops"), None, ["f"])
+            assert e.message == "Unexpected error value: <exception FaultyError>"
+            assert e.path == ["f"]
