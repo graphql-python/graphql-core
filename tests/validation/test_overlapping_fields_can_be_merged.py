@@ -43,6 +43,10 @@ budget_schema = build_schema(
 )
 
 
+# Fields with subfields are compared in pairs, unlike repeated simple fields.
+repeated_fields = " ".join(["... on Node { f { x } }"] * 10)
+
+
 @contextmanager
 def budget_of(limit):
     # Temporarily lower the module-level complexity budget so the budget tests can
@@ -1140,6 +1144,64 @@ def describe_validate_overlapping_fields_can_be_merged():
                     },
                 ],
             )
+
+    def merges_repeated_simple_fields_within_and_across_selection_sets():
+        fields = "name " * 1000
+        assert_valid(
+            f"""
+            fragment Both on Dog {{ {fields} ...Other }}
+            fragment Other on Dog {{ {fields} }}
+            """
+        )
+
+    def merges_repeated_fields_with_equivalent_list_and_non_null_types():
+        schema = build_schema(
+            """
+            type Query { result: Result }
+            union Result = A | B
+            type A { ids: [ID!]! }
+            type B { ids: [ID!]! }
+            """
+        )
+        fields = "ids " * 500
+        assert_valid(
+            f"""
+            {{
+              result {{
+                ... on A {{ {fields} }}
+                ... on B {{ {fields} }}
+              }}
+              result {{
+                ... on B {{ {fields} }}
+              }}
+            }}
+            """,
+            schema=schema,
+        )
+
+    def counts_each_wrapper_when_checking_a_group_of_simple_fields():
+        # 100 wrappers per comparison, with a budget of 500,000.
+        type_ = "[" * 50 + "ID" + "]!" * 50
+        schema = build_schema(
+            f"""
+            type Query {{ result: Result }}
+            union Result = A | B
+            type A {{ ids: {type_} }}
+            type B {{ ids: {type_} }}
+            """
+        )
+        assert_errors(
+            f"""
+            {{
+              result {{
+                ... on A {{ ids }}
+                ... on B {{ {"ids " * 5001} }}
+              }}
+            }}
+            """,
+            [{"message": "Validation aborted."}],
+            schema=schema,
+        )
 
     def unique_fields():
         assert_valid(
@@ -3033,9 +3095,7 @@ second line\"\"\"
             # whole validation instead of running the comparison to completion. The
             # trailing `other` selection set is never visited, so exactly one error
             # is reported for the whole document.
-            query = (
-                "{ field { " + " ".join(["... on Node { x }"] * 10) + " } other { x } }"
-            )
+            query = f"{{ field {{ {repeated_fields} }} other {{ x }} }}"
             with budget_of(10):
                 assert_errors(
                     query,
@@ -3046,7 +3106,7 @@ second line\"\"\"
         def error_does_not_keep_the_exceeded_budget_alive():
             # The error is raised from deep inside the conflict search,
             # but must not keep its traceback, which keeps the comparison alive.
-            query = "{ field { " + " ".join(["... on Node { x }"] * 10) + " } }"
+            query = f"{{ field {{ {repeated_fields} }} }}"
             with budget_of(10):
                 errors = validate(
                     budget_schema,
@@ -3063,7 +3123,7 @@ second line\"\"\"
             # The unknown field reaches the error limit, and the exceeded budget then
             # aborts the validation, without discarding the earlier error and without
             # anything staying attached to the aborted error.
-            query = "{ unknown field { " + " ".join(["... on Node { x }"] * 10) + " } }"
+            query = f"{{ unknown field {{ {repeated_fields} }} }}"
             with budget_of(10):
                 errors = validate(
                     budget_schema,
@@ -3082,7 +3142,7 @@ second line\"\"\"
 
         def creates_a_new_error_for_every_abort():
             # A shared error would add the frames of every validation to its traceback.
-            query = parse("{ field { " + " ".join(["... on Node { x }"] * 10) + " } }")
+            query = parse(f"{{ field {{ {repeated_fields} }} }}")
             with budget_of(10):
                 errors1 = validate(
                     budget_schema, query, [OverlappingFieldsCanBeMergedRule]
@@ -3123,20 +3183,19 @@ second line\"\"\"
             # no spurious abort error.
             with budget_of(100):
                 assert_valid(
-                    "{ field { ... on Node { x } ... on Node { x } } }",
+                    "{ field { ... on Node { f { x } } ... on Node { f { x } } } }",
                     schema=budget_schema,
                 )
 
         def reads_the_budget_when_the_validation_of_the_rule_starts():
-            document = parse(
-                "{ field { " + " ".join(["... on Node { x }"] * 10) + " } }"
-            )
-            with budget_of(90):
+            document = parse(f"{{ field {{ {repeated_fields} }} }}")
+            # Each of the 45 pairs costs two units, and two more for its subfields.
+            with budget_of(180):
                 errors = validate(
                     budget_schema, document, [OverlappingFieldsCanBeMergedRule]
                 )
             assert errors == []
-            with budget_of(89):
+            with budget_of(179):
                 errors = validate(
                     budget_schema, document, [OverlappingFieldsCanBeMergedRule]
                 )
@@ -3183,8 +3242,8 @@ second line\"\"\"
                     type B {{ value: {wrapped} }}
                     """
                 )
-                # two units for the pair of fields, one per list and non-null type
-                cost = 2 + (1 + 2 * depth)
+                # one unit per list and non-null type
+                cost = 1 + 2 * depth
                 with budget_of(cost):
                     assert validate(schema, query, rules) == []
                 with budget_of(cost - 1):
@@ -3197,12 +3256,8 @@ second line\"\"\"
             rules = [OverlappingFieldsCanBeMergedRule]
             for query in ("{ wrapped wrapped }", "{ named named }"):
                 document = parse(query)
-                with budget_of(2):
+                with budget_of(0):
                     assert validate(schema, document, rules) == []
-                with budget_of(1):
-                    assert validate(schema, document, rules) == [
-                        {"message": "Validation aborted."}
-                    ]
 
         def aborts_when_comparing_return_types_like_everywhere_else():
             schema = build_schema(
@@ -3228,11 +3283,11 @@ second line\"\"\"
                 " Use different aliases on the fields to fetch both if this was"
                 " intentional."
             )
-            # two field pairs cost four units, and the last unit is for the list type
-            with budget_of(5):
+            # two units for the pair of fields, and the last one for the list type
+            with budget_of(3):
                 errors = validate(schema, document, rules)
             assert [error.message for error in errors] == [conflict]
-            with budget_of(4):
+            with budget_of(2):
                 errors = validate(schema, document, rules)
             assert [error.message for error in errors] == [
                 conflict,
@@ -3251,17 +3306,15 @@ second line\"\"\"
                 )
 
             def is_used_with_a_warning_if_it_was_changed():
-                document = parse(
-                    "{ field { " + " ".join(["... on Node { x }"] * 10) + " } }"
-                )
+                document = parse(f"{{ field {{ {repeated_fields} }} }}")
                 rules = [OverlappingFieldsCanBeMergedRule]
                 with (
-                    max_field_comparisons_of(45),
+                    max_field_comparisons_of(90),
                     pytest.warns(DeprecationWarning, match="MAX_FIELD_COMPARISONS"),
                 ):
                     assert validate(budget_schema, document, rules) == []
                 with (
-                    max_field_comparisons_of(44),
+                    max_field_comparisons_of(89),
                     pytest.warns(DeprecationWarning, match="MAX_COMPLEXITY_BUDGET"),
                 ):
                     assert validate(budget_schema, document, rules) == [

@@ -46,7 +46,7 @@ from ...utilities import type_from_ast
 from . import ValidationContext, ValidationRule
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from ...utilities.type_info import FragmentSignature
 
@@ -366,6 +366,7 @@ class RuleContext:
         "compared_fragment_pairs",
         "compared_selections_and_fragment_pairs",
         "fragment_spread_info_by_key",
+        "is_group_of_compatible_simple_fields",
         "remaining_complexity_budget",
         "reported_spread_pairs",
         "shared_scope_by_fragment_name",
@@ -395,6 +396,11 @@ class RuleContext:
         # For spreads of the same fragment, reuse the variable references and scope
         # cache when all supplied arguments match.
         self.fragment_spread_info_by_key: dict[str, FragmentSpreadInfo] = {}
+
+        # Check each group once, even when several groups overlap it.
+        self.is_group_of_compatible_simple_fields: RefMap[list[FieldDetails], bool] = (
+            RefMap()
+        )
 
         # Share one scope between all spreads of a fragment without parameters.
         self.shared_scope_by_fragment_name: dict[str, VariableScope] = {}
@@ -451,7 +457,9 @@ def find_conflicts_within_selection_set(
     spreads = collect_fields_result.spreads
     if spreads and (collect_fields_result.grouped_field_set or len(spreads) > 1):
         selections = get_scoped_selections(rule_context, collect_fields_result, scope)
-        for _name, first, second in pairs_within(selections.spreads_by_name):
+        for _name, first, second in pairs_within(
+            rule_context, selections.spreads_by_name
+        ):
             collect_spread_conflict(
                 validation_context, rule_context, first, scope, second, scope
             )
@@ -691,7 +699,9 @@ def collect_conflicts_within(
 ) -> None:
     """Compare each pair of fields with the same response name once."""
     for response_name, field1, field2 in pairs_within(
-        collect_fields_result.grouped_field_set
+        rule_context,
+        collect_fields_result.grouped_field_set,
+        has_only_compatible_simple_fields,
     ):
         conflict = find_conflict(
             validation_context,
@@ -712,9 +722,17 @@ def collect_conflicts_within(
 # nested fields, so that deeply nested documents could exceed the recursion limit.
 
 
-def pairs_within(groups: SelectionGroups[T]) -> Iterator[tuple[str, T, T]]:
+def pairs_within(
+    rule_context: RuleContext,
+    groups: SelectionGroups[T],
+    can_skip_group: Callable[[RuleContext, list[T]], bool] | None = None,
+) -> Iterator[tuple[str, T, T]]:
     """Iterate over each pair of selections with the same name once."""
     for name, selections in groups.items():
+        if len(selections) < 2 or (
+            can_skip_group and can_skip_group(rule_context, selections)
+        ):
+            continue
         for i, first in enumerate(selections, 1):
             for second in selections[i:]:
                 yield name, first, second
@@ -735,7 +753,7 @@ def collect_conflicts_between(
     same fragment unless the parent fields are mutually exclusive.
     """
     for response_name, field1, field2 in pairs_between(
-        rule_context, first.fields, second.fields
+        rule_context, first.fields, second.fields, have_only_compatible_simple_fields
     ):
         conflict = find_conflict(
             validation_context,
@@ -765,7 +783,10 @@ def collect_conflicts_between(
 
 
 def pairs_between(
-    rule_context: RuleContext, first: SelectionGroups[T], second: SelectionGroups[T]
+    rule_context: RuleContext,
+    first: SelectionGroups[T],
+    second: SelectionGroups[T],
+    can_skip_groups: Callable[[RuleContext, list[T], list[T]], bool] | None = None,
 ) -> Iterator[tuple[str, T, T]]:
     """Iterate over all pairs of selections with the same name in two groups."""
     if not first or not second:
@@ -773,6 +794,10 @@ def pairs_between(
     for name, selections1, selections2 in get_overlapping_groups(
         rule_context, first, second
     ):
+        if can_skip_groups and can_skip_groups(rule_context, selections1, selections2):
+            # The same overlap can be visited in multiple scopes.
+            spend_complexity_budget(rule_context, 1)
+            continue
         for selection1 in selections1:
             for selection2 in selections2:
                 yield name, selection1, selection2
@@ -864,6 +889,50 @@ def report_spread_conflict(
     )
 
 
+def are_compatible_simple_fields(
+    rule_context: RuleContext, first: FieldDetails, second: FieldDetails
+) -> bool:
+    """Check whether two fields can be merged without comparing anything else."""
+    if (
+        not first.is_simple_leaf
+        or not second.is_simple_leaf
+        or first.node.name.value != second.node.name.value
+    ):
+        return False
+    type1 = first.definition.type if first.definition else None
+    type2 = second.definition.type if second.definition else None
+    if type1 is None or type2 is None:
+        return type1 is type2
+    return not do_types_conflict(rule_context, type1, type2)
+
+
+def has_only_compatible_simple_fields(
+    rule_context: RuleContext, fields: list[FieldDetails]
+) -> bool:
+    """Check whether all fields in a group are simple and can be merged."""
+    is_group_of_compatible_fields = rule_context.is_group_of_compatible_simple_fields
+    result = is_group_of_compatible_fields.get(fields)
+    if result is None:
+        first = fields[0]
+        result = is_group_of_compatible_fields[fields] = all(
+            are_compatible_simple_fields(rule_context, first, field) for field in fields
+        )
+    return result
+
+
+def have_only_compatible_simple_fields(
+    rule_context: RuleContext, first: list[FieldDetails], second: list[FieldDetails]
+) -> bool:
+    """Check whether all fields in two groups are simple and can be merged."""
+    return (
+        are_compatible_simple_fields(rule_context, first[0], second[0])
+        and (len(first) == 1 or has_only_compatible_simple_fields(rule_context, first))
+        and (
+            len(second) == 1 or has_only_compatible_simple_fields(rule_context, second)
+        )
+    )
+
+
 def find_conflict(
     validation_context: ValidationContext,
     rule_context: RuleContext,
@@ -906,12 +975,8 @@ def find_conflict(
 
     # Count attempted field pairs, including pairs skipped by type exclusivity.
     spend_complexity_budget(rule_context, 2)
-    if (
-        field_details1.is_simple_leaf
-        and field_details2.is_simple_leaf
-        and type1 is type2
-        and node1.name.value == node2.name.value
-    ):
+
+    if are_compatible_simple_fields(rule_context, field_details1, field_details2):
         return None
     field_info1 = get_field_info(field_details1)
     field_info2 = get_field_info(field_details2)
