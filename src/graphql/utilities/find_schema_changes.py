@@ -326,8 +326,9 @@ def find_directive_changes(
             is_safe = is_change_safe_for_input_object_field_or_field_arg(
                 old_arg.type, new_arg.type
             )
-            old_default_value_str = get_default_value(old_arg)
-            new_default_value_str = get_default_value(new_arg)
+            coordinate = f"@{old_directive.name}({arg_name}:)"
+            old_default_value_str = get_default_value(old_arg, coordinate)
+            new_default_value_str = get_default_value(new_arg, coordinate)
             if not is_safe:
                 schema_changes.append(
                     BreakingChange(
@@ -525,8 +526,9 @@ def find_input_object_type_changes(
             old_field.type, new_field.type
         )
 
-        old_default_value_str = get_default_value(old_field)
-        new_default_value_str = get_default_value(new_field)
+        coordinate = f"{old_type}.{field_name}"
+        old_default_value_str = get_default_value(old_field, coordinate)
+        new_default_value_str = get_default_value(new_field, coordinate)
         if not is_safe:
             schema_changes.append(
                 BreakingChange(
@@ -747,8 +749,9 @@ def find_arg_changes(
         is_safe = is_change_safe_for_input_object_field_or_field_arg(
             old_arg.type, new_arg.type
         )
-        old_default_value_str = get_default_value(old_arg)
-        new_default_value_str = get_default_value(new_arg)
+        coordinate = f"{old_type}.{field_name}({arg_name}:)"
+        old_default_value_str = get_default_value(old_arg, coordinate)
+        new_default_value_str = get_default_value(new_arg, coordinate)
         if not is_safe:
             schema_changes.append(
                 BreakingChange(
@@ -922,12 +925,12 @@ def type_kind_name(type_: GraphQLNamedType) -> str:
 
 
 def get_default_value(
-    arg_or_input_field: GraphQLArgument | GraphQLInputField,
+    arg_or_input_field: GraphQLArgument | GraphQLInputField, coordinate: str
 ) -> str | None:
     # Since we are looking only for client's observable changes we should
     # compare default values in the same representation as they are
     # represented inside introspection.
-    ast = get_default_value_ast(arg_or_input_field)
+    ast = get_default_value_ast(arg_or_input_field, coordinate)
     if ast:
         return print_ast(sort_value_node(ast))
     return None

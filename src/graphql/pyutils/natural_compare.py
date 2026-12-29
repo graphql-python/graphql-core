@@ -8,6 +8,7 @@ __all__ = ["natural_comparison_key"]
 
 _re_number = re.compile("[1-9][0-9]*")
 
+# The length of a number is encoded as a single character.
 MAX_CODE_POINT = 0x10FFFF
 
 

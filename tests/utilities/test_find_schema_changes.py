@@ -1,3 +1,18 @@
+import pytest
+
+from graphql.language import DirectiveLocation
+from graphql.type import (
+    GraphQLArgument,
+    GraphQLDefaultInput,
+    GraphQLDirective,
+    GraphQLField,
+    GraphQLInputField,
+    GraphQLInputObjectType,
+    GraphQLObjectType,
+    GraphQLScalarType,
+    GraphQLSchema,
+    GraphQLString,
+)
 from graphql.utilities import (
     BreakingChangeType,
     DangerousChangeType,
@@ -547,3 +562,44 @@ def describe_find_schema_changes():
                 'Description of input-field Foo.x has changed to "New Description".',
             ),
         ]
+
+    def identifies_default_values_that_cannot_be_printed():
+        scalar = GraphQLScalarType("JSON")
+        default = GraphQLDefaultInput({"content-type": "json"})
+        args = {"arg": GraphQLArgument(scalar, default=default)}
+        for kwargs, coordinate in (
+            (
+                {
+                    "query": GraphQLObjectType(
+                        "Query", {"field": GraphQLField(GraphQLString, args=args)}
+                    )
+                },
+                "Query.field(arg:)",
+            ),
+            (
+                {
+                    "types": [
+                        GraphQLInputObjectType(
+                            "Input",
+                            {"field": GraphQLInputField(scalar, default=default)},
+                        )
+                    ]
+                },
+                "Input.field",
+            ),
+            (
+                {
+                    "directives": [
+                        GraphQLDirective("tag", [DirectiveLocation.FIELD], args)
+                    ]
+                },
+                "@tag(arg:)",
+            ),
+        ):
+            schema = GraphQLSchema(**kwargs)
+            with pytest.raises(TypeError) as exc_info:
+                find_schema_changes(schema, schema)
+            assert str(exc_info.value) == (
+                f"Cannot convert default value for '{coordinate}'"
+                " to a literal of type 'JSON'."
+            )
