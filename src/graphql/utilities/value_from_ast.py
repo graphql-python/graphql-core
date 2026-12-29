@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from ..language import (
     ListValueNode,
@@ -12,15 +12,15 @@ from ..language import (
     VariableNode,
 )
 from ..pyutils import Undefined, inspect
+from ..pyutils.suggestion_budget import NO_SUGGESTIONS, current_suggestion_budget
 from ..type import (
     GraphQLInputType,
-    is_enum_type,
+    GraphQLScalarType,
     is_input_object_type,
     is_leaf_type,
     is_list_type,
     is_non_null_type,
 )
-from ..type.definition import supports_suggestion_options
 from .coerce_input_value import coerce_default_value
 
 __all__ = ["value_from_ast"]
@@ -173,17 +173,18 @@ def value_from_ast(
     if is_leaf_type(type_):
         # Scalars fulfill parsing a literal value via `parse_literal()`. Invalid values
         # represent a failure to parse correctly, in which case Undefined is returned.
-        parse_literal: Any = type_.parse_literal
+        type_ = cast("GraphQLScalarType", type_)
+        # This helper discards coercion errors, including the suggestions of enum types.
+        token = current_suggestion_budget.set(NO_SUGGESTIONS)
         try:
-            if is_enum_type(type_) and supports_suggestion_options(parse_literal):
-                # This helper discards coercion errors, including their suggestions.
-                result = parse_literal(value_node, variables, True)
-            elif variables:
-                result = parse_literal(value_node, variables)
+            if variables:
+                result = type_.parse_literal(value_node, variables)
             else:
-                result = parse_literal(value_node)
+                result = type_.parse_literal(value_node)
         except Exception:  # noqa: BLE001
             return Undefined
+        finally:
+            current_suggestion_budget.reset(token)
         return result
 
     # Not reachable. All possible input types have been considered.

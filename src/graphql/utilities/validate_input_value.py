@@ -37,7 +37,7 @@ from ..type import (
     is_non_null_type,
     is_required_input_field,
 )
-from ..type.definition import supports_suggestion_options
+from ..type.definition import coerce_enum_input
 from .replace_variables import replace_variables
 
 if TYPE_CHECKING:
@@ -260,12 +260,12 @@ def validate_input_value_impl(
         try:
             coerce: Any = leaf_type.coerce_input_value
             # The functions of scalars are user-provided with a fixed signature.
-            if not is_enum_type(leaf_type):
-                result = coerce(input_value)
-            elif supports_suggestion_options(coerce):
-                result = coerce(input_value, hide_suggestions, suggestion_budget)
+            if is_enum_type(leaf_type):
+                result = coerce_enum_input(
+                    coerce, input_value, hide_suggestions, suggestion_budget
+                )
             else:
-                result = coerce(input_value, hide_suggestions)
+                result = coerce(input_value)
         except GraphQLError as error:
             on_error(error, path.as_list() if path else [])
             return False
@@ -626,14 +626,12 @@ def validate_input_literal_impl(
                     value_node, variables, fragment_variable_values
                 )
                 # The functions of scalars are user-provided with a fixed signature.
-                if not is_enum_type(leaf_type):
-                    result = coerce(literal)
-                elif supports_suggestion_options(coerce):
-                    result = coerce(
-                        literal, hide_suggestions, context.suggestion_budget
+                if is_enum_type(leaf_type):
+                    result = coerce_enum_input(
+                        coerce, literal, hide_suggestions, context.suggestion_budget
                     )
                 else:
-                    result = coerce(literal, hide_suggestions)
+                    result = coerce(literal)
         except GraphQLError as error:
             context.on_error(error, path.as_list() if path else [])
             return False

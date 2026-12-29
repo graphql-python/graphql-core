@@ -56,6 +56,7 @@ from ..pyutils import (
     suggestion_list,
     truncate_string,
 )
+from ..pyutils.suggestion_budget import current_suggestion_budget
 from ..utilities.value_from_ast_untyped import value_from_ast_untyped
 from .assert_name import assert_enum_value_name, assert_name
 
@@ -2617,7 +2618,10 @@ class GraphQLEnumType(GraphQLNamedType):
         ...
         graphql.error.graphql_error.GraphQLError: Value 'PURPLE' does not exist ...
         """
-        return self.coerce_input_value(input_value, hide_suggestions)
+        if hide_suggestions:
+            return self.coerce_input_value(input_value, True)
+        # This may be overridden without supporting the optional parameters.
+        return self.coerce_input_value(input_value)
 
     def coerce_input_value(
         self,
@@ -2696,9 +2700,11 @@ class GraphQLEnumType(GraphQLNamedType):
         graphql.error.graphql_error.GraphQLError: Enum 'RGB' cannot represent ...
         """
         # Note: variables will be resolved before calling this method.
-        return self.coerce_input_literal(
-            cast("ConstValueNode", value_node), hide_suggestions
-        )
+        const_node = cast("ConstValueNode", value_node)
+        if hide_suggestions:
+            return self.coerce_input_literal(const_node, True)
+        # This may be overridden without supporting the optional parameters.
+        return self.coerce_input_literal(const_node)
 
     def coerce_input_literal(
         self,
@@ -2826,21 +2832,33 @@ def assert_enum_type(type_: Any) -> GraphQLEnumType:
 _enum_coercers = (
     GraphQLEnumType.coerce_input_value,
     GraphQLEnumType.coerce_input_literal,
-    GraphQLEnumType.parse_literal,
 )
 
 
-def supports_suggestion_options(enum_coercer: Any) -> bool:
-    """Check whether additional options for suggestions can be passed to the coercer.
+def coerce_enum_input(
+    coercer: Callable[..., Any],
+    input_: Any,
+    hide_suggestions: bool,
+    suggestion_budget: SuggestionBudget,
+) -> Any:
+    """Call the given coercion method of an enum type with a suggestion budget.
 
-    This holds only for the methods of ``GraphQLEnumType`` itself. Custom enum types may
-    have overridden the methods without supporting these optional parameters.
+    Custom enum types may have overridden the method without supporting the optional
+    parameters. In this case, ``hide_suggestions`` is only passed when it is needed, and
+    the original method can get the budget from the context when it is called by the
+    overriding one. Otherwise, it would start with a new budget for every error.
 
     For internal use only.
 
     :meta private:
     """
-    return getattr(enum_coercer, "__func__", None) in _enum_coercers
+    if getattr(coercer, "__func__", None) in _enum_coercers:
+        return coercer(input_, hide_suggestions, suggestion_budget)
+    token = current_suggestion_budget.set(suggestion_budget)
+    try:
+        return coercer(input_, True) if hide_suggestions else coercer(input_)
+    finally:
+        current_suggestion_budget.reset(token)
 
 
 def did_you_mean_enum_value(
@@ -2850,6 +2868,8 @@ def did_you_mean_enum_value(
     budget: SuggestionBudget | None,
 ) -> str:
     """Return suggestions for enum value."""
+    if budget is None:
+        budget = current_suggestion_budget.get()
     if hide_suggestions or (budget is not None and budget.exhausted):
         return ""
     suggested_values = suggestion_list(unknown_value_str, enum_type.values, budget)

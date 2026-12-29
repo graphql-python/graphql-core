@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -9,7 +10,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_SUGGESTION_BUDGET",
+    "NO_SUGGESTIONS",
     "SuggestionBudget",
+    "current_suggestion_budget",
     "with_suggestion_budget",
 ]
 
@@ -59,6 +62,17 @@ class SuggestionBudget:
             self._remaining = 0
             raise SuggestionBudgetExceededError(self)
         self._remaining -= units
+
+
+# A budget that allows no work, for errors that are discarded anyway.
+NO_SUGGESTIONS = SuggestionBudget(0)
+
+# The budget of the running coercion. It is only set while an overridden coercion method
+# of a custom enum type is called, which may not support the budget as a parameter, and
+# only used by the original methods when they are called without a budget from there.
+current_suggestion_budget: ContextVar[SuggestionBudget | None] = ContextVar(
+    "current_suggestion_budget", default=None
+)
 
 
 def with_suggestion_budget(
