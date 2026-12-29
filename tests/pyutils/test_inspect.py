@@ -317,6 +317,17 @@ def describe_inspect():
         )
         assert reads == 9
 
+    def inspects_dicts_with_items_that_are_only_iterable():
+        class GeneratorDict(dict):
+            def items(self) -> Any:
+                yield from super().items()
+
+        assert inspect(GeneratorDict(a=1)) == "{'a': 1}"
+        assert (
+            inspect(GeneratorDict.fromkeys(range(20), 0))
+            == "{0: 0, 1: 0, 2: 0, 3: 0, 4: 0, ..., 16: 0, 17: 0, 18: 0, 19: 0}"
+        )
+
     def shortens_keys_and_values_of_dicts():
         long = "a" * 300
         r = repr(long)

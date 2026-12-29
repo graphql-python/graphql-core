@@ -190,16 +190,21 @@ def validate_input_value_impl(
             if field_value is Undefined:
                 continue
             if field_name not in field_defs:
+                # The keys of a Python dict are not necessarily strings.
+                is_name = isinstance(field_name, str)
+                printed_name = (
+                    truncate_string(field_name) if is_name else inspect(field_name)
+                )
                 suggestion = (
-                    ""
-                    if hide_suggestions
-                    else did_you_mean(suggestion_list(field_name, list(field_defs)))
+                    did_you_mean(suggestion_list(field_name, list(field_defs)))
+                    if is_name and not hide_suggestions
+                    else ""
                 )
                 printed_value = printed_value or inspect(input_value)
                 report_invalid_value(
                     on_error,
                     f"Expected value of type '{type_}' not to include unknown"
-                    f" field '{truncate_string(str(field_name))}'"
+                    f" field '{printed_name}'"
                     + (f".{suggestion} Found" if suggestion else ", found")
                     + f": {printed_value}.",
                     path,

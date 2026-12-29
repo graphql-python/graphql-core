@@ -310,6 +310,20 @@ def describe_validate_input_value():
                 ],
             )
 
+        def returns_error_for_an_unknown_field_that_is_not_a_string():
+            _test(
+                {"foo": 1, 2: 3},
+                TestInputObject,
+                [
+                    {
+                        "error": "Expected value of type 'TestInputObject'"
+                        " not to include unknown field '2',"
+                        " found: {'foo': 1, 2: 3}.",
+                        "path": [],
+                    }
+                ],
+            )
+
         def ignores_unknown_fields_with_undefined_values():
             _test({"foo": 123, "unknownField": Undefined}, TestInputObject, [])
 

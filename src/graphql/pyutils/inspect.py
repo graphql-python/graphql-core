@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from .undefined import Undefined
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Iterable
 
 __all__ = ["inspect", "truncate_string"]
 
@@ -61,7 +61,7 @@ def truncate_string(value: str, max_length: int = 100) -> str:
 
 def inspect_recursive(value: Any, seen_values: list) -> str:
     if value is None or value is Undefined or isinstance(value, (bool, float, complex)):
-        return repr(value)
+        return trunc_str(repr(value))
     if isinstance(value, int) and value.bit_length() > max_int_bits:
         return "<very large int>"
     if isinstance(value, (int, str, bytes, bytearray)):
@@ -80,9 +80,11 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
         # recursively inspect collections
         if isinstance(value, (list, tuple, dict, set, frozenset)):
             if not value:
-                return repr(value)
+                return trunc_str(repr(value))
             seen_values = [*seen_values, value]
-            items = trunc_list(value.items() if isinstance(value, dict) else value)
+            items = trunc_list(
+                value.items() if isinstance(value, dict) else value, len(value)
+            )
             if isinstance(value, dict):
                 s = ", ".join(
                     "..."
@@ -108,7 +110,7 @@ def inspect_recursive(value: Any, seen_values: list) -> str:
             return f"[{s}]"
     elif isinstance(value, (list, tuple, dict, set, frozenset)):
         if not value:
-            return repr(value)
+            return trunc_str(repr(value))
         if isinstance(value, list):
             return "[...]"
         if isinstance(value, tuple):
@@ -185,16 +187,16 @@ def trunc_str(s: str) -> str:
     return s
 
 
-def trunc_list(s: Collection) -> list:
-    """Truncate collections to maximum length, without copying the omitted items."""
-    if len(s) <= max_list_size:
+def trunc_list(s: Iterable, size: int) -> list:
+    """Truncate iterables to maximum length, without copying the omitted items."""
+    if size <= max_list_size:
         return list(s)
     i = max_list_size // 2
     j = i - 1
-    head = islice(s, i)
+    head = [*islice(s, i)]
     try:
         tail = [*islice(reversed(s), j)][::-1]  # type: ignore[call-overload]
-    except TypeError:  # sets are not reversible
+    except TypeError:  # sets and iterators are not reversible
         tail = [*deque(s, j)]
     return [*head, ELLIPSIS, *tail]
 
