@@ -1,7 +1,7 @@
 from typing import Any, cast
 
 from graphql.error import GraphQLError, located_error
-from graphql.language import Source
+from graphql.language import Source, parse
 
 
 def describe_located_error():
@@ -44,6 +44,29 @@ def describe_located_error():
         e = Exception("I am from elasticsearch")
         cast("Any", e).path = "/something/feed/_search"
         assert located_error(e, [], []) is not e
+
+    def limits_the_number_of_nodes():
+        nodes = parse("{" + " f" * 50 + " }").definitions[0].selection_set.selections  # type: ignore
+        columns = [3 + 2 * i for i in range(10)]
+        for original_error, given_nodes in (
+            (Exception("failed"), nodes),
+            (GraphQLError("failed", nodes), None),
+            (GraphQLError("failed", nodes), nodes[:1]),
+            (GraphQLError("failed"), [*nodes]),
+        ):
+            e = located_error(original_error, given_nodes, ["f"])
+            assert e.nodes == [*nodes[:10]]
+            assert e.locations
+            assert [location.column for location in e.locations] == columns
+            assert e.original_error is original_error
+
+        e = located_error(Exception("failed"), nodes[:10], ["f"])
+        assert e.nodes == [*nodes[:10]]
+        # An error that is already located is not changed.
+        e = GraphQLError("failed", nodes, path=["f"])
+        assert located_error(e, None, ["g"]) is e
+        assert e.nodes
+        assert len(e.nodes) == 50
 
     def handles_lazy_error_messages():
         class LazyString:

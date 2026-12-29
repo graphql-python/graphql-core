@@ -39,6 +39,7 @@ from typing import (
 )
 
 from ..error import GraphQLError, located_error
+from ..error.located_error import MAX_ERROR_NODES
 from ..language import (
     DocumentNode,
     FieldNode,
@@ -338,10 +339,6 @@ class PendingList:
             waiter = self.waiter
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
-
-
-# The maximum number of field nodes in an error that is raised during execution.
-MAX_ERROR_NODES = 10
 
 
 class SharedExecutionState:
@@ -1141,7 +1138,8 @@ class Executor(Generic[TContext]):
         if len(field_details_list) <= MAX_ERROR_NODES:
             field_nodes = to_nodes(field_details_list)
         else:
-            # Do not collect many nodes again for every item of a list.
+            # Do not collect many nodes again for every item of a list. The items share
+            # the list of nodes in this case.
             nodes_cache = self._shared_state.field_nodes
             field_nodes = nodes_cache.get(field_details_list) or to_nodes(
                 field_details_list
@@ -2641,11 +2639,7 @@ def to_nodes(field_details_list: FieldDetailsList) -> list[FieldNode]:
 
 
 def to_error_nodes(field_details_list: FieldDetailsList) -> list[FieldNode]:
-    """Convert a field group to the list of field nodes that is used in errors.
-
-    The same field can be selected many times, and it can fail for many items of a list.
-    Therefore, only the first nodes are used.
-    """
+    """Convert a field group to the limited list of field nodes used in errors."""
     return to_nodes(field_details_list[:MAX_ERROR_NODES])
 
 

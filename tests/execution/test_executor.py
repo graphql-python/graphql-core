@@ -1559,6 +1559,10 @@ def describe_execute_fields_that_are_selected_many_times():
     def _fail(_info: GraphQLResolveInfo) -> Any:
         raise RuntimeError("failed")
 
+    def _fail_with_nodes(info: GraphQLResolveInfo) -> Any:
+        assert len(info.field_nodes) == 50
+        raise GraphQLError("failed", info.field_nodes)
+
     async def _fail_later(_info: GraphQLResolveInfo) -> Any:
         raise RuntimeError("failed later")
 
@@ -1574,6 +1578,7 @@ def describe_execute_fields_that_are_selected_many_times():
         ("type_", "value"),
         [
             ("Int", _fail),
+            ("Int", _fail_with_nodes),
             ("Int", _fail_later),
             ("Int", "invalid"),
             ("Int!", None),
@@ -1583,6 +1588,7 @@ def describe_execute_fields_that_are_selected_many_times():
             ("[Int]", lambda _info: _failing_async_list()),
             ("Named", {}),
             ("Named", {"__typename": "Missing"}),
+            ("Named", {"__typename": 1}),
             ("Named", {"__typename": "Named"}),
             ("Named", {"__typename": "Query"}),
         ],
@@ -1606,6 +1612,28 @@ def describe_execute_fields_that_are_selected_many_times():
             assert [len(error.nodes or []) for error in result.errors] == [10] * 3
         else:
             _check(result.errors)
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def limits_the_number_of_nodes_in_errors_of_type_checks(is_async):
+        async def is_type_of_async(_value: Any, _info: GraphQLResolveInfo) -> bool:
+            return False
+
+        item_type = GraphQLObjectType(
+            "Item",
+            {"x": GraphQLField(GraphQLInt)},
+            is_type_of=is_type_of_async if is_async else lambda _value, _info: False,
+        )
+        schema = GraphQLSchema(
+            GraphQLObjectType("Query", {"field": GraphQLField(item_type)})
+        )
+        document = parse("{" + "field { x } " * 50 + "}")
+        result = execute(schema, document, {"field": {}})
+        if is_awaitable(result):
+            result = await result
+        assert isinstance(result, ExecutionResult)
+        assert result.errors
+        assert [len(error.nodes or []) for error in result.errors] == [10]
+        assert "Expected value of type 'Item'" in result.errors[0].message
 
     async def limits_the_number_of_nodes_in_errors_of_subscriptions():
         schema = build_schema(
@@ -1726,6 +1754,8 @@ def describe_execute_fields_that_are_selected_many_times():
         )
         assert result == ({"items": [{"field": 1, "other": 1}] * 3}, None)
         assert [len(info.field_nodes) for info in infos] == [50, 1] * 3
+        # The nodes are not collected again for every item.
+        assert infos[0].field_nodes is infos[2].field_nodes is infos[4].field_nodes
         assert all(
             node.name.value == info.field_name
             for info in infos
