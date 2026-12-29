@@ -33,7 +33,7 @@ def describe_printer_query_document():
 
         assert print_ast(value, max_indent_depth=0) == '"""\nfirst\nsecond\n"""'
 
-    def limits_error_indentation_to_100_levels():
+    def limits_indentation_to_100_levels_when_requested():
         source = "[" * 200 + "0" + "]" * 200
         # The frames of the tests and the frame size differ between interpreters.
         recursion_limit = sys.getrecursionlimit()
@@ -42,12 +42,34 @@ def describe_printer_query_document():
             ast = parse_value(source)
         finally:
             sys.setrecursionlimit(recursion_limit)
-        printed = print_for_error(ast)
+        printed = print_ast(ast, max_indent_depth=100)
 
         assert "\n" + " " * 201 in print_ast(ast)
         assert "\n" + " " * 200 in printed
         assert "\n" + " " * 201 not in printed
         assert "".join(printed.split()) == source
+
+    def truncates_error_previews_only_when_they_exceed_1000_characters():
+        exact = parse_value('"' + "a" * 998 + '"')
+        assert print_for_error(exact) == print_ast(exact)
+
+        longer = parse_value('"' + "a" * 999 + '"')
+        assert print_for_error(longer) == print_ast(longer)[:1000] + "..."
+
+    # In Python, a supplementary character counts as one character.
+    def counts_unicode_characters_at_the_error_preview_boundary():
+        prefix = '"' + "a" * 998
+        emoji = "\U0001f600"
+        assert print_for_error(parse_value(f'{prefix}{emoji}x"')) == (
+            f"{prefix}{emoji}..."
+        )
+        assert print_for_error(parse_value(f'{prefix}a{emoji}x"')) == f"{prefix}a..."
+
+    def truncates_multiline_lists_and_block_strings_in_error_previews():
+        list_ = parse_value("[" + "1 " * 2100 + "]")
+        block_string = parse_value('[["""' + "a\n" * 250 + '"""]]')
+        for value in (list_, block_string):
+            assert print_for_error(value) == print_ast(value)[:1000] + "..."
 
     def prints_minimal_ast():
         ast = FieldNode(name=NameNode(value="foo"))

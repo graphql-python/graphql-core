@@ -5,6 +5,7 @@ from __future__ import annotations
 from sys import maxsize
 from typing import TYPE_CHECKING, Any
 
+from ..pyutils import truncate_string
 from .block_string import print_block_string
 from .print_string import print_string
 from .reducer import reduce
@@ -41,6 +42,9 @@ def print_ast(ast: Node, max_indent_depth: int | None = None) -> str:
     )
 
 
+MAX_ERROR_LENGTH = 1000
+
+
 def print_for_error(ast: Node) -> str:
     """Convert an AST into a string for an error message.
 
@@ -48,7 +52,7 @@ def print_for_error(ast: Node) -> str:
 
     :meta private:
     """
-    return print_ast(ast, 100)
+    return render(reduce(ast, print_doc_ast_reducer), 100, MAX_ERROR_LENGTH)
 
 
 # The wrapping limit applies to total string length, including newlines.
@@ -116,9 +120,12 @@ class PrintBuffer:
 EMPTY = PrintBuffer()
 
 
-def render(buffer: PrintBuffer | None, max_depth: int) -> str:
+def render(
+    buffer: PrintBuffer | None, max_depth: int, max_length: int | None = None
+) -> str:
     output: list[str] = []
     append = output.append
+    length = 0
     depth = 0
     indentation = ""
     part = buffer
@@ -128,16 +135,25 @@ def render(buffer: PrintBuffer | None, max_depth: int) -> str:
             if depth < max_depth:
                 indentation += "  "
                 append("  ")
+                length += 2
             depth += 1
         if isinstance(lines, str):
-            append(lines)
+            text = lines
         else:
             newline = (
                 " "
                 if not part.is_block_string and depth >= max_depth
                 else f"\n{indentation}"
             )
-            append(newline.join(lines))
+            if max_length is not None:
+                # Do not join lines that cannot appear in the output.
+                lines = lines[: max(0, max_length - length) // len(newline) + 2]
+            text = newline.join(lines)
+        append(text)
+        if max_length is not None:
+            length += len(text)
+            if length > max_length:
+                return truncate_string("".join(output), max_length)
         if part.dedent_after:
             depth -= 1
             indentation = indentation[: depth * 2]

@@ -8,6 +8,7 @@ import pytest
 
 from graphql import graphql_sync
 from graphql.error import GraphQLError
+from graphql.language import parse_const_value
 from graphql.type import (
     GraphQLArgument,
     GraphQLBoolean,
@@ -194,6 +195,26 @@ def describe_type_system_enum_values():
             ColorType.coerce_input_value(prefix + "B")
         assert exc_info.value.message == (
             f"Value '{prefix}...' does not exist in 'Color' enum."
+        )
+
+    def uses_the_full_enum_literal_for_suggestions():
+        name = "A" * 1000
+        type_ = GraphQLEnumType("Color", {name: None})
+
+        with pytest.raises(GraphQLError) as exc_info:
+            type_.coerce_input_literal(parse_const_value(name + name))
+        assert exc_info.value.message == (
+            f"Value '{name}...' does not exist in 'Color' enum."
+        )
+
+    def omits_suggestions_for_truncated_non_enum_literals():
+        name = "A" * 1000
+        type_ = GraphQLEnumType("Color", {name: None})
+
+        with pytest.raises(GraphQLError) as exc_info:
+            type_.coerce_input_literal(parse_const_value(f'"{name}{name}"'))
+        assert exc_info.value.message == (
+            f"Enum 'Color' cannot represent non-enum value: \"{name[1:]}...."
         )
 
     def does_not_accept_values_not_in_the_enum():
