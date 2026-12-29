@@ -31,6 +31,8 @@ from graphql.type import (
 )
 from graphql.utilities import build_schema
 
+from ..fixtures import no_leftovers
+
 pytestmark = pytest.mark.anyio
 
 
@@ -533,6 +535,70 @@ def describe_execute_hooks():
         return_finished.set_result(None)
         await exc_info.value.aborted_result
         await async_work_finished.wait()
+
+    async def waits_for_a_running_deferred_resolver_after_consumer_closes_delivery():
+        started, cancelled, cleaned_up = Event(), Event(), Event()
+        events: list[str] = []
+
+        async def items(_info):
+            started.set()
+            try:
+                await Event().wait()
+            finally:
+                cancelled.set()
+                await cleaned_up.wait()
+                events.append("settled")
+
+        result = experimental_execute_incrementally(
+            cancellation_hook_schema,
+            parse("{ todo { id ... @defer { items } } }"),
+            root_value={"todo": {"id": "1", "items": items}},
+            enable_early_execution=True,
+            hooks=ExecutionHooks(
+                async_work_finished=lambda _info: events.append("finished")
+            ),
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            await wait_for(started.wait(), 1)
+            close_task = ensure_future(result.subsequent_results.aclose())
+            await wait_for(cancelled.wait(), 1)
+            await sleep(0)
+            assert events == []
+            cleaned_up.set()
+            await wait_for(close_task, 1)
+        assert events == ["settled", "finished"]
+
+    async def waits_for_a_deferred_resolver_that_cancels_before_returning():
+        controller = AbortController()
+        events: list[str] = []
+
+        async def late_items():
+            try:
+                await Event().wait()
+            finally:
+                events.append("settled")
+
+        def items(_info):
+            controller.abort()
+            events.append("returned")
+            return items_task
+
+        items_task = ensure_future(late_items())
+        await sleep(0)
+        result = experimental_execute_incrementally(
+            cancellation_hook_schema,
+            parse("{ todo { id ... @defer { items } } }"),
+            root_value={"todo": {"id": "1", "items": items}},
+            abort_signal=controller.signal,
+            hooks=ExecutionHooks(
+                async_work_finished=lambda _info: events.append("finished")
+            ),
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers(), pytest.raises(AbortError):
+            await wait_for(anext(result.subsequent_results), 1)
+        assert events == ["returned", "settled", "finished"]
 
     async def fires_async_work_finished_after_all_incremental_payloads_are_delivered():
         deferred_items: Future[list[str]] = Future()
