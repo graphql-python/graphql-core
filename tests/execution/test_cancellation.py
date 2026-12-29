@@ -1763,6 +1763,30 @@ def describe_execute_cancellation():
             )
         assert (items.closed, late_item.closed, keep.closed) == (1, 1, 0)
 
+    async def does_not_cancel_shared_futures_with_discarded_lists():
+        loop = get_running_loop()
+        futures = [loop.create_future() for _ in range(2)]
+        source = PendingSource()
+
+        def lists(_info):
+            return [[1], *futures]
+
+        result = experimental_execute_incrementally(
+            build_schema("type Query { lists: [[Int]] }"),
+            parse("{ lists @stream(initialCount: 1) }"),
+            {"lists": lists},
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            await wait_for(result.subsequent_results.aclose(), 1)
+            assert not any(future.done() for future in futures)
+            # a source that arrives later is still closed
+            futures[0].set_result(source)
+            futures[1].set_result([1])
+            for _ in range(10):
+                await sleep(0)
+        assert (source.pulls, source.closed) == (0, 1)
+
     async def stops_late_sibling_object_completion_after_non_null_bubbling():
         boom_future: Future[str] = Future()
         side_event = Event()

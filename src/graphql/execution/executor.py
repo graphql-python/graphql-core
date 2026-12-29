@@ -3084,11 +3084,16 @@ def collect_discarded_value(
     try:
         nullable_type = get_nullable_type(type_)
         if executor.is_discarded_awaitable(value):
-            awaitables.append(
-                discard_awaited_list(value, nullable_type.of_type, executor)
-                if is_list_type(nullable_type)
-                else value
-            )
+            if not is_list_type(nullable_type):
+                awaitables.append(value)
+                return
+            discarded = discard_awaited_list(value, nullable_type.of_type, executor)
+            if isfuture(value):
+                # This must not be cancelled together with the other awaitables, since
+                # the future may also be used by somebody else.
+                executor.settle_in_background([discarded])
+            else:
+                awaitables.append(discarded)
         elif is_list_type(nullable_type):
             discard_list(value, nullable_type.of_type, executor, awaitables)
     except Exception:  # noqa: S110
