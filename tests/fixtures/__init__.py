@@ -54,7 +54,7 @@ def no_leftovers():
         if loop is not None:
             loop.set_exception_handler(None)
     messages.extend(str(warning.message) for warning in caught)
-    assert messages == []
+    assert not messages, messages
 
 
 def read_graphql(name):

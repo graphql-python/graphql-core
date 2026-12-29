@@ -225,6 +225,25 @@ def modified_args(args: dict[str, Any], **modifications: Any) -> dict[str, Any]:
 
 
 def describe_execute_defer_directive():
+    async def executes_deferred_groups_early_after_a_synchronous_initial_result():
+        started = Event()
+
+        def name(_info):
+            started.set()
+            return "Luke"
+
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ hero { id ... @defer { name } } }"),
+            {"hero": {"id": 1, "name": name}},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        assert not started.is_set()
+        await sleep(0)
+        assert started.is_set()
+        await result.subsequent_results.aclose()
+
     """Execute: Defer Directive"""
 
     def can_format_and_print_pending_result():

@@ -195,8 +195,7 @@ async def expect_deferred_resolver_stopped(source: str) -> None:
     controller = AbortController()
     started, finished = Event(), Event()
 
-    async def late_author() -> Any:
-        await sleep(0)
+    async def late_author() -> Any:  # pragma: no cover
         return {"name": must_not_be_called}
 
     def author(_info) -> Any:
@@ -204,9 +203,8 @@ async def expect_deferred_resolver_stopped(source: str) -> None:
         started.set()
         return late_author()
 
-    async def blocker(_info) -> str:
+    async def blocker(_info) -> None:  # pragma: no cover
         await finished.wait()
-        return "done"  # pragma: no cover
 
     result = experimental_execute_incrementally(
         schema,
@@ -331,6 +329,42 @@ def describe_execute_cancellation():
                 "{ blocker ... @defer { todo { author { name } } }"
                 " ... @defer { todo { id } } }"
             )
+
+    async def skips_remaining_deferred_groups_after_a_resolver_cancels_execution():
+        controller = AbortController()
+        finished = Event()
+
+        def author(_info) -> None:
+            controller.abort()
+
+        async def blocker(_info) -> None:  # pragma: no cover
+            await finished.wait()
+
+        result = experimental_execute_incrementally(
+            schema,
+            parse(
+                """
+                {
+                  blocker
+                  todo {
+                    ... @defer { author { name } }
+                    ... @defer { id }
+                  }
+                }
+                """
+            ),
+            {"blocker": blocker, "todo": {"author": author, "id": must_not_be_called}},
+            enable_early_execution=True,
+            abort_signal=controller.signal,
+            hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            with pytest.raises(
+                AbortedGraphQLExecutionError, match="This operation was aborted"
+            ):
+                await wait_for(result, 1)
+            await wait_for(finished.wait(), 1)
 
     async def completes_the_execution_normally_when_never_aborted():
         abort_controller = AbortController()

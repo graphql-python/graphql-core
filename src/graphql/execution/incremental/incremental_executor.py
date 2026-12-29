@@ -436,6 +436,9 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         parent_defer_usages = self.defer_usage_set
         enable_early_execution = self.enable_early_execution
         for defer_usage_set, grouped_field_set in new_grouped_field_sets.items():
+            if self.is_aborted():
+                return
+
             delivery_groups = get_delivery_groups(defer_usage_set, delivery_group_map)
 
             sub_executor = self.create_sub_executor(defer_usage_set)
@@ -478,7 +481,9 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         """
 
         async def prime() -> None:
-            self.prime_now(computation)
+            abort_signal = self.abort_signal
+            if abort_signal is None or not abort_signal.aborted:
+                self.prime_now(computation)
 
         self.track_incremental_future(ensure_future(prime()))
 

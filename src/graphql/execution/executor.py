@@ -1500,6 +1500,16 @@ class Executor(Generic[TContext]):
         self.close_pending_lists()
         return None
 
+    def is_aborted(self) -> bool:
+        """Check whether this execution has been aborted or has already ended.
+
+        :meta private:
+        """
+        abort_signal = self.abort_signal
+        return self.collected_errors.ended or (
+            abort_signal is not None and abort_signal.aborted
+        )
+
     def close_pending_lists(self) -> None:
         """Close all async lists that are still being completed.
 
