@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from graphql.error import GraphQLError
 from graphql.execution.values import (
     VariableValues,
     get_variable_values,
@@ -14,6 +15,7 @@ from graphql.language import (
     IntValueNode,
     StringValueNode,
     TokenKind,
+    parse_const_value,
     parse_value,
     print_ast,
 )
@@ -34,6 +36,7 @@ from graphql.type import (
     GraphQLScalarType,
     GraphQLSchema,
     GraphQLString,
+    definition,
 )
 from graphql.utilities import coerce_input_literal, coerce_input_value
 from graphql.utilities.coerce_input_value import coerce_default_value
@@ -109,6 +112,23 @@ def describe_coerce_input_value():
         def invalid_for_incorrect_value_type():
             _test(123, TestEnum, Undefined)
             _test({"field": "value"}, TestEnum, Undefined)
+
+        def skips_suggestions_for_an_invalid_enum_value(monkeypatch):
+            calls: list[str] = []
+
+            def recording_suggestion_list(name, *_args):
+                calls.append(name)
+                return []
+
+            monkeypatch.setattr(
+                definition, "suggestion_list", recording_suggestion_list
+            )
+            color = GraphQLEnumType("Color", {"RED": 1})
+            _test("RADIO", color, Undefined)
+            assert calls == []
+            with pytest.raises(GraphQLError):
+                color.coerce_input_value("RADIO")
+            assert calls == ["RADIO"]
 
     def describe_for_graphql_input_object():
         TestInputObject = GraphQLInputObjectType(
@@ -430,6 +450,35 @@ def describe_coerce_input_literal():
         )
 
         _test("value", return_undefined_scalar, Undefined)
+
+    def skips_suggestions_for_an_invalid_enum_literal(monkeypatch):
+        calls: list[str] = []
+
+        def recording_suggestion_list(name, *_args):
+            calls.append(name)
+            return []
+
+        monkeypatch.setattr(definition, "suggestion_list", recording_suggestion_list)
+        color = GraphQLEnumType("Color", {"RED": 1})
+        _test("RADIO", color, Undefined)
+        assert calls == []
+        with pytest.raises(GraphQLError):
+            color.coerce_input_literal(parse_const_value("RADIO"))
+        assert calls == ["RADIO"]
+
+    def supports_custom_enum_types_without_options_for_suggestions():
+        class CustomEnumType(GraphQLEnumType):
+            def coerce_input_value(self, input_value):  # type: ignore[override]
+                return super().coerce_input_value(input_value) + 1
+
+            def coerce_input_literal(self, value_node):  # type: ignore[override]
+                return super().coerce_input_literal(value_node) + 2
+
+        color = CustomEnumType("Color", {"RED": 1})
+        assert coerce_input_value("RED", color) == 2
+        assert coerce_input_literal(parse_value("RED"), color) == 3
+        assert coerce_input_value("BLUE", color) is Undefined
+        assert coerce_input_literal(parse_value("BLUE"), color) is Undefined
 
     def converts_enum_values_according_to_input_coercion_rules():
         test_enum = GraphQLEnumType(

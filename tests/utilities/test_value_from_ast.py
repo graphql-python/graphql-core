@@ -3,6 +3,9 @@ from __future__ import annotations
 from math import isnan, nan
 from typing import Any
 
+import pytest
+
+from graphql.error import GraphQLError
 from graphql.language import ValueNode, parse_value
 from graphql.pyutils import Undefined
 from graphql.type import (
@@ -18,6 +21,7 @@ from graphql.type import (
     GraphQLNonNull,
     GraphQLScalarType,
     GraphQLString,
+    definition,
 )
 from graphql.utilities import value_from_ast
 
@@ -90,6 +94,31 @@ def describe_value_from_ast():
         )
 
         assert _value_from("value", return_undefined_scalar) is Undefined
+
+    def skips_suggestions_for_an_invalid_enum_literal(monkeypatch):
+        calls: list[str] = []
+
+        def recording_suggestion_list(name, *_args):
+            calls.append(name)
+            return []
+
+        monkeypatch.setattr(definition, "suggestion_list", recording_suggestion_list)
+        color = GraphQLEnumType("Color", {"RED": 1})
+        assert _value_from("RADIO", color) is Undefined
+        assert calls == []
+        with pytest.raises(GraphQLError):
+            color.parse_literal(parse_value("RADIO"))
+        assert calls == ["RADIO"]
+
+    def supports_custom_enum_types_without_options_for_suggestions():
+        class CustomEnumType(GraphQLEnumType):
+            def parse_literal(self, value_node, _variables=None):  # type: ignore[override]
+                return super().parse_literal(value_node) + 1
+
+        color = CustomEnumType("Color", {"RED": 1})
+        assert _value_from("RED", color) == 2
+        assert _value_from("RED", color, {"var": 1}) == 2
+        assert _value_from("BLUE", color) is Undefined
 
     def converts_enum_values_according_to_input_coercion_rules():
         test_enum = GraphQLEnumType(

@@ -27,6 +27,7 @@ from ..type import (
     is_non_null_type,
     is_required_input_field,
 )
+from ..type.definition import supports_suggestion_options
 from .replace_variables import replace_variables
 
 if TYPE_CHECKING:
@@ -137,8 +138,12 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
         return type_.out_type(coerced_dict)
 
     leaf_type = assert_leaf_type(type_)
+    coerce: Any = leaf_type.coerce_input_value
     try:
-        return leaf_type.coerce_input_value(input_value)
+        # This helper discards coercion errors, so skip their enum suggestions.
+        if supports_suggestion_options(coerce):
+            return coerce(input_value, True)
+        return coerce(input_value)
     except Exception:  # noqa: BLE001
         # Invalid: ignore error and intentionally return no value.
         return Undefined
@@ -317,8 +322,9 @@ def coerce_input_literal(
         return type_.out_type(coerced_dict)
 
     leaf_type = assert_leaf_type(type_)
+    coerce: Any = leaf_type.coerce_input_literal
     try:
-        if leaf_type.coerce_input_literal is not None:
+        if coerce is not None:
             # A bare variable was handled above, so only list and object literals
             # can still contain variables; other literals are already constant.
             const_node = (
@@ -326,7 +332,9 @@ def coerce_input_literal(
                 if isinstance(value_node, (ListValueNode, ObjectValueNode))
                 else cast("ConstValueNode", value_node)
             )
-            return leaf_type.coerce_input_literal(const_node)
+            if supports_suggestion_options(coerce):
+                return coerce(const_node, True)
+            return coerce(const_node)
         return leaf_type.parse_literal(
             value_node, variable_values.coerced if variable_values else None
         )

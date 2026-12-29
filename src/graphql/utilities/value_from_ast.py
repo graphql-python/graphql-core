@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from ..language import (
     ListValueNode,
@@ -14,12 +14,12 @@ from ..language import (
 from ..pyutils import Undefined, inspect
 from ..type import (
     GraphQLInputType,
-    GraphQLScalarType,
     is_input_object_type,
     is_leaf_type,
     is_list_type,
     is_non_null_type,
 )
+from ..type.definition import supports_suggestion_options
 
 __all__ = ["value_from_ast"]
 
@@ -170,12 +170,15 @@ def value_from_ast(
     if is_leaf_type(type_):
         # Scalars fulfill parsing a literal value via `parse_literal()`. Invalid values
         # represent a failure to parse correctly, in which case Undefined is returned.
-        type_ = cast("GraphQLScalarType", type_)
+        parse_literal: Any = type_.parse_literal
         try:
-            if variables:
-                result = type_.parse_literal(value_node, variables)
+            if supports_suggestion_options(parse_literal):
+                # This helper discards coercion errors, including their suggestions.
+                result = parse_literal(value_node, variables, True)
+            elif variables:
+                result = parse_literal(value_node, variables)
             else:
-                result = type_.parse_literal(value_node)
+                result = parse_literal(value_node)
         except Exception:  # noqa: BLE001
             return Undefined
         return result
