@@ -128,6 +128,19 @@ def describe_visit_with_type_info():
         )
         assert defaults == [None, None, Undefined]
 
+    def does_not_use_field_arguments_for_an_unknown_directive():
+        type_info = TypeInfo(test_schema)
+        ast = parse("{ human @unknown(id: 4) { name } }")
+        arguments = []
+
+        class TestVisitor(Visitor):
+            @staticmethod
+            def enter_argument(*_args):
+                arguments.append((type_info.get_argument(), type_info.get_input_type()))
+
+        visit(ast, TypeInfoVisitor(type_info, TestVisitor()))
+        assert arguments == [(None, None)]
+
     def supports_different_operation_types():
         schema = build_schema(
             """

@@ -146,6 +146,7 @@ class TypeInfo:
         self._field_def_stack: list[GraphQLField | None] = []
         self._default_value_stack: list[Any] = []
         self._directive: GraphQLDirective | None = None
+        self._in_directive = False
         self._argument: GraphQLArgument | None = None
         self._enum_value: GraphQLEnumValue | None = None
         self._fragment_signatures_by_name: FragmentSignatureByNameFn = (
@@ -613,6 +614,7 @@ class TypeInfo:
         :meta private:
         """
         self._directive = self._schema.get_directive(node.name.value)
+        self._in_directive = True
 
     def enter_operation_definition(self, node: OperationDefinitionNode) -> None:
         """Update this TypeInfo instance for an entered operation definition node.
@@ -679,7 +681,10 @@ class TypeInfo:
 
         :meta private:
         """
-        field_or_directive = self.get_directive() or self.get_field_def()
+        # The directive is also None for an unknown directive.
+        field_or_directive = (
+            self.get_directive() if self._in_directive else self.get_field_def()
+        )
         if field_or_directive:
             arg_def = field_or_directive.args.get(node.name.value)
             arg_type = arg_def.type if arg_def else None
@@ -772,6 +777,7 @@ class TypeInfo:
         :meta private:
         """
         self._directive = None
+        self._in_directive = False
 
     def leave_operation_definition(self) -> None:
         """Update this TypeInfo instance for a left operation or (inline) fragment.
