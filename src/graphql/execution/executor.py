@@ -64,6 +64,13 @@ from ..pyutils.is_awaitable import (
 from ..pyutils.is_awaitable import (
     is_awaitable as default_is_awaitable,
 )
+from ..pyutils.task_cancellation import (
+    cancel_task,
+    observe_future,
+    protect_task,
+    settle_all,
+    unprotect_task,
+)
 from ..type import (
     GraphQLAbstractType,
     GraphQLField,
@@ -319,9 +326,10 @@ class PendingList:
         elif waiter is not None:
             if not waiter.done():
                 waiter.set_result(None)
-        else:
+        elif protect_task(task):
             # The task is waiting for the next item. As with asyncio.timeout(), it is
-            # cancelled and will convert the cancellation to the given error.
+            # cancelled and will convert the cancellation to the given error. It stays
+            # protected from other cancellations until it has cleaned up.
             self.interrupted = True
             task.cancel()
 
@@ -1425,36 +1433,46 @@ class Executor(Generic[TContext]):
         tick or ignored the cancellation, this value is passed to ``on_discard``,
         or discarded following the given ``discard_type``.
 
+        If the abort signal has already fired, the awaitable is not awaited any more,
+        but also not cancelled, since it may be used by somebody else.
+
         :meta private:
         """
         abort_signal = self.abort_signal
         if abort_signal is None:
             return await awaitable
+        if abort_signal.aborted:
+            if is_unstarted_coroutine(awaitable):
+                awaitable.close()
+            else:
+                task = ensure_future(awaitable)
+                self.discard_when_done(task, on_discard, discard_type)
+                self.settle_in_background([task])
+            raise self.abort_error()
         task = ensure_future(awaitable)
+        abort = ensure_future(abort_signal.wait())
+        try:
+            await wait({task, abort}, return_when=FIRST_COMPLETED)
+        except CancelledError:
+            await self.cancel_and_discard(task, on_discard, discard_type)
+            raise
+        finally:
+            if not abort.done():
+                abort.cancel()
         if not abort_signal.aborted:
-            abort = ensure_future(abort_signal.wait())
-            try:
-                await wait({task, abort}, return_when=FIRST_COMPLETED)
-            except CancelledError:
-                await self.cancel_and_discard(task, on_discard, discard_type)
-                raise
-            finally:
-                if not abort.done():
-                    abort.cancel()
-            if not abort_signal.aborted:
-                return task.result()
+            return task.result()
         # The abort signal fired (possibly in the same tick the task settled);
         # discard any task result and reject with the abort reason.
         await self.cancel_and_discard(task, on_discard, discard_type)
         raise self.abort_error()
 
-    async def cancel_and_discard(
+    def discard_when_done(
         self,
         task: Future[T],
         on_discard: Callable[[T], Any] | None,
         discard_type: GraphQLOutputType | None,
     ) -> None:
-        """Cancel a task and discard the value if it still produces one.
+        """Discard the value of a task as soon as it produces one.
 
         :meta private:
         """
@@ -1467,15 +1485,38 @@ class Executor(Generic[TContext]):
             elif discard_type is not None:
                 self.discard_value(discard_type, task.result())
 
-        task.cancel()
         if task.done():
             discard(task)
-            return
-        # Use a callback, since the value would be lost here if we were cancelled
+        else:
+            task.add_done_callback(discard)
+
+    async def cancel_and_discard(
+        self,
+        task: Future[T],
+        on_discard: Callable[[T], Any] | None,
+        discard_type: GraphQLOutputType | None,
+    ) -> None:
+        """Cancel a task and discard the value if it still produces one.
+
+        :meta private:
+        """
+        task.cancel()
+        # This uses a callback, since the value would be lost here if we were cancelled
         # when the task has just finished.
-        task.add_done_callback(discard)
-        with suppress(BaseException):
-            await task
+        self.discard_when_done(task, on_discard, discard_type)
+        if task.done():
+            return
+        # The current task would pass another cancellation on, which would interrupt the
+        # cleanup of the given task.
+        waiting_task = cast("Task[Any]", current_task())
+        protected = protect_task(waiting_task)
+        try:
+            with suppress(BaseException):
+                await task
+        finally:
+            cancelled = protected and unprotect_task(waiting_task)
+        if cancelled:
+            raise CancelledError
 
     def abort_error(self) -> Exception:
         """Return the exception to raise when execution has been aborted.
@@ -1649,8 +1690,8 @@ class Executor(Generic[TContext]):
         if futures:
             pending = list(futures)
             for future in pending:
-                future.cancel()
-            await gather(*pending, return_exceptions=True)
+                cancel_task(future)
+            await settle_all(pending)
 
     def settle_in_background(self, awaitables: list[Awaitable[Any]]) -> None:
         """Settle the given pending awaitables in the background.
@@ -1695,22 +1736,22 @@ class Executor(Generic[TContext]):
         """Check whether a discarded value is an awaitable that needs to be settled.
 
         If the execution has been aborted, coroutines that have not been started are
-        closed and do not need to be settled, and futures are cancelled.
+        closed and do not need to be settled. Futures and tasks are never cancelled,
+        since they may also be used by somebody else.
 
         :meta private:
         """
         if not self.is_awaitable(value):
             return False
+        if not is_unstarted_coroutine(value):
+            return True
         abort_signal = self.abort_signal
-        if self.collected_errors.aborted or (
+        aborted = self.collected_errors.aborted or (
             abort_signal is not None and abort_signal.aborted
-        ):
-            if is_unstarted_coroutine(value):
-                value.close()
-                return False
-            if isfuture(value):
-                value.cancel()
-        return True
+        )
+        if aborted:
+            value.close()
+        return not aborted
 
     def track_async_work(self, values: Sequence[Any]) -> None:
         """Track possibly awaitable values as pending asynchronous work.
@@ -1800,14 +1841,20 @@ class Executor(Generic[TContext]):
         """
         if self.abort_signal is None:
             return iterable
+        abort_signal = self.abort_signal
         with_abort_signal = self.with_abort_signal
         iterator = iterable.__aiter__()
+
+        async def raise_abort_error() -> T:
+            raise self.abort_error()
 
         class CancellableAsyncIterator:
             def __aiter__(self) -> AsyncIterator[T]:
                 return self
 
             def __anext__(self) -> Awaitable[T]:
+                if abort_signal.aborted:
+                    return raise_abort_error()  # do not start another pull
                 return with_abort_signal(iterator.__anext__(), None, item_type)
 
             async def aclose(self) -> None:
@@ -2062,23 +2109,30 @@ class Executor(Generic[TContext]):
         except (Exception, CancelledError) as raw_error:
             pending_list.finish()
             error: BaseException = raw_error
-            if pending_list.interrupted:
-                # Take back our own cancellation of the task before it can be
-                # cancelled again. In Python 3.10, it cannot be told apart from
-                # another cancellation that has been requested at the same time.
+            interrupted = pending_list.interrupted
+            if interrupted:
+                # Take back our own cancellation of the task. In Python 3.10, it cannot
+                # be told apart from another one that was requested at the same time.
                 uncancel = getattr(task, "uncancel", None)
                 if uncancel is None or uncancel() <= cancelled_before:
                     error = cast("BaseException", pending_list.error)
                 elif not isinstance(raw_error, CancelledError):
                     error = CancelledError()
+            # protect the cleanup, unless this has already been done
+            protected = interrupted or protect_task(task)
             try:
                 await self.discard_item_tasks(
                     [completed_results[index] for index in awaitable_indices]
                 )
             finally:
-                if early_return is not None:
-                    with suppress_exceptions:
-                        await early_return()
+                try:
+                    if early_return is not None:
+                        with suppress_exceptions:
+                            await early_return()
+                finally:
+                    cancelled = protected and unprotect_task(task)
+            if cancelled and not isinstance(error, CancelledError):
+                raise CancelledError from None
             if error is raw_error:
                 raise
         else:
@@ -2104,12 +2158,12 @@ class Executor(Generic[TContext]):
                     # would never be awaited.
                     unstarted.append(task)
                 else:
-                    task.cancel()
+                    cancel_task(task)
                     started.append(task)
         if unstarted:
             self.settle_in_background(unstarted)
         if started:
-            await gather(*started, return_exceptions=True)
+            await settle_all(started)
 
     def complete_list_value(
         self,
@@ -2731,7 +2785,7 @@ def cancel_aborted(future: Future[Any]) -> None:
         if remaining_iterations and not future.done():
             loop.call_soon(cancel_later, remaining_iterations - 1)
         else:
-            future.cancel()
+            cancel_task(future)
 
     loop = future.get_loop()
     cancel_later(10)
@@ -2746,12 +2800,6 @@ def discard_awaitable(awaitable: Awaitable[Any]) -> None:
         awaitable.add_done_callback(observe_future)
     elif is_unstarted_coroutine(awaitable):
         awaitable.close()
-
-
-def observe_future(future: Future[Any]) -> None:
-    """Retrieve the exception of a discarded future."""
-    if not future.cancelled():
-        future.exception()
 
 
 materialized_types: tuple[type, ...] = (

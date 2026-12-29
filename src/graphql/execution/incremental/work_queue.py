@@ -13,6 +13,7 @@ from asyncio import (
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypeAlias, cast
 
 from ...pyutils.is_awaitable import is_awaitable
+from ...pyutils.task_cancellation import settle_all
 
 if TYPE_CHECKING:
     from asyncio import Future, Task
@@ -322,7 +323,7 @@ class WorkQueue:
         cleanups.extend(self._pump_tasks)
         cleanups.extend(self._background_cleanups)
         if cleanups:
-            await gather(*cleanups, return_exceptions=True)
+            await settle_all(cleanups)
 
     def _cancel_task(
         self, task: WorkTask, reason: BaseException | None

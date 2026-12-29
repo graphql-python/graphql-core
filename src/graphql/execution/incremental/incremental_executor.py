@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import CancelledError, ensure_future, gather
+from asyncio import CancelledError, ensure_future
 from contextlib import suppress
 from copy import copy
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from ...error import GraphQLError, located_error
 from ...language import OperationType
 from ...pyutils import RefMap
+from ...pyutils.task_cancellation import settle_all
 from ..executor import (
     DEFER_NOT_SUPPORTED_ON_SUBSCRIPTIONS,
     CollectedErrors,
@@ -255,10 +256,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         if not awaitables:
             return None
 
-        async def settle_awaitables() -> None:
-            await gather(*awaitables, return_exceptions=True)
-
-        return settle_awaitables()
+        return settle_all(awaitables)
 
     def abort_in_background(self, reason: BaseException | None = None) -> None:
         """Abort the produced incremental work, settling cleanup in background.

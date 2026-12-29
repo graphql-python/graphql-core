@@ -47,7 +47,8 @@ from graphql.type import (
     assert_object_type,
 )
 
-from ...fixtures import cleanup, no_leftovers
+from ...fixtures import cleanup as cleanup_garbage
+from ...fixtures import no_leftovers
 
 pytestmark = [
     pytest.mark.anyio,
@@ -228,7 +229,7 @@ class NestedStreams:
             assert self.opened == opened
         assert self.opened - self.closed == 0
         assert all_tasks() == self.tasks_before
-        cleanup()  # items cancelled before their first step leave unawaited coroutines
+        cleanup_garbage()  # cancelled items can leave unawaited coroutines behind
 
 
 async def cancel_stream_during_pull(
@@ -1805,7 +1806,9 @@ def describe_execute_stream_directive():
         user = {"name": "Luke"}
 
         async def coroutine():
-            await Event().wait()
+            await release.wait()
+
+        release = Event()
 
         class CustomAwaitable:
             def __await__(self):
@@ -1835,6 +1838,7 @@ def describe_execute_stream_directive():
         with no_leftovers():
             kinds = ["coroutine", "future", "custom"]
             for kind, ticks in product(kinds, range(5)):  # noqa: B007
+                release = Event()
                 result = experimental_execute_incrementally(
                     item_schema,
                     document,
@@ -1845,8 +1849,138 @@ def describe_execute_stream_directive():
                 for _ in range(ticks):
                     await sleep(0)
                 await wait_for(result.subsequent_results.aclose(), 1)
+                release.set()  # tasks that have not been awaited are not cancelled
                 for _ in range(20):
                     await sleep(0)
+
+    @pytest.mark.parametrize("cleanup", [0, 1, 2, 10, 50, "timer"])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "{ items @stream { rows } }",
+            "{ items @stream { rows @stream } }",
+            "{ item { ... @defer { rows } } }",
+            "{ items @stream { kids { rows } } }",
+            "{ items @stream { kids @stream(initialCount: 1) { rows } } }",
+            "{ items @stream { failing rows } }",
+            "{ items @stream { kids { failing rows } } }",
+            "{ items @stream { rows bang } }",
+        ],
+    )
+    async def finishes_the_cleanup_of_sources_however_long_it_takes(query, cleanup):
+        source_schema = build_schema(
+            """
+            type Item { rows: [Int] kids: [Item] failing: [Int!] bang: Int! }
+            type Query { items: [Item] item: Item }
+            """
+        )
+        opened = closed = 0
+
+        async def clean_up():
+            nonlocal closed
+            if cleanup == "timer":
+                await sleep(0.001)
+            else:
+                for _ in range(cleanup):
+                    await sleep(0)
+            closed += 1
+
+        async def rows(_info):
+            nonlocal opened
+            opened += 1
+            try:
+                yield 1
+                await Event().wait()
+            finally:
+                await clean_up()
+
+        class Rows:
+            def __init__(self, _info):
+                nonlocal opened
+                opened += 1
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                await Event().wait()
+
+            async def aclose(self):
+                await clean_up()
+
+        async def fail(ticks=5):
+            for _ in range(ticks):
+                await sleep(0)
+            raise RuntimeError("failed")
+
+        async def failing(_info):
+            nonlocal opened
+            opened += 1
+            try:
+                yield fail()
+                await Event().wait()
+            finally:
+                await clean_up()
+
+        async def kids(_info):
+            yield item
+            await Event().wait()
+
+        item = {"failing": failing, "kids": kids, "bang": lambda _info: fail(6)}
+        document = parse(query)
+        tasks_before = all_tasks()
+        for source, early_execution, requested, ticks in product(
+            [rows, Rows], [True, False], [True, False], [0, 2, 3, 4, 5, 6, 7, 9, 14]
+        ):
+            item["rows"] = source
+            opened = closed = 0
+            result = experimental_execute_incrementally(
+                source_schema,
+                document,
+                {"items": [item, item], "item": item},
+                enable_early_execution=early_execution,
+            )
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            results = result.subsequent_results
+            next_task = ensure_future(anext(results)) if requested else None
+            for _ in range(ticks):
+                await sleep(0)
+            if next_task:
+                next_task.cancel()
+                await gather(next_task, return_exceptions=True)
+            await wait_for(results.aclose(), 1)
+            for _ in range(20 if cleanup == "timer" else 80):
+                await sleep(0.0001 if cleanup == "timer" else 0)
+            assert opened - closed == 0
+            assert all_tasks() == tasks_before
+        cleanup_garbage()
+
+    @pytest.mark.parametrize("early_execution", [False, True])
+    async def does_not_cancel_a_shared_future_that_has_not_been_awaited(
+        early_execution,
+    ):
+        shared = get_running_loop().create_future()  # e.g. from a data loader
+
+        def values(_info):
+            return [shared, shared]
+
+        def execute_request():
+            result = experimental_execute_incrementally(
+                schema,
+                parse("{ scalarList @stream }"),
+                {"scalarList": values},
+                enable_early_execution=early_execution,
+            )
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            return result.subsequent_results
+
+        first, second = execute_request(), execute_request()
+        next_task = ensure_future(anext(second))
+        await wait_for(first.aclose(), 1)  # closed before the future was awaited
+        for _ in range(20):
+            await sleep(0)
+        shared.set_result("shared")
+        assert (await wait_for(next_task, 1)).incremental[0].items == ["shared"] * 2
 
     async def closes_nested_streams_when_an_item_fails():
         nested = NestedStreams()

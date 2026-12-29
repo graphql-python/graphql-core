@@ -1029,9 +1029,9 @@ def describe_execute_accepts_async_iterables_as_list_value():
                     await Event().wait()
                 finally:
                     cleaning_up.set()
-                    await Event().wait()
+                    await release.wait()
 
-            started, cleaning_up = Event(), Event()
+            started, cleaning_up, release = Event(), Event(), Event()
             list_field = ListField()
             with no_leftovers():
                 task = ensure_future(_complete(list_field, "[String]"))
@@ -1039,6 +1039,9 @@ def describe_execute_accepts_async_iterables_as_list_value():
                 task.cancel()
                 with pytest.raises(CancelledError):
                     await wait_for(task, 1)
+                release.set()  # the cleanup of the item has not been interrupted
+                await sleep(0)
+                await sleep(0)
             assert (list_field.pulls, list_field.closed) == (2, 1)
 
         async def completes_items_during_the_next_pull():

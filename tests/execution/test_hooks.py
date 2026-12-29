@@ -613,16 +613,19 @@ def describe_execute_hooks():
         events: list[str] = []
 
         async def late_items():
-            try:
-                await Event().wait()
-            finally:
-                events.append("settled")
+            await release.wait()
+            events.append("settled")
 
         def items(_info):
             controller.abort()
             events.append("returned")
             return items_task
 
+        def async_work_finished(_info):
+            events.append("finished")
+            finished.set()
+
+        release, finished = Event(), Event()
         items_task = ensure_future(late_items())
         await sleep(0)
         result = experimental_execute_incrementally(
@@ -630,13 +633,16 @@ def describe_execute_hooks():
             parse("{ todo { id ... @defer { items } } }"),
             root_value={"todo": {"id": "1", "items": items}},
             abort_signal=controller.signal,
-            hooks=ExecutionHooks(
-                async_work_finished=lambda _info: events.append("finished")
-            ),
+            hooks=ExecutionHooks(async_work_finished=async_work_finished),
         )
         assert isinstance(result, ExperimentalIncrementalExecutionResults)
-        with no_leftovers(), pytest.raises(AbortError):
-            await wait_for(anext(result.subsequent_results), 1)
+        with no_leftovers():
+            with pytest.raises(AbortError):
+                await wait_for(anext(result.subsequent_results), 1)
+            # the task is not cancelled, since it may also be used by somebody else
+            assert events == ["returned"]
+            release.set()
+            await wait_for(finished.wait(), 1)
         assert events == ["returned", "settled", "finished"]
 
     async def fires_async_work_finished_after_all_incremental_payloads_are_delivered():

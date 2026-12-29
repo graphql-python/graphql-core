@@ -1,11 +1,20 @@
 from __future__ import annotations
 
-from asyncio import Event, create_task, gather, sleep, wait_for
+from asyncio import (
+    CancelledError,
+    Event,
+    create_task,
+    gather,
+    get_running_loop,
+    sleep,
+    wait_for,
+)
 from typing import TYPE_CHECKING
 
 import pytest
 
 from graphql.pyutils import gather_with_cancel, is_awaitable
+from graphql.pyutils.task_cancellation import cancel_task
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -129,3 +138,58 @@ def describe_gather_with_cancel():
         controller.event.set()
         await sleep(0)
         assert not controller.returned
+
+    async def cancels_the_other_awaitables_when_one_of_them_is_cancelled():
+        async def wait_forever():
+            try:
+                await Event().wait()
+            finally:
+                cancelled.append("cancelled")
+
+        cancelled: list[str] = []
+        future = get_running_loop().create_future()
+        task = create_task(gather_with_cancel(wait_forever(), future, wait_forever()))
+        await sleep(0)
+        await sleep(0)
+        future.cancel()
+        with pytest.raises(CancelledError):
+            await wait_for(task, 1)
+        assert cancelled == ["cancelled", "cancelled"]
+
+    @pytest.mark.parametrize("reason", ["failure", "cancellation"])
+    async def waits_for_the_cleanup_of_the_awaitables_without_interrupting_it(reason):
+        async def work():
+            try:
+                await Event().wait()
+            finally:
+                cleaning_up.set()
+                await release.wait()
+                cleaned_up.append("cleaned up")
+
+        cleaning_up, release = Event(), Event()
+        cleaned_up: list[str] = []
+        future = get_running_loop().create_future()
+        inner_task = create_task(gather_with_cancel(work(), work()))
+        task = create_task(gather_with_cancel(inner_task, future))
+        await sleep(0)
+        await sleep(0)
+        await sleep(0)
+        if reason == "failure":
+            future.set_exception(RuntimeError("Oops"))
+        else:
+            task.cancel()
+        await wait_for(cleaning_up.wait(), 1)
+        cancel_task(inner_task)  # has already been cancelled
+        for _ in range(3):
+            await sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(RuntimeError if reason == "failure" else CancelledError):
+            await wait_for(task, 1)
+        assert cleaned_up == ["cleaned up", "cleaned up"]
+
+    async def accepts_no_or_repeated_awaitables():
+        assert await gather_with_cancel() == []
+        future = get_running_loop().create_future()
+        future.set_result(1)
+        assert await wait_for(gather_with_cancel(future, future), 1) == [1, 1]

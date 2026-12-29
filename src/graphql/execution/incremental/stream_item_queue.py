@@ -19,6 +19,7 @@ from asyncio import (
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...pyutils.is_awaitable import is_awaitable
+from ...pyutils.task_cancellation import cancel_task
 from ..executor import cancel_aborted
 
 if TYPE_CHECKING:
@@ -265,7 +266,7 @@ class StreamItemQueue:
                 on_abort = self._on_abort
                 cleanup = None if on_abort is None else on_abort(reason)
                 return cleanup if is_awaitable(cleanup) else None
-            producer_task.cancel()
+            cancel_task(producer_task)
             self._cleanup_task = ensure_future(self._clean_up(reason, producer_task))
         elif self._discarded_work and self._cleanup_task is None:
             self._cleanup_task = ensure_future(self._settle_discarded())

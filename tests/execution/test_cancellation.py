@@ -2004,10 +2004,18 @@ def describe_execute_cancellation():
         """Discards the values yielded by a sync producer that aborts before exhaustion
 
         In contrast to promises in GraphQL.js, coroutines have not been started yet, so
-        they are closed. The producer is closed and not exhausted.
+        they are closed. Everything that is already running is only settled, since it
+        may also be used by somebody else. The producer is closed and not exhausted.
         """
+        started, release = Event(), Event()
+
         async def item() -> None:  # pragma: no cover
             pytest.fail("Should not be started")
+
+        async def running_item() -> str:
+            started.set()
+            await release.wait()
+            return "done"
 
         class Items:
             pulls = closed = 0
@@ -2042,9 +2050,15 @@ def describe_execute_cancellation():
             assert (items.pulls, items.closed) == (1, 1)
 
         coroutine = item()
+        task = ensure_future(running_item())
+        await wait_for(started.wait(), 1)
         with no_leftovers():
             execute_with(coroutine)
             assert getcoroutinestate(coroutine) == CORO_CLOSED
+            execute_with(task)
+            assert not task.done()
+            release.set()
+            assert await wait_for(task, 1) == "done"
 
     async def does_not_start_coroutines_in_a_list_returned_after_an_abort():
         controller = AbortController()
@@ -2245,8 +2259,7 @@ def describe_execute_cancellation():
             await wait_for(tasks[0], 1)
         await sleep(0)
         await sleep(0)
-        assert (first.pulls, first.closed) == (0, 1)
-        assert (second.pulls, second.closed) == (0, 1)
+        assert (first.closed, second.closed) == (1, 1)
 
     async def keeps_async_lists_of_the_initial_result_open_when_a_stream_item_ends():
         items = PendingSource("item")

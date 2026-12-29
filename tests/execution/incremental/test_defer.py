@@ -2953,7 +2953,7 @@ def describe_execute_defer_directive():
         for _ in range(12):
             await sleep(0)
         assert value_future.cancelled()
-        late_future.set_result("late")
+        assert late_future.cancelled()
         await sleep(0)
         keep_future.set_result("kept")
 
