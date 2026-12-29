@@ -362,7 +362,8 @@ class SharedExecutionState:
 
     # The caches are keyed by field details lists.
     relevant_sub_fields: dict[
-        tuple[GraphQLObjectType, int], tuple[FieldDetailsList, CollectedFields]
+        tuple[GraphQLObjectType, int],
+        tuple[FieldDetailsList, CollectedFields | GraphQLError],
     ]
     stream_usages: RefMap[FieldDetailsList, StreamUsage]
     # The nodes of fields that have been selected many times.
@@ -2610,17 +2611,26 @@ class Executor(Generic[TContext]):
         key = (return_type, id(field_details_list))
         cached = relevant_sub_fields.get(key)
         if cached is not None:
-            return cached[1]
-        collected_fields = collect_subfields(
-            self.schema,
-            self.fragments,
-            self.variable_values,
-            self.operation,
-            return_type,
-            field_details_list,
-            self.hide_suggestions,
-            self._shared_state.suggestion_budget,
-        )
+            collected_fields = cached[1]
+            if isinstance(collected_fields, GraphQLError):
+                raise copy_error(collected_fields)
+            return collected_fields
+        try:
+            collected_fields = collect_subfields(
+                self.schema,
+                self.fragments,
+                self.variable_values,
+                self.operation,
+                return_type,
+                field_details_list,
+                self.hide_suggestions,
+                self._shared_state.suggestion_budget,
+            )
+        except GraphQLError as error:
+            # Do not try this again for every item of a list. The stored error itself
+            # is never raised, so it does not keep any frames alive.
+            relevant_sub_fields[key] = (field_details_list, copy_error(error))
+            raise
         relevant_sub_fields[key] = (field_details_list, collected_fields)
         return collected_fields
 
@@ -2637,6 +2647,19 @@ def to_error_nodes(field_details_list: FieldDetailsList) -> list[FieldNode]:
     Therefore, only the first nodes are used.
     """
     return to_nodes(field_details_list[:MAX_ERROR_NODES])
+
+
+def copy_error(error: GraphQLError) -> GraphQLError:
+    """Create a new error like the given one, without its traceback."""
+    return GraphQLError(
+        error.message,
+        error.nodes,
+        error.source,
+        error.positions,
+        error.path,
+        error.original_error,
+        error.extensions,
+    )
 
 
 def invalid_return_type_error(

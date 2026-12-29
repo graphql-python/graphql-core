@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 from collections.abc import Awaitable
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
@@ -1646,6 +1647,67 @@ def describe_execute_fields_that_are_selected_many_times():
                 for error in completed.errors or []
             ]
             assert [len(error.nodes or []) for error in errors] == [10]
+
+    def collects_subfields_only_once_if_this_fails(monkeypatch):
+        module = import_module("graphql.execution.executor")
+        collect_subfields = module.collect_subfields
+        calls: list[tuple] = []
+
+        def recording_collect_subfields(*args):
+            calls.append(args)
+            return collect_subfields(*args)
+
+        monkeypatch.setattr(module, "collect_subfields", recording_collect_subfields)
+
+        def coerce(_value: Any) -> Any:
+            raise GraphQLError("bad scalar", extensions={"code": "BAD"})
+
+        scalar = GraphQLScalarType("Scalar", coerce_input_value=coerce)
+        base = build_schema(
+            """
+            scalar Scalar
+            type Item { x(arg: Scalar): Int }
+            type Query { items: [Item] }
+            """
+        )
+        base.type_map["Scalar"].coerce_input_literal = scalar.parse_literal  # type: ignore
+        null_message = (
+            "Argument 'if' has invalid value: Expected variable '$v'"
+            " provided to non-null type 'Boolean!' not to be None."
+        )
+        for source, message, extensions in (
+            (
+                """
+                query ($v: Boolean = true) { items { x @include(if: $v) } }
+                """,
+                null_message,
+                None,
+            ),
+            (
+                """
+                { items { ...F(arg: 1) } }
+                fragment F($arg: Scalar) on Item { x(arg: $arg) }
+                """,
+                "Variable '$arg' defined by fragment 'F' has invalid value: bad scalar",
+                {"code": "BAD"},
+            ),
+        ):
+            calls.clear()
+            result = execute_sync(
+                base,
+                parse(source, experimental_fragment_arguments=True),
+                {"items": [{}] * 3},
+                variable_values={"v": None},
+            )
+            assert result.data == {"items": [None] * 3}
+            assert result.errors
+            for index, error in enumerate(result.errors):
+                assert error.message == message
+                assert error.path == ["items", index]
+                assert error.extensions == (extensions or {})
+                assert error.locations == result.errors[0].locations
+            assert len({id(error.original_error) for error in result.errors}) == 3
+            assert len(calls) == 1
 
     def passes_all_nodes_to_the_resolvers():
         infos: list[GraphQLResolveInfo] = []
