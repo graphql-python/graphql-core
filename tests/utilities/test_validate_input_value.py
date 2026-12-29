@@ -111,6 +111,33 @@ def describe_validate_input_value():
         def returns_no_error_for_null_result():
             _test({"value": None}, TestScalar, [])
 
+        Choice = GraphQLInputObjectType(
+            "Choice",
+            {
+                "foo": GraphQLInputField(TestScalar),
+                "bar": GraphQLInputField(TestScalar),
+            },
+            is_one_of=True,
+        )
+        choice_message = (
+            "Within OneOf Input Object type 'Choice', exactly one field must be"
+            " specified, and the value for that field must be non-null."
+        )
+
+        def rejects_a_null_result_for_a_one_of_field():
+            _test(
+                {"foo": {"value": None}},
+                Choice,
+                [{"error": choice_message, "path": ["foo"]}],
+            )
+
+        def reports_only_the_field_count_error_when_both_fields_coerce_to_null():
+            _test(
+                {"foo": {"value": None}, "bar": {"value": None}},
+                Choice,
+                [{"error": choice_message, "path": []}],
+            )
+
         def returns_no_error_for_nan_result():
             _test({"value": nan}, TestScalar, [])
 
@@ -516,6 +543,21 @@ def describe_validate_input_value():
                 ],
             )
 
+        def reports_only_the_field_count_error_when_the_first_field_is_null():
+            _test(
+                {"foo": None, "bar": 123},
+                TestInputObject,
+                [
+                    {
+                        "error": "Within OneOf Input Object type"
+                        " 'TestInputObject', exactly one field must be"
+                        " specified, and the value for that field"
+                        " must be non-null.",
+                        "path": [],
+                    }
+                ],
+            )
+
         def does_not_count_undefined_keys_as_provided():
             _test({"foo": 123, "bar": Undefined}, TestInputObject, [])
 
@@ -908,6 +950,11 @@ def describe_validate_input_literal():
             _test("1", scalar, [], None, True)
             assert [len(args) for args in calls] == [1]
 
+        def passes_variable_values_to_parse_literal():
+            _test_with_variables(
+                "($var: Int)", {"var": 1}, "{ value: $var }", TestScalar, []
+            )
+
         def does_not_pass_hide_suggestions_to_parse_literal():
             calls: list[tuple] = []
 
@@ -925,6 +972,52 @@ def describe_validate_input_literal():
 
         def returns_no_error_for_null_result():
             _test("{ value: null }", TestScalar, [])
+
+        Choice = GraphQLInputObjectType(
+            "Choice",
+            {
+                "foo": GraphQLInputField(TestScalar),
+                "bar": GraphQLInputField(TestScalar),
+            },
+            is_one_of=True,
+        )
+        choice_message = (
+            "Within OneOf Input Object type 'Choice', exactly one field must be"
+            " specified, and the value for that field must be non-null."
+        )
+
+        def rejects_a_null_result_for_a_one_of_field():
+            _test(
+                "{ foo: { value: null } }",
+                Choice,
+                [{"error": choice_message, "path": ["foo"]}],
+            )
+
+        def reports_only_the_field_count_error_when_both_fields_coerce_to_null():
+            _test(
+                "{ foo: { value: null }, bar: { value: null } }",
+                Choice,
+                [{"error": choice_message, "path": []}],
+            )
+
+        def waits_for_variables_inside_a_one_of_scalar_literal():
+            def parse_value(value: Any) -> Any:
+                result = value["value"]
+                return None if result is Undefined else result
+
+            scalar = GraphQLScalarType("CustomScalar", parse_value=parse_value)
+            type_ = GraphQLInputObjectType(
+                "Choice", {"foo": GraphQLInputField(scalar)}, is_one_of=True
+            )
+
+            _test("{ foo: { value: $var } }", type_, [])
+            _test_with_variables(
+                "($var: Int)",
+                {"var": None},
+                "{ foo: { value: $var } }",
+                type_,
+                [{"error": choice_message, "path": ["foo"]}],
+            )
 
         def returns_no_error_for_nan_result():
             _test("{ value: NaN }", TestScalar, [])

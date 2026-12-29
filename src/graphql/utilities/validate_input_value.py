@@ -15,6 +15,7 @@ from ..language import (
     ObjectValueNode,
     ValueNode,
     VariableNode,
+    is_const_value_node,
 )
 from ..language.printer import MAX_ERROR_LENGTH, print_for_error
 from ..pyutils import (
@@ -121,7 +122,11 @@ def validate_input_value_impl(
     hide_suggestions: bool,
     suggestion_budget: SuggestionBudget,
     path: Path | None,
-) -> None:
+) -> bool:
+    """Validate the input value and return whether it is null or coerces to null.
+
+    A OneOf Input Object checks the result for null after counting the fields.
+    """
     if is_non_null_type(type_):
         if input_value is Undefined:
             report_invalid_value(
@@ -129,15 +134,15 @@ def validate_input_value_impl(
                 f"Expected a value of non-null type '{type_}' to be provided.",
                 path,
             )
-            return
+            return False
         if input_value is None:
             report_invalid_value(
                 on_error,
                 f"Expected value of non-null type '{type_}' not to be None.",
                 path,
             )
-            return
-        validate_input_value_impl(
+            return False
+        return validate_input_value_impl(
             input_value,
             type_.of_type,
             on_error,
@@ -145,10 +150,9 @@ def validate_input_value_impl(
             suggestion_budget,
             path,
         )
-        return
 
     if input_value is None or input_value is Undefined:
-        return
+        return True
 
     if is_list_type(type_):
         item_type = type_.of_type
@@ -180,10 +184,12 @@ def validate_input_value_impl(
                 f" found: {print_input_value(input_value)}.",
                 path,
             )
-            return
+            return False
 
         field_defs = type_.fields
         printed_value: str | None = None
+        provided_field_count = 0
+        null_field: str | None = None
 
         for field_name, field in field_defs.items():
             field_value = input_value.get(field_name, Undefined)
@@ -197,21 +203,20 @@ def validate_input_value_impl(
                         path,
                     )
             else:
-                validate_input_value_impl(
+                provided_field_count += 1
+                if validate_input_value_impl(
                     field_value,
                     field.type,
                     on_error,
                     hide_suggestions,
                     suggestion_budget,
                     Path(path, field_name, type_.name),
-                )
+                ):
+                    null_field = field_name
 
-        fields: list[str] = []
         # Ensure every provided field is defined.
         for field_name, field_value in input_value.items():
-            if field_value is Undefined:
-                continue
-            if field_name not in field_defs:
+            if field_name not in field_defs and field_value is not Undefined:
                 # The keys of a Python dict are not necessarily strings.
                 is_name = isinstance(field_name, str)
                 printed_name = (
@@ -232,26 +237,20 @@ def validate_input_value_impl(
                     + f": {printed_value}.",
                     path,
                 )
-                continue
-            fields.append(field_name)
 
         if type_.is_one_of:
-            if len(fields) != 1:
+            if provided_field_count != 1:
                 report_invalid_value(
                     on_error,
                     get_one_of_input_object_error_message(type_),
                     path,
                 )
-
-            if fields:
-                field_name = fields[0]
-                value = input_value[field_name]
-                if value is None:
-                    report_invalid_value(
-                        on_error,
-                        get_one_of_input_object_error_message(type_),
-                        Path(path, field_name, type_.name),
-                    )
+            elif null_field is not None:
+                report_invalid_value(
+                    on_error,
+                    get_one_of_input_object_error_message(type_),
+                    Path(path, null_field, type_.name),
+                )
     else:
         leaf_type = assert_leaf_type(type_)
 
@@ -269,7 +268,7 @@ def validate_input_value_impl(
                 result = coerce(input_value, hide_suggestions)
         except GraphQLError as error:
             on_error(error, path.as_list() if path else [])
-            return
+            return False
         except Exception as error:  # noqa: BLE001
             caught_error = error
 
@@ -282,6 +281,9 @@ def validate_input_value_impl(
                 path,
                 caught_error,
             )
+        return result is None
+
+    return False
 
 
 def suggest_input_field(
@@ -420,13 +422,17 @@ def validate_input_literal_impl(
     type_: GraphQLInputType,
     hide_suggestions: bool,
     path: Path | None,
-) -> None:
+) -> bool:
+    """Validate the input literal and return whether it is null or coerces to null.
+
+    A OneOf Input Object checks the result for null after counting the fields.
+    """
     if isinstance(value_node, VariableNode):
         if context.static:
             # If no variable values are provided, this is being validated
             # statically, and cannot yet produce any validation errors for
             # variables.
-            return
+            return False
         scoped_variable_values = get_scoped_variable_values(context, value_node)
         value = (
             scoped_variable_values.coerced.get(value_node.name.value, Undefined)
@@ -452,7 +458,7 @@ def validate_input_literal_impl(
                 )
         # Note: This does no further checking that this variable is correct.
         # This assumes this variable usage has already been validated.
-        return
+        return False
 
     if is_non_null_type(type_):
         if isinstance(value_node, NullValueNode):
@@ -462,14 +468,13 @@ def validate_input_literal_impl(
                 value_node,
                 path,
             )
-            return
-        validate_input_literal_impl(
+            return False
+        return validate_input_literal_impl(
             context, value_node, type_.of_type, hide_suggestions, path
         )
-        return
 
     if isinstance(value_node, NullValueNode):
-        return
+        return True
 
     if is_list_type(type_):
         item_type = type_.of_type
@@ -496,11 +501,12 @@ def validate_input_literal_impl(
                 value_node,
                 path,
             )
-            return
+            return False
 
         field_defs = type_.fields
         field_nodes = {field.name.value: field for field in value_node.fields}
         printed_value: str | None = None
+        null_field: ObjectFieldNode | None = None
 
         for field_name, field in field_defs.items():
             field_node = field_nodes.get(field_name)
@@ -549,18 +555,18 @@ def validate_input_literal_impl(
                     elif value is Undefined and not is_required_input_field(field):
                         continue
 
-                validate_input_literal_impl(
+                if validate_input_literal_impl(
                     context,
                     field_value_node,
                     field.type,
                     hide_suggestions,
                     Path(path, field_name, type_.name),
-                )
+                ):
+                    null_field = field_node
 
-        fields = value_node.fields
-        known_fields: list[ObjectFieldNode] = []
+        provided_field_count = 0
         # Ensure every provided field is defined.
-        for field_node in fields:
+        for field_node in value_node.fields:
             field_name = field_node.name.value
             if field_name not in field_defs:
                 suggestion = suggest_input_field(
@@ -577,27 +583,25 @@ def validate_input_literal_impl(
                     path,
                 )
             else:
-                known_fields.append(field_node)
+                provided_field_count += 1
 
         if type_.is_one_of:
-            is_not_exactly_one_field = len(known_fields) != 1
-            if is_not_exactly_one_field:
+            if provided_field_count != 1:
                 report_invalid_literal(
                     context.on_error,
                     get_one_of_input_object_error_message(type_),
                     value_node,
                     path,
                 )
-                return
-
-            field_value_node = known_fields[0].value
-            if isinstance(field_value_node, NullValueNode):
-                field_name = known_fields[0].name.value
+            elif null_field and (
+                not context.static or is_const_value_node(null_field.value)
+            ):
+                null_node = null_field.value
                 report_invalid_literal(
                     context.on_error,
                     get_one_of_input_object_error_message(type_),
-                    value_node,
-                    Path(path, field_name, None),
+                    value_node if isinstance(null_node, NullValueNode) else null_node,
+                    Path(path, null_field.name.value, type_.name),
                 )
     else:
         leaf_type = assert_leaf_type(type_)
@@ -632,7 +636,7 @@ def validate_input_literal_impl(
                     result = coerce(literal, hide_suggestions)
         except GraphQLError as error:
             context.on_error(error, path.as_list() if path else [])
-            return
+            return False
         except Exception as error:  # noqa: BLE001
             caught_error = error
 
@@ -646,6 +650,9 @@ def validate_input_literal_impl(
                 path,
                 caught_error,
             )
+        return result is None
+
+    return False
 
 
 def get_scoped_variable_values(

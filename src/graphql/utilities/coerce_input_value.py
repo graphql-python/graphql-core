@@ -105,12 +105,9 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
 
         coerced_dict: dict[str, Any] = {}
         fields = type_.fields
-        defined_field_count = 0
+        provided_field_count = 0
         for field_name, field_value in input_value.items():
-            if field_value is Undefined:
-                continue
-            defined_field_count += 1
-            if field_name not in fields:
+            if field_name not in fields and field_value is not Undefined:
                 return Undefined  # Invalid: intentionally return no value.
         for field_name, field in fields.items():
             field_value = input_value.get(field_name, Undefined)
@@ -122,6 +119,7 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
                     # Use out name as name if it exists (extension of GraphQL.js).
                     coerced_dict[field.out_name or field_name] = coerced_default_value
             else:
+                provided_field_count += 1
                 coerced_field = coerce_input_value(field_value, field.type)
                 if coerced_field is Undefined:
                     return Undefined  # Invalid: intentionally return no value.
@@ -129,7 +127,7 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
 
         if type_.is_one_of:
             keys = list(coerced_dict)
-            if defined_field_count != 1 or len(keys) != 1:
+            if provided_field_count != 1 or len(keys) != 1:
                 # Invalid: intentionally return no value.
                 return Undefined
             if coerced_dict[keys[0]] is None:
