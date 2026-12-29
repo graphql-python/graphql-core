@@ -307,6 +307,12 @@ def describe_validate_suggestion_budget():
             {"message": "Unknown type 'Colors'. Did you mean 'Color'?"}
         ]
 
+    def ranks_suggestions_with_very_long_numbers():
+        digits = "1" * 5000
+        sdl = parse(f"type AB{digits} type Ab{digits} type Query {{ b: ab{digits} }}")
+        (error,) = validate_sdl(sdl, None, [KnownTypeNamesRule])
+        assert error.message.endswith(f" Did you mean 'AB{digits}' or 'Ab{digits}'?")
+
     def is_used_when_extending_unknown_types():
         sdl = parse("type Color extend type Colour @a", no_location=True)
         rules = [PossibleTypeExtensionsRule]

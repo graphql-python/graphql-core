@@ -6,17 +6,27 @@ import re
 
 __all__ = ["natural_comparison_key"]
 
-_re_digits = re.compile(r"(\d+)")
+_re_number = re.compile("[1-9][0-9]*")
+
+MAX_CODE_POINT = 0x10FFFF
 
 
-def natural_comparison_key(key: str) -> tuple:
+def natural_comparison_key(key: str) -> str:
     """Comparison key function for sorting strings by natural sort order.
 
     See: https://en.wikipedia.org/wiki/Natural_sort_order
+
+    Leading zeros are compared one at a time. For the remaining digits of a number,
+    the longer number sorts last. If the lengths match, the first difference wins.
+    The numbers are not converted to integers, since they can have so many digits
+    that this is slow or forbidden by the Python interpreter.
     """
-    # letters only (no decimal digits) is the common case, check it cheaply first
-    if type(key) is str and key.isalpha():
-        return (key,)
-    parts = _re_digits.split(key)
-    parts[1::2] = [(int(part), part) for part in parts[1::2]]
-    return tuple(parts)
+    if key.isalpha():
+        return key  # this is the common case, check it cheaply first
+    return _re_number.sub(_number_key, key)
+
+
+def _number_key(match: re.Match[str]) -> str:
+    """Get a key that sorts like a digit first, then by length, then by digits."""
+    digits = match[0]
+    return f"1{chr(min(len(digits), MAX_CODE_POINT))}{digits}"
