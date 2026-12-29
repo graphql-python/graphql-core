@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from asyncio import CancelledError, Event, Future, sleep
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from graphql.execution.incremental import Computation
+
+from ...fixtures import no_leftovers
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -218,6 +221,64 @@ def describe_computation():
         cleanup_future.set_result(None)
         await cleanup_future
         await sleep(0)  # let the cancelled future settle
+
+    async def keeps_the_abort_reason_after_pending_work_settles():
+        async def run() -> int:
+            with suppress(CancelledError):
+                await Event().wait()
+            return 1
+
+        reason = RuntimeError("cancelled")
+        computation: Computation[int] = Computation(run)
+        computation.prime()
+        future = computation.pending_future
+        assert future is not None
+        await sleep(0)
+        computation.abort(reason)
+        assert computation.pending_future is future
+        assert await future == 1
+        assert computation.pending_future is None
+        with pytest.raises(RuntimeError) as exc_info:
+            computation.result()
+        assert exc_info.value is reason
+
+    @pytest.mark.parametrize("outcome", ["value", "error"])
+    def keeps_the_abort_reason_when_aborted_by_the_function_itself(outcome):
+        def run() -> int:
+            computation.abort(reason)
+            if outcome == "error":
+                raise RuntimeError("failure")
+            return 1
+
+        reason = RuntimeError("cancelled")
+        computation = Computation(run)
+        computation.prime()
+        assert computation.pending_future is None
+        with pytest.raises(RuntimeError) as exc_info:
+            computation.result()
+        assert exc_info.value is reason
+
+    async def keeps_the_abort_reason_when_the_aborted_function_returns_an_awaitable():
+        async def finish() -> int:
+            raise RuntimeError("late failure")
+
+        def run() -> Any:
+            computation.abort(reason)
+            return finish()
+
+        reason = RuntimeError("cancelled")
+        computation = Computation(run)
+        with no_leftovers():
+            computation.prime()
+            future = computation.pending_future
+            assert future is not None
+            await sleep(0)
+            await sleep(0)
+            assert future.done()
+            assert computation.pending_future is None
+            with pytest.raises(RuntimeError) as exc_info:
+                computation.result()
+            assert exc_info.value is reason
 
     def can_be_aborted_with_a_provided_reason_before_running():
         abort_reason = RuntimeError("aborted")

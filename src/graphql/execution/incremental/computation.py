@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from asyncio import CancelledError, ensure_future
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from ...pyutils.is_awaitable import is_awaitable
 
@@ -41,8 +41,9 @@ class Computation(Generic[T]):
     For internal use only.
     """
 
-    __slots__ = "_fn", "_on_abort", "_status", "_traceback", "_value"
+    __slots__ = "_fn", "_future", "_on_abort", "_status", "_traceback", "_value"
 
+    _future: Future[T] | None
     _status: str | None
     _traceback: TracebackType | None
     _value: Any
@@ -56,6 +57,7 @@ class Computation(Generic[T]):
         """Initialize the computation with a function and an abort callback."""
         self._fn = fn
         self._on_abort = on_abort
+        self._future = None
         self._status = None
         self._traceback = None
         self._value = None
@@ -67,21 +69,28 @@ class Computation(Generic[T]):
         try:
             result = self._fn()
         except Exception as reason:
-            self._reject(reason)
+            if self._status is None:
+                self._reject(reason)
             return
+        # The function can abort the computation before returning.
+        aborted = self._status is not None
         if is_awaitable(result):
-            future = ensure_future(result)
-            self._status = _PENDING
-            self._value = future
+            future = self._future = ensure_future(result)
+            if not aborted:
+                self._status = _PENDING
             future.add_done_callback(self._settle)
-        else:
+        elif not aborted:
             self._status = _FULFILLED
             self._value = result
 
     @property
     def pending_future(self) -> Future[T] | None:
-        """Get the still pending future, or None if there is none."""
-        return self._value if self._status is _PENDING else None
+        """Get the still pending future, or None if there is none.
+
+        The future can still be pending when the computation has been aborted.
+        """
+        future = self._future
+        return None if future is None or future.done() else future
 
     def result(self) -> AwaitableOrValue[T]:
         """Get the memoized result, priming the computation if necessary.
@@ -100,7 +109,7 @@ class Computation(Generic[T]):
             # Restore the original traceback, which would grow otherwise,
             # since the same reason is raised every time the result is requested.
             raise reason.with_traceback(self._traceback)
-        return self._value  # the pending future
+        return cast("Future[T]", self._future)
 
     def abort(self, reason: BaseException | None = None) -> AwaitableOrValue[None]:
         """Abort the computation with an optional reason.
@@ -112,9 +121,8 @@ class Computation(Generic[T]):
         if status is None:
             self._reject(reason)
         elif status is _PENDING:
-            future = self._value
             self._reject(reason)
-            future.cancel()
+            cast("Future[T]", self._future).cancel()
             on_abort = self._on_abort
             if on_abort is not None:
                 return on_abort(reason)
