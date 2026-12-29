@@ -1,14 +1,12 @@
 """Located GraphQL Error"""
 
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Collection, Iterator, Optional, Union
+from typing import Any, Collection, Iterator, Optional, Union
 
+from ..language.ast import Node
 from ..language.source import Source, is_source
 from ..pyutils import inspect
 from .graphql_error import GraphQLError
-
-if TYPE_CHECKING:
-    from ..language.ast import Node  # noqa: F401
 
 __all__ = ["located_error"]
 
@@ -20,7 +18,7 @@ MAX_ERROR_NODES = 10
 
 def located_error(
     original_error: Exception,
-    nodes: Optional[Union["None", Collection["Node"]]] = None,
+    nodes: Optional[Union["None", Collection[Node]]] = None,
     path: Optional[Collection[Union[str, int]]] = None,
 ) -> GraphQLError:
     """Located GraphQL Error
@@ -61,14 +59,9 @@ def located_error(
             source = Source(source) if isinstance(source, str) else None
     except AttributeError:
         source = None
-    try:
-        # noinspection PyUnresolvedReferences
-        nodes = original_error.nodes or nodes  # type: ignore
-    except AttributeError:
-        pass
     return GraphQLError(
         message,
-        limit_error_nodes(nodes),
+        limit_error_nodes(get_error_nodes(original_error) or nodes),
         source,
         get_error_positions(original_error),
         path,
@@ -81,6 +74,26 @@ def limit_error_nodes(nodes: Any) -> Any:
     if isinstance(nodes, Collection) and len(nodes) > MAX_ERROR_NODES:
         return list(islice(nodes, MAX_ERROR_NODES))
     return nodes
+
+
+def get_error_nodes(error: Exception) -> Any:
+    """Get the nodes of an arbitrary exception if they are AST nodes.
+
+    Exceptions of an application can have a different attribute with this name.
+    Iterators are ignored, so that they are not consumed.
+    """
+    # noinspection PyBroadException
+    try:
+        nodes = getattr(error, "nodes", None)
+        if nodes is None or isinstance(nodes, Node) or isinstance(error, GraphQLError):
+            return nodes
+        if isinstance(nodes, Collection) and not isinstance(nodes, Iterator):
+            nodes = [*islice(nodes, MAX_ERROR_NODES)]
+            if all(isinstance(node, Node) for node in nodes):
+                return nodes
+    except Exception:
+        pass  # the attribute cannot be read
+    return None
 
 
 def get_error_positions(error: Exception) -> Any:
