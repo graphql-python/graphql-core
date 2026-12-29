@@ -1646,6 +1646,17 @@ class Executor(Generic[TContext]):
             abort_signal is not None and abort_signal.aborted
         )
 
+    def is_path_aborted(self, path: Path) -> bool:
+        """Check whether the value at the given position is not needed any more.
+
+        This is the case when the execution has been aborted or has already ended, or
+        when the position or one of its ancestors has been nulled.
+
+        :meta private:
+        """
+        collected_errors = self.collected_errors
+        return collected_errors.ended or collected_errors.has_nulled_position(path)
+
     def end_execution(self) -> None:
         """Mark the execution as ended and close all lists still being completed.
 
@@ -1955,7 +1966,7 @@ class Executor(Generic[TContext]):
                 self.discard_value(return_type, result)
                 raise ExecutionEndedError  # noqa: TRY301
             resolved = await self.with_abort_signal(result, None, return_type)
-            if self.collected_errors.ended:
+            if self.is_path_aborted(path):
                 self.discard_value(return_type, resolved)
                 raise ExecutionEndedError  # noqa: TRY301
             completed = self.complete_value(
@@ -2509,7 +2520,7 @@ class Executor(Generic[TContext]):
                 self.discard_value(item_type, item)
                 raise ExecutionEndedError  # noqa: TRY301
             resolved = await self.with_abort_signal(item, None, item_type)
-            if self.collected_errors.ended:
+            if self.is_path_aborted(item_path):
                 self.discard_value(item_type, resolved)
                 raise ExecutionEndedError  # noqa: TRY301
             completed = self.complete_value(
@@ -2577,7 +2588,7 @@ class Executor(Generic[TContext]):
                     self.discard_value(return_type, runtime_type)
                     raise ExecutionEndedError
                 resolved_type = await self.with_abort_signal(runtime_type)  # type: ignore
-                if self.collected_errors.ended:
+                if self.is_path_aborted(path):
                     raise ExecutionEndedError
                 value = self.complete_object_value(
                     self.ensure_valid_runtime_type(
@@ -2695,7 +2706,7 @@ class Executor(Generic[TContext]):
                         self.discard_value(return_type, is_type_of)
                         raise ExecutionEndedError
                     is_valid_type = await self.with_abort_signal(is_type_of)
-                    if self.collected_errors.ended:
+                    if self.is_path_aborted(path):
                         raise ExecutionEndedError
                     if not is_valid_type:
                         raise invalid_return_type_error(

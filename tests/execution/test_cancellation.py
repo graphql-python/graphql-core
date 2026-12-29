@@ -1453,6 +1453,90 @@ def describe_execute_cancellation():
             ],
         )
 
+    async def closes_a_late_list_below_a_nulled_parent_while_a_field_is_pending():
+        """Closes a late list below a nulled parent while another field is pending"""
+        loop = get_running_loop()
+        late, blocker = loop.create_future(), loop.create_future()
+        items = PendingSource()
+        result = execute(
+            build_schema(
+                "type Query { branch: Branch blocker: String }"
+                " type Branch { items: [String] required: String! }"
+            ),
+            parse("{ branch { items required } blocker }"),
+            {"branch": {"items": late}, "blocker": blocker},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            late.set_result(items)
+            for _ in range(5):
+                await sleep(0)
+            assert (items.pulls, items.closed) == (0, 1)
+            blocker.set_result("ok")
+            assert await wait_for(task, 1) == (
+                {"branch": None, "blocker": "ok"},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Branch.required.",
+                        "locations": [(1, 18)],
+                        "path": ["branch", "required"],
+                    }
+                ],
+            )
+        assert (items.pulls, items.closed) == (0, 1)
+
+    async def skips_late_object_completion_when_its_parent_is_nulled():
+        """Skips late object completion when parent is nulled during type resolution"""
+        schema_with_choice = build_schema(
+            """
+            type Query { branch: Branch blocker: String }
+            type Branch { choice: Choice object: Item required: String! }
+            union Choice = Item
+            type Item { value: String }
+            """
+        )
+        item_type = assert_object_type(schema_with_choice.get_type("Item"))
+        loop = get_running_loop()
+        type_name, matches, blocker = (loop.create_future() for _ in range(3))
+        calls: list[str] = []
+
+        def is_type_of(_value, _info):
+            calls.append("is_type_of")
+            return matches
+
+        item_type.is_type_of = is_type_of
+        item = {"value": must_not_be_called}
+        result = execute(
+            schema_with_choice,
+            parse(
+                "{ branch { choice { __typename } object { value } required } blocker }"
+            ),
+            type_resolver=lambda _value, _info, _type: type_name,
+            root_value={"branch": {"choice": item, "object": item}, "blocker": blocker},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            type_name.set_result("Item")
+            matches.set_result(True)
+            for _ in range(5):
+                await sleep(0)
+            blocker.set_result("ok")
+            assert await wait_for(task, 1) == (
+                {"branch": None, "blocker": "ok"},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Branch.required.",
+                        "locations": [(1, 51)],
+                        "path": ["branch", "required"],
+                    }
+                ],
+            )
+        assert calls == ["is_type_of"]
+
     async def stops_late_sibling_object_completion_after_non_null_bubbling():
         boom_future: Future[str] = Future()
         side_event = Event()
