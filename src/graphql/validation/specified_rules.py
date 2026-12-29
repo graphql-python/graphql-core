@@ -48,6 +48,9 @@ from .rules.lone_anonymous_operation import LoneAnonymousOperationRule
 # Schema definition language:
 from .rules.lone_schema_definition import LoneSchemaDefinitionRule
 
+# No spec section: "Maximum fragment reuse"
+from .rules.max_fragment_reuse_rule import MaxFragmentReuseRule
+
 # No spec section: "Maximum introspection depth"
 from .rules.max_introspection_depth_rule import MaxIntrospectionDepthRule
 
@@ -127,7 +130,10 @@ __all__ = ["recommended_rules", "specified_rules", "specified_sdl_rules"]
 # Technically these aren't part of the spec but they are strongly encouraged
 # validation rules.
 
-recommended_rules: tuple[type[ASTValidationRule], ...] = (MaxIntrospectionDepthRule,)
+recommended_rules: tuple[type[ASTValidationRule], ...] = (
+    MaxIntrospectionDepthRule,
+    MaxFragmentReuseRule,
+)
 """A tuple with all recommended validation rules.
 
 Technically these aren't part of the spec but they are strongly encouraged

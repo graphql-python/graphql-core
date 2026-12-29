@@ -2,6 +2,7 @@ import gc
 import sys
 import weakref
 from functools import cache
+from math import inf
 from typing import cast
 
 import pytest
@@ -392,7 +393,7 @@ def describe_validate_limits_fragment_work():
             """
         )
         rules = [with_remaining_fragment_work(0), *specified_rules]
-        assert validate(test_schema, doc, rules) == []
+        assert validate(test_schema, doc, rules, max_fragment_reuse_work=inf) == []
 
     def skips_a_second_walk_when_one_operation_reaches_every_fragment():
         doc = parse(

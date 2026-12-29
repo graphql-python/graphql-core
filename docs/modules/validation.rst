@@ -187,6 +187,10 @@ Rules
 
 .. autoclass:: VariablesInAllowedPositionRule
 
+**No spec section: "Maximum fragment reuse"**
+
+.. autoclass:: MaxFragmentReuseRule
+
 **No spec section: "Maximum introspection depth"**
 
 .. autoclass:: MaxIntrospectionDepthRule

@@ -112,6 +112,9 @@ from .rules.variables_are_input_types import VariablesAreInputTypesRule
 # Spec Section: "All Variable Usages Are Allowed"
 from .rules.variables_in_allowed_position import VariablesInAllowedPositionRule
 
+# No spec section: "Maximum fragment reuse"
+from .rules.max_fragment_reuse_rule import MaxFragmentReuseRule
+
 # No spec section: "Maximum introspection depth"
 from .rules.max_introspection_depth_rule import MaxIntrospectionDepthRule
 
@@ -145,6 +148,7 @@ __all__ = [
     "KnownTypeNamesRule",
     "LoneAnonymousOperationRule",
     "LoneSchemaDefinitionRule",
+    "MaxFragmentReuseRule",
     "MaxIntrospectionDepthRule",
     "NoDeprecatedCustomRule",
     "NoFragmentCyclesRule",

@@ -471,6 +471,7 @@ from .validation import (
     ValuesOfCorrectTypeRule,
     VariablesAreInputTypesRule,
     VariablesInAllowedPositionRule,
+    MaxFragmentReuseRule,
     MaxIntrospectionDepthRule,
     # SDL-specific validation rules
     LoneSchemaDefinitionRule,
@@ -718,6 +719,7 @@ __all__ = [
     "Location",
     "LoneAnonymousOperationRule",
     "LoneSchemaDefinitionRule",
+    "MaxFragmentReuseRule",
     "MaxIntrospectionDepthRule",
     "MemberCoordinateNode",
     "Middleware",

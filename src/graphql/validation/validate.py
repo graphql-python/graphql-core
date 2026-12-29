@@ -152,6 +152,7 @@ def validate(
     max_errors: int | None = None,
     hide_suggestions: bool = False,
     allow_empty_selection_sets: bool = True,
+    max_fragment_reuse_work: float | None = None,
 ) -> list[GraphQLError]:
     """Implements the "Validation" section of the spec.
 
@@ -186,6 +187,10 @@ def validate(
         than to be non-empty. Pair this with the ``allow_empty_selection_sets``
         parse option. See https://github.com/graphql/graphql-spec/pull/1227.
         Deprecated, since empty selection sets are now always allowed.
+    :param max_fragment_reuse_work: Limit per operation for
+        :class:`~graphql.validation.MaxFragmentReuseRule`. The first use of each
+        fragment is free. Defaults to 50,000 units. Use ``math.inf`` to disable this
+        rule. Document-wide limits still apply.
     :returns: Validation errors, or an empty list when the document is valid.
 
     Validate with the default specified rules:
@@ -238,6 +243,7 @@ def validate(
         on_error,
         hide_suggestions,
         allow_empty_selection_sets,
+        max_fragment_reuse_work,
     )
 
     # This uses a specialized visitor which runs multiple visitors in parallel,

@@ -125,6 +125,18 @@ def describe_graphql():
             == "Cannot query field 'contextEho' on type 'Query'."
         )
 
+    async def passes_fragment_reuse_limit_through_to_validate():
+        source = "{ ...A ...A } fragment A on Query { a }"
+        result = await graphql(schema, source, max_fragment_reuse_work=0)
+
+        assert result.data is None
+        assert result.errors
+        assert result.errors[0].message == "Maximum fragment reuse exceeded"
+
+        result = graphql_sync(schema, source, max_fragment_reuse_work=1)
+
+        assert result.errors is None
+
     async def passes_execution_args_through_to_execute():
         result = await graphql(
             schema,
@@ -222,6 +234,22 @@ def describe_graphql():
         )
 
         assert result == (None, [parse_error])
+
+    async def works_with_a_custom_harness_that_does_not_know_the_reuse_limit():
+        def custom_validate(
+            schema, document, rules=None, max_errors=None, hide_suggestions=False
+        ):
+            return default_harness.validate(
+                schema, document, rules, max_errors, hide_suggestions
+            )
+
+        result = await graphql(
+            schema,
+            "{ a }",
+            harness=default_harness._replace(validate=custom_validate),
+        )
+
+        assert result.errors is None
 
     async def works_with_asynchronous_validation_from_a_custom_harness():
         async def custom_validate(schema, document, *args, **kwargs):

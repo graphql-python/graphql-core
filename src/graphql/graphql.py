@@ -59,6 +59,7 @@ async def graphql(  # noqa: PLR0913, PLR0917
     max_lexical_tokens: int | None = None,
     max_comments: int | None = None,
     max_source_length: int | None = None,
+    max_fragment_reuse_work: float | None = None,
 ) -> ExecutionResult:
     """Execute a GraphQL operation asynchronously.
 
@@ -118,6 +119,9 @@ async def graphql(  # noqa: PLR0913, PLR0917
         to limit the memory used by comments in the token linked list.
     :param max_source_length: The maximum length of the source text in code points,
         checked before lexing.
+    :param max_fragment_reuse_work: Limit per operation for
+        :class:`~graphql.validation.MaxFragmentReuseRule`. Defaults to 50,000 units.
+        Use ``math.inf`` to disable this rule. Document-wide limits still apply.
     :returns: An execution result or validation errors.
 
     Execute a complete asynchronous request with variables:
@@ -232,6 +236,7 @@ async def graphql(  # noqa: PLR0913, PLR0917
         rules,
         max_errors,
         hide_suggestions=hide_suggestions,
+        **get_validation_limits(max_fragment_reuse_work),
     )
     if default_is_awaitable(validation_errors):
         validation_errors = await cast(
@@ -289,6 +294,7 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
     max_lexical_tokens: int | None = None,
     max_comments: int | None = None,
     max_source_length: int | None = None,
+    max_fragment_reuse_work: float | None = None,
 ) -> ExecutionResult:
     """Execute a GraphQL operation synchronously.
 
@@ -340,6 +346,9 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
         to limit the memory used by comments in the token linked list.
     :param max_source_length: The maximum length of the source text in code points,
         checked before lexing.
+    :param max_fragment_reuse_work: Limit per operation for
+        :class:`~graphql.validation.MaxFragmentReuseRule`. Defaults to 50,000 units.
+        Use ``math.inf`` to disable this rule. Document-wide limits still apply.
     :returns: Completed execution output, or request errors if parsing or
         validation fails.
 
@@ -399,7 +408,12 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
 
     validation_errors = require_synchronous(
         harness.validate(
-            schema, document, rules, max_errors, hide_suggestions=hide_suggestions
+            schema,
+            document,
+            rules,
+            max_errors,
+            hide_suggestions=hide_suggestions,
+            **get_validation_limits(max_fragment_reuse_work),
         )
     )
     if validation_errors:
@@ -507,3 +521,16 @@ def parse_request(
         )
     except GraphQLError as error:
         return ExecutionResult(data=None, errors=[error])
+
+
+def get_validation_limits(max_fragment_reuse_work: float | None) -> dict[str, Any]:
+    """Get the limits that must be passed to the validation function.
+
+    They are passed only when set, so that a custom harness with a validation function
+    that does not know them keeps working.
+
+    :meta private:
+    """
+    if max_fragment_reuse_work is None:
+        return {}
+    return {"max_fragment_reuse_work": max_fragment_reuse_work}

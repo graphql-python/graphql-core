@@ -468,6 +468,8 @@ class ValidationContext(ASTValidationContext):
     :param allow_empty_selection_sets: Whether selection sets on composite types may
         be empty (the default). Deprecated, since empty selection sets are now always
         allowed.
+    :param max_fragment_reuse_work: Maximum work from reusing named fragments in one
+        operation. Defaults to 50,000 units.
 
     >>> from graphql import GraphQLError, TypeInfo, build_schema, parse
     >>> from graphql.validation import ValidationContext
@@ -491,6 +493,7 @@ class ValidationContext(ASTValidationContext):
     _fragment_variable_usages: RefMap[list[FragmentDefinitionNode], list[VariableUsage]]
     _hide_suggestions: bool
     _allow_empty_selection_sets: bool
+    _max_fragment_reuse_work: float
 
     def __init__(
         self,
@@ -500,6 +503,7 @@ class ValidationContext(ASTValidationContext):
         on_error: Callable[[GraphQLError], None],
         hide_suggestions: bool = False,
         allow_empty_selection_sets: bool = True,
+        max_fragment_reuse_work: float | None = None,
     ) -> None:
         super().__init__(ast, on_error)
         self.schema = schema
@@ -509,11 +513,19 @@ class ValidationContext(ASTValidationContext):
         self._fragment_variable_usages = RefMap()
         self._hide_suggestions = hide_suggestions
         self._allow_empty_selection_sets = allow_empty_selection_sets
+        self._max_fragment_reuse_work = (
+            50_000 if max_fragment_reuse_work is None else max_fragment_reuse_work
+        )
 
     @property
     def hide_suggestions(self) -> bool:
         """Whether validation error suggestions are hidden."""
         return self._hide_suggestions
+
+    @property
+    def max_fragment_reuse_work(self) -> float:
+        """The maximum work allowed for repeated fragment expansions per operation."""
+        return self._max_fragment_reuse_work
 
     @property
     def allow_empty_selection_sets(self) -> bool:
