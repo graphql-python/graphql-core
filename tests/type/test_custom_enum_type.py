@@ -22,6 +22,7 @@ from graphql.type import (
     GraphQLEnumType,
     GraphQLField,
     GraphQLList,
+    GraphQLNonNull,
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
@@ -231,10 +232,21 @@ def describe_custom_enum_types():
         assert value_from_ast(parse_value("REDD"), color) is Undefined
         assert spent == []
 
+    @enum_classes
+    def coerce_lists_like_single_values(enum_class):
+        color = enum_class("Color", {"RED": 1, "NOTHING": None, "BAD": Undefined})
+        for item_type in (color, GraphQLNonNull(color)):
+            for value in ("RED", "NOTHING", "BAD", "REDD", 1, None, Undefined):
+                item = coerce_input_value(value, item_type)
+                assert coerce_input_value(["RED", value], GraphQLList(item_type)) == (
+                    Undefined if item is Undefined else [1, item]
+                )
+
     def support_methods_replaced_on_an_instance():
         color = GraphQLEnumType("Color", {"RED": 1})
         color.coerce_input_value = lambda value: value.lower()  # type: ignore
         assert coerce_input_value("RED", color) == "red"
+        assert coerce_input_value(["RED"], GraphQLList(color)) == ["red"]
 
     def provide_the_budget_only_during_the_call_and_prefer_an_explicit_budget():
         budgets: list[Any] = []

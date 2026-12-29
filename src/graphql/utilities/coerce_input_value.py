@@ -25,6 +25,7 @@ from ..type import (
     GraphQLInputType,
     assert_leaf_type,
     is_input_object_type,
+    is_leaf_type,
     is_list_type,
     is_non_null_type,
     is_required_input_field,
@@ -33,10 +34,12 @@ from ..type.definition import coerce_enum_input
 from .replace_variables import replace_variables
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..execution.get_variable_signature import GraphQLVariableSignature
     from ..execution.values import FragmentVariableValues, VariableValues
     from ..language import ConstValueNode
-    from ..type import GraphQLDefaultInput
+    from ..type import GraphQLDefaultInput, GraphQLLeafType
 
 __all__ = ["coerce_default_value", "coerce_input_literal", "coerce_input_value"]
 
@@ -93,6 +96,23 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
             return [coerced_item]
         coerced_list: list[Any] = []
         append_item = coerced_list.append
+        nullable_type = item_type.of_type if is_non_null_type(item_type) else item_type
+        if is_leaf_type(nullable_type):
+            # Look up the method for leaf values only once per list.
+            coerce_item = get_leaf_coercer(nullable_type)
+            null_item = None if nullable_type is item_type else Undefined
+            for item_value in input_value:
+                if item_value is None or item_value is Undefined:
+                    coerced_item = null_item
+                else:
+                    try:
+                        coerced_item = coerce_item(item_value)
+                    except Exception:  # noqa: BLE001
+                        return Undefined  # Invalid: intentionally return no value.
+                if coerced_item is Undefined:
+                    return Undefined  # Invalid: intentionally return no value.
+                append_item(coerced_item)
+            return coerced_list
         for item_value in input_value:
             coerced_item = coerce_input_value(item_value, item_type)
             if coerced_item is Undefined:
@@ -148,6 +168,16 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
     except Exception:  # noqa: BLE001
         # Invalid: ignore error and intentionally return no value.
         return Undefined
+
+
+def get_leaf_coercer(leaf_type: GraphQLLeafType) -> Callable[[Any], Any]:
+    """Get a function coercing values of a leaf type when errors are discarded."""
+    coercer: Callable[..., Any] = leaf_type.coerce_input_value
+    if not isinstance(leaf_type, GraphQLEnumType):
+        return coercer
+    if getattr(coercer, "__func__", None) is GraphQLEnumType.coerce_input_value:
+        return lambda value: coercer(value, True)
+    return lambda value: coerce_enum_input(coercer, value, False, NO_SUGGESTIONS)
 
 
 def coerce_input_literal(

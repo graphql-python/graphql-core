@@ -333,6 +333,9 @@ def describe_coerce_input_value():
         def returns_no_error_for_a_valid_input():
             _test([[1], [2, 3]], TestNestedList, [[1], [2, 3]])
 
+        def invalid_for_an_invalid_nested_input():
+            _test([[1], [2, "b"], [3]], TestNestedList, Undefined)
+
         def returns_a_list_for_a_non_list_value():
             _test(42, TestNestedList, [[42]])
 
