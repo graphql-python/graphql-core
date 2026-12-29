@@ -50,7 +50,7 @@ from .get_variable_signature import GraphQLVariableSignature, get_variable_signa
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
 
-    from ..language import ArgumentNode, FragmentArgumentNode
+    from ..language import ArgumentNode, FragmentArgumentNode, ValueNode
     from ..type import GraphQLArgument, GraphQLInputType
 
 __all__ = [
@@ -396,24 +396,23 @@ def get_fragment_variable_values(
     sources: dict[str, FragmentVariableValueSource] = {}
     coerced: dict[str, Any] = {}
     for var_name, var_signature in fragment_signatures.items():
-        argument_node = arg_node_map.get(var_name)
-        if argument_node is None:
-            sources[var_name] = FragmentVariableValueSource(var_signature)
-        else:
-            sources[var_name] = FragmentVariableValueSource(
-                var_signature, argument_node.value, fragment_variable_values
-            )
-
-        coerce_argument(
+        value_node = coerce_argument(
             coerced,
             fragment_spread_node,
             var_name,
             var_signature,
-            argument_node,
+            arg_node_map.get(var_name),
             variable_values,
             fragment_variable_values,
             hide_suggestions,
             suggestion_budget,
+        )
+        sources[var_name] = (
+            FragmentVariableValueSource(var_signature)
+            if value_node is None
+            else FragmentVariableValueSource(
+                var_signature, value_node, fragment_variable_values
+            )
         )
 
     return FragmentVariableValues(sources, coerced)
@@ -527,8 +526,11 @@ def coerce_argument(
     fragment_variable_values: FragmentVariableValues | None,
     hide_suggestions: bool = False,
     suggestion_budget: SuggestionBudget | None = None,
-) -> None:
-    """Coerce a single argument value into the given coerced values mapping."""
+) -> ValueNode | None:
+    """Coerce a single argument value into the given coerced values mapping.
+
+    Returns the value node only if the value was supplied by the argument.
+    """
     arg_type = arg_def.type
     out_name = getattr(arg_def, "out_name", None) or arg_name
 
@@ -550,7 +552,7 @@ def coerce_argument(
             hide_suggestions,
             suggestion_budget,
         )
-        return
+        return None
 
     value_node = argument_node.value
 
@@ -576,7 +578,7 @@ def coerce_argument(
                 hide_suggestions,
                 suggestion_budget,
             )
-            return
+            return None
 
     coerced_value = coerce_input_literal(
         value_node,
@@ -618,6 +620,7 @@ def coerce_argument(
         msg = "Invalid argument"  # pragma: no cover
         raise GraphQLError(msg, value_node)  # pragma: no cover
     coerced_values[out_name] = coerced_value
+    return value_node
 
 
 # TODO: clean up the naming of is_required_argument() and arg_def

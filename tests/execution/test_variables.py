@@ -1134,6 +1134,34 @@ def describe_execute_handles_inputs():
 
             assert result == ({"fieldWithJSONScalarInput": expected}, None)
 
+        def uses_the_fragment_default_in_a_custom_scalar_when_a_variable_is_omitted():
+            result = execute_query_with_fragment_arguments(
+                """
+                query ($value: String) {
+                  ...JSONFragment(input: $value)
+                }
+                fragment JSONFragment($input: String = "foo") on TestType {
+                  fieldWithJSONScalarInput(input: { a: $input })
+                }
+                """
+            )
+
+            assert result == ({"fieldWithJSONScalarInput": "{'a': 'foo'}"}, None)
+
+        def omits_an_embedded_object_field_when_a_forwarded_variable_has_no_value():
+            result = execute_query_with_fragment_arguments(
+                """
+                query ($value: String) {
+                  ...JSONFragment(input: $value)
+                }
+                fragment JSONFragment($input: String) on TestType {
+                  fieldWithJSONScalarInput(input: { a: $input, b: [$input] })
+                }
+                """
+            )
+
+            assert result == ({"fieldWithJSONScalarInput": "{'b': [None]}"}, None)
+
         def allows_custom_scalars_with_embedded_nested_fragment_variables():
             result = execute_query_with_fragment_arguments(
                 """
