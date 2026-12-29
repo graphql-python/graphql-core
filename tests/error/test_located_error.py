@@ -1,7 +1,7 @@
 from typing import cast, Any
 
 from graphql.error import GraphQLError, located_error
-from graphql.language import OperationDefinitionNode, parse
+from graphql.language import OperationDefinitionNode, Source, parse
 
 
 def describe_located_error():
@@ -24,6 +24,34 @@ def describe_located_error():
         e = Exception("I am from elasticsearch")
         cast(Any, e).path = "/something/feed/_search"
         assert located_error(e, [], []) is not e
+
+    def supports_source_and_positions_of_other_exceptions():
+        node = parse("{ f }").definitions[0].selection_set.selections[0]  # type: ignore
+
+        class CustomError(Exception):
+            def __init__(self, source: Any, positions: Any) -> None:
+                super().__init__("failed")
+                self.source = source
+                self.positions = positions
+
+        text = "some text"
+        for source in (text, Source(text)):
+            for positions in ([5], (5,), iter([5])):
+                e = located_error(CustomError(source, positions), [node], ["f"])
+                assert e.message == "failed"
+                assert e.source
+                assert e.source.body == text
+                assert e.positions == [5]
+                assert e.locations == [(1, 6)]
+
+        # Attributes that have a different meaning are ignored.
+        for other in (3, "ab", ["a"], [None], object()):
+            e = located_error(CustomError(text, other), [node], ["f"])
+            assert e.message == "failed"
+            assert e.locations == [(1, 3)]
+        e = located_error(CustomError(5, [5]), [node], ["f"])
+        assert e.message == "failed"
+        assert e.locations == [(1, 3)]
 
     def handles_lazy_error_messages():
         class LazyString:

@@ -1,8 +1,9 @@
 """Located GraphQL Error"""
 
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Collection, Optional, Union
+from typing import TYPE_CHECKING, Any, Collection, Iterator, Optional, Union
 
+from ..language.source import Source, is_source
 from ..pyutils import inspect
 from .graphql_error import GraphQLError
 
@@ -56,13 +57,10 @@ def located_error(
     try:
         # noinspection PyUnresolvedReferences
         source = original_error.source  # type: ignore
+        if not is_source(source):
+            source = Source(source) if isinstance(source, str) else None
     except AttributeError:
         source = None
-    try:
-        # noinspection PyUnresolvedReferences
-        positions = original_error.positions  # type: ignore
-    except AttributeError:
-        positions = None
     try:
         # noinspection PyUnresolvedReferences
         nodes = original_error.nodes or nodes  # type: ignore
@@ -72,7 +70,7 @@ def located_error(
         message,
         limit_error_nodes(nodes),
         source,
-        limit_error_nodes(positions),
+        get_error_positions(original_error),
         path,
         original_error,
     )
@@ -83,6 +81,21 @@ def limit_error_nodes(nodes: Any) -> Any:
     if isinstance(nodes, Collection) and len(nodes) > MAX_ERROR_NODES:
         return list(islice(nodes, MAX_ERROR_NODES))
     return nodes
+
+
+def get_error_positions(error: Exception) -> Any:
+    """Get the positions of an arbitrary exception, limited to the maximum number.
+
+    Exceptions of an application can have a different attribute with this name.
+    """
+    positions = getattr(error, "positions", None)
+    if positions is None or isinstance(error, GraphQLError):
+        return limit_error_nodes(positions)
+    if isinstance(positions, (Collection, Iterator)):
+        positions = [*islice(positions, MAX_ERROR_NODES)]
+        if all(isinstance(position, int) for position in positions):
+            return positions
+    return None
 
 
 def get_error_message(error: Exception) -> str:
