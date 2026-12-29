@@ -24,6 +24,7 @@ from ..pyutils import Undefined, inspect, is_iterable
 # Import directly from the submodule (instead of the ``..type`` package) to avoid a
 # circular import, since the scalar types in turn use
 # ``default_scalar_value_to_literal``.
+from ..type.assert_name import assert_name
 from ..type.definition import (
     GraphQLInputType,
     assert_leaf_type,
@@ -77,9 +78,10 @@ def value_to_literal(value: Any, type_: GraphQLInputType) -> ConstValueNode | No
     True
     """
     if is_non_null_type(type_):
-        if value is None or value is Undefined:
+        literal = value_to_literal(value, type_.of_type)
+        if isinstance(literal, NullValueNode):
             return None  # Invalid: intentionally return no value.
-        return value_to_literal(value, type_.of_type)
+        return literal
 
     # Like JSON, a null literal is produced for both null and undefined.
     if value is None or value is Undefined:
@@ -105,8 +107,7 @@ def value_to_literal(value: Any, type_: GraphQLInputType) -> ConstValueNode | No
             return None  # Invalid: intentionally return no value.
         field_defs = type_.fields
         if any(
-            field_value is not Undefined and name not in field_defs
-            for name, field_value in value.items()
+            name not in field_defs and value[name] is not Undefined for name in value
         ):
             return None  # Invalid: intentionally return no value.
         fields: list[ObjectFieldNode] = []
@@ -122,17 +123,20 @@ def value_to_literal(value: Any, type_: GraphQLInputType) -> ConstValueNode | No
                 fields.append(
                     ObjectFieldNode(name=NameNode(value=field_name), value=field_node)
                 )
+        if type_.is_one_of and (
+            len(fields) != 1 or isinstance(fields[0].value, NullValueNode)
+        ):
+            return None  # Invalid: intentionally return no value.
         return cast("ConstValueNode", ObjectValueNode(fields=tuple(fields)))
 
     leaf_type = assert_leaf_type(type_)
 
-    if leaf_type.value_to_literal is not None:
-        try:
+    try:
+        if leaf_type.value_to_literal is not None:
             return leaf_type.value_to_literal(value)
-        except Exception:  # noqa: BLE001
-            return None  # Invalid: intentionally ignore error and return no value.
-
-    return default_scalar_value_to_literal(value)
+        return default_scalar_value_to_literal(value)
+    except Exception:  # noqa: BLE001
+        return None  # Invalid: intentionally ignore error and return no value.
 
 
 def default_scalar_value_to_literal(value: Any) -> ConstValueNode:
@@ -190,7 +194,7 @@ def default_scalar_value_to_literal(value: Any) -> ConstValueNode:
             if field_value is not Undefined:
                 fields.append(
                     ObjectFieldNode(
-                        name=NameNode(value=field_name),
+                        name=NameNode(value=assert_name(field_name)),
                         value=default_scalar_value_to_literal(field_value),
                     )
                 )

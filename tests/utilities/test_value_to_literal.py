@@ -1,8 +1,10 @@
+from collections.abc import Mapping
 from math import inf, nan
 from typing import Any
 
 import pytest
 
+from graphql.error import GraphQLError
 from graphql.language import EnumValueNode, parse_const_value
 from graphql.pyutils import Undefined
 from graphql.type import (
@@ -121,6 +123,60 @@ def describe_value_to_literal():
         # Additional fields create an invalid result
         _test({"foo": 3, "unknown": 3}, input_obj, None)
 
+    def rejects_a_null_literal_for_a_non_null_type():
+        scalar = GraphQLScalarType("CustomScalar")
+
+        _test(inf, GraphQLNonNull(scalar), None)
+
+    def rejects_lists_as_input_objects():
+        type_ = GraphQLInputObjectType(
+            "Input", {"foo": GraphQLInputField(GraphQLString)}
+        )
+
+        _test([], type_, None)
+
+    def requires_exactly_one_non_null_field_for_one_of_input_objects():
+        type_ = GraphQLInputObjectType(
+            "Choice",
+            {
+                "foo": GraphQLInputField(GraphQLInt),
+                "bar": GraphQLInputField(GraphQLInt),
+            },
+            is_one_of=True,
+        )
+
+        _test({"foo": 1, "bar": Undefined}, type_, "{ foo: 1 }")
+        _test({}, type_, None)
+        _test({"foo": None}, type_, None)
+        _test({"foo": 1, "bar": 2}, type_, None)
+
+    def rejects_a_one_of_field_that_converts_to_a_null_literal():
+        scalar = GraphQLScalarType("CustomScalar")
+        type_ = GraphQLInputObjectType(
+            "Choice", {"foo": GraphQLInputField(scalar)}, is_one_of=True
+        )
+
+        _test(inf, scalar, "null")
+        _test({"foo": inf}, type_, None)
+
+    def reads_each_input_field_once():
+        reads: list[str] = []
+
+        class CountingMapping(Mapping):
+            def __getitem__(self, key: str) -> int:
+                reads.append(key)
+                return len(reads)
+
+            def __iter__(self):
+                yield "foo"
+
+            def __len__(self) -> int:  # pragma: no cover
+                return 1
+
+        type_ = GraphQLInputObjectType("Input", {"foo": GraphQLInputField(GraphQLInt)})
+        _test(CountingMapping(), type_, "{ foo: 1 }")
+        assert reads == ["foo"]
+
     def custom_scalar_types_may_define_value_to_literal():
         def value_to_literal_fn(value: Any) -> Any:
             if isinstance(value, str) and value.startswith("#"):
@@ -148,6 +204,31 @@ def describe_value_to_literal():
         custom_scalar = GraphQLScalarType("CustomScalar")
 
         _test({"foo": "bar"}, custom_scalar, '{ foo: "bar" }')
+
+    def returns_none_when_the_default_scalar_converter_cannot_produce_a_literal():
+        scalar = GraphQLScalarType("CustomScalar")
+        _test(object(), scalar, None)
+        _test([{"field": object()}], scalar, None)
+
+    def returns_none_when_reading_fails_inside_the_default_scalar_converter():
+        class FaultyMapping(Mapping):
+            def __getitem__(self, key: str) -> Any:
+                raise TypeError("Cannot read property")
+
+            def __iter__(self):
+                yield "field"
+
+            def __len__(self) -> int:  # pragma: no cover
+                return 1
+
+        _test(FaultyMapping(), GraphQLScalarType("CustomScalar"), None)
+
+    def returns_none_for_scalar_object_keys_that_are_not_graphql_names():
+        scalar = GraphQLScalarType("CustomScalar")
+
+        _test({"content-type": "json"}, scalar, None)
+        _test({"nested": {"1x": 2}}, scalar, None)
+        _test({1: 2}, scalar, None)
 
     def describe_default_scalar_value_to_literal():
         def _test_default(value: Any, expected: str) -> None:
@@ -185,6 +266,16 @@ def describe_value_to_literal():
                 {"foo": "abc", "bar": None, "baz": Undefined},
                 '{ foo: "abc", bar: null }',
             )
+
+        def throws_on_object_keys_that_are_not_graphql_names():
+            for key in ("content-type", "1x", ""):
+                with pytest.raises(GraphQLError):
+                    default_scalar_value_to_literal({key: 1})
+            with pytest.raises(TypeError, match="Expected name to be a string"):
+                default_scalar_value_to_literal({1: 1})
+
+        def skips_undefined_fields_before_validating_their_names():
+            _test_default({"content-type": Undefined, "_ok1": 1}, "{ _ok1: 1 }")
 
         def throws_on_values_it_cannot_convert():
             with pytest.raises(TypeError, match="Cannot convert value to AST:"):

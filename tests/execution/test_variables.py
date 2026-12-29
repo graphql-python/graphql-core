@@ -1097,6 +1097,29 @@ def describe_execute_handles_inputs():
 
             assert result == ({"fieldWithJSONScalarInput": expected}, None)
 
+        def rejects_an_invalid_object_key_when_embedding_a_variable_in_a_literal():
+            result = execute_query(
+                """
+                query ($input: JSONScalar) {
+                  direct: fieldWithJSONScalarInput(input: $input)
+                  embedded: fieldWithJSONScalarInput(input: { headers: $input })
+                }
+                """,
+                {"input": {"content-type": "json"}},
+            )
+
+            assert result == (
+                {"direct": "{'content-type': 'json'}", "embedded": None},
+                [
+                    {
+                        "message": "Argument 'input' has invalid value: Cannot convert"
+                        " variable '$input' to a literal of type 'JSONScalar'.",
+                        "locations": [(4, 72)],
+                        "path": ["embedded"],
+                    }
+                ],
+            )
+
         def allows_custom_scalars_with_embedded_fragment_variables():
             result = execute_query_with_fragment_arguments(
                 """
