@@ -1,6 +1,6 @@
 """Known directives rule"""
 
-from typing import cast, Any, Dict, List, Optional, Tuple, Union
+from typing import cast, Any, Dict, FrozenSet, List, Optional, Union
 
 from ...error import GraphQLError
 from ...language import (
@@ -43,18 +43,18 @@ class KnownDirectivesRule(ASTValidationRule):
 
     def __init__(self, context: Union[ValidationContext, SDLValidationContext]):
         super().__init__(context)
-        locations_map: Dict[str, Tuple[DirectiveLocation, ...]] = {}
+        locations_map: Dict[str, FrozenSet[DirectiveLocation]] = {}
 
         schema = context.schema
         defined_directives = (
             schema.directives if schema else cast(List, specified_directives)
         )
         for directive in defined_directives:
-            locations_map[directive.name] = directive.locations
+            locations_map[directive.name] = frozenset(directive.locations)
         ast_definitions = context.document.definitions
         for def_ in ast_definitions:
             if isinstance(def_, DirectiveDefinitionNode):
-                locations_map[def_.name.value] = tuple(
+                locations_map[def_.name.value] = frozenset(
                     DirectiveLocation[name.value] for name in def_.locations
                 )
         self.locations_map = locations_map
