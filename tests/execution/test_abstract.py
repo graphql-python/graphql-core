@@ -10,6 +10,7 @@ from graphql.type import (
     GraphQLField,
     GraphQLInterfaceType,
     GraphQLList,
+    GraphQLNonNull,
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
@@ -630,4 +631,55 @@ def describe_execute_handles_synchronous_execution_of_abstract_types():
             "Abstract type 'Pet' must resolve"
             " to an Object type at runtime for field 'Query.pet'"
             " with value {'__typename': None}, received '[]'.",
+        )
+
+
+def describe_execute_handles_object_types_with_async_is_type_of():
+    def _get_schema(resolve_name, name_type=GraphQLString):
+        async def is_type_of(obj, _info):
+            return isinstance(obj, Dog)
+
+        pet_type = GraphQLInterfaceType("Pet", {"name": GraphQLField(name_type)})
+        dog_type = GraphQLObjectType(
+            "Dog",
+            {"name": GraphQLField(name_type, resolve=resolve_name)},
+            interfaces=[pet_type],
+            is_type_of=is_type_of,
+        )
+        dog = Dog("Odie", True)
+        return GraphQLSchema(
+            GraphQLObjectType(
+                "Query",
+                {
+                    "dog": GraphQLField(dog_type, resolve=lambda *_args: dog),
+                    "dogs": GraphQLField(
+                        GraphQLList(dog_type), resolve=lambda *_args: [dog, dog]
+                    ),
+                    "pet": GraphQLField(pet_type, resolve=lambda *_args: dog),
+                },
+            )
+        )
+
+    @mark.asyncio
+    async def awaits_async_sub_fields():
+        async def resolve_name(dog, _info):
+            return dog.name
+
+        schema = _get_schema(resolve_name)
+        query = "{ dog { name } dogs { name } pet { name } }"
+        name = {"name": "Odie"}
+        assert await execute_query(False, schema, query) == (
+            {"dog": name, "dogs": [name, name], "pet": name},
+            None,
+        )
+
+    @mark.asyncio
+    async def handles_errors_in_async_non_null_sub_fields():
+        async def resolve_name(_dog, _info):
+            raise RuntimeError("Oops")
+
+        schema = _get_schema(resolve_name, GraphQLNonNull(GraphQLString))
+        assert await execute_query(False, schema, "{ dog { name } }") == (
+            {"dog": None},
+            [{"message": "Oops", "locations": [(1, 9)], "path": ["dog", "name"]}],
         )

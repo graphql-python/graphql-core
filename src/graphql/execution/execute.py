@@ -1182,9 +1182,12 @@ class ExecutionContext:
                         raise invalid_return_type_error(
                             return_type, result, field_nodes
                         )
-                    return self.execute_fields(
+                    completed = self.execute_fields(
                         return_type, result, path, sub_field_nodes
-                    )  # type: ignore
+                    )
+                    if self.is_awaitable(completed):
+                        return await completed  # type: ignore
+                    return completed  # type: ignore
 
                 return execute_subfields_async()
 
