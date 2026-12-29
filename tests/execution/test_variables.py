@@ -14,7 +14,7 @@ from graphql.execution import ExecutionResult, execute_sync
 from graphql.execution.values import get_variable_values, input_is_nested_too_deeply
 from graphql.language import OperationDefinitionNode, StringValueNode, ValueNode, parse
 from graphql.language.parser import MAX_NESTING_DEPTH
-from graphql.pyutils import Undefined
+from graphql.pyutils import Undefined, suggestion_budget
 from graphql.type import (
     GraphQLArgument,
     GraphQLDefaultInput,
@@ -2110,3 +2110,29 @@ def describe_too_deeply_nested_variable_values():
         assert all(ref() is None for ref in refs)
         assert isinstance(result, list)
         _assert_nested_too_deeply(result[0])
+
+
+def describe_suggestion_budget_for_variables():
+    schema = build_schema(
+        "enum Color { RED } type Query { colors(a: Color, b: Color): String }"
+    )
+
+    @pytest.mark.parametrize(
+        ("query", "variables"),
+        [
+            ("query ($a: Color, $b: Color) { __typename }", {"a": "REDD", "b": "REDD"}),
+            ("query ($a: Color = REDD, $b: Color = REDD) { __typename }", {}),
+        ],
+    )
+    def is_shared_by_all_variables(query, variables, monkeypatch):
+        # This is enough for one suggestion only.
+        monkeypatch.setattr(suggestion_budget, "DEFAULT_SUGGESTION_BUDGET", 40)
+        operation = parse(query).definitions[0]
+        assert isinstance(operation, OperationDefinitionNode)
+        for _ in range(2):
+            errors = get_variable_values(
+                schema, operation.variable_definitions or (), variables
+            )
+            assert isinstance(errors, list)
+            hints = ["Did you mean" in error.message for error in errors]
+            assert hints == [True, False]

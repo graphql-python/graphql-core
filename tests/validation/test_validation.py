@@ -25,6 +25,7 @@ from graphql.validation import (
     validate,
 )
 from graphql.validation import validation_context as validation_context_module
+from graphql.validation.rules.possible_type_extensions import PossibleTypeExtensionsRule
 from graphql.validation.validate import ValidationAbortedError, validate_sdl
 
 from .harness import test_schema
@@ -303,6 +304,18 @@ def describe_validate_suggestion_budget():
         assert errors == [{"message": "Unknown type 'Colors'."}]
         assert validate_sdl(sdl) == [
             {"message": "Unknown type 'Colors'. Did you mean 'Color'?"}
+        ]
+
+    def is_used_when_extending_unknown_types():
+        sdl = parse("type Color extend type Colour @a", no_location=True)
+        rules = [PossibleTypeExtensionsRule]
+        message = "Cannot extend type 'Colour' because it is not defined."
+        assert validate_sdl(sdl, None, rules) == [
+            {"message": message + " Did you mean 'Color'?"}
+        ]
+        spending_rule = _spending_rule(DEFAULT_SUGGESTION_BUDGET)
+        assert validate_sdl(sdl, None, [spending_rule, *rules]) == [
+            {"message": message}
         ]
 
     @pytest.mark.parametrize(

@@ -2823,22 +2823,24 @@ def assert_enum_type(type_: Any) -> GraphQLEnumType:
     return type_
 
 
-def supports_suggestion_options(coercer: Any) -> bool:
+_enum_coercers = (
+    GraphQLEnumType.coerce_input_value,
+    GraphQLEnumType.coerce_input_literal,
+    GraphQLEnumType.parse_literal,
+)
+
+
+def supports_suggestion_options(enum_coercer: Any) -> bool:
     """Check whether additional options for suggestions can be passed to the coercer.
 
-    This holds only for the methods of ``GraphQLEnumType``. The methods of scalars are
-    user-provided with a fixed signature, and custom enum types may have overridden
-    the methods without supporting these optional parameters.
+    This holds only for the methods of ``GraphQLEnumType`` itself. Custom enum types may
+    have overridden the methods without supporting these optional parameters.
 
     For internal use only.
 
     :meta private:
     """
-    return getattr(coercer, "__func__", None) in (
-        GraphQLEnumType.coerce_input_value,
-        GraphQLEnumType.coerce_input_literal,
-        GraphQLEnumType.parse_literal,
-    )
+    return getattr(enum_coercer, "__func__", None) in _enum_coercers
 
 
 def did_you_mean_enum_value(

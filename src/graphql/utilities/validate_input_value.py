@@ -260,12 +260,13 @@ def validate_input_value_impl(
 
         try:
             coerce: Any = leaf_type.coerce_input_value
-            if supports_suggestion_options(coerce):
-                result = coerce(input_value, hide_suggestions, suggestion_budget)
-            elif is_enum_type(leaf_type):
-                result = coerce(input_value, hide_suggestions)
-            else:
+            # The functions of scalars are user-provided with a fixed signature.
+            if not is_enum_type(leaf_type):
                 result = coerce(input_value)
+            elif supports_suggestion_options(coerce):
+                result = coerce(input_value, hide_suggestions, suggestion_budget)
+            else:
+                result = coerce(input_value, hide_suggestions)
         except GraphQLError as error:
             on_error(error, path.as_list() if path else [])
             return
@@ -620,14 +621,15 @@ def validate_input_literal_impl(
                 literal = replace_variables(
                     value_node, variables, fragment_variable_values
                 )
-                if supports_suggestion_options(coerce):
+                # The functions of scalars are user-provided with a fixed signature.
+                if not is_enum_type(leaf_type):
+                    result = coerce(literal)
+                elif supports_suggestion_options(coerce):
                     result = coerce(
                         literal, hide_suggestions, context.suggestion_budget
                     )
-                elif is_enum_type(leaf_type):
-                    result = coerce(literal, hide_suggestions)
                 else:
-                    result = coerce(literal)
+                    result = coerce(literal, hide_suggestions)
         except GraphQLError as error:
             context.on_error(error, path.as_list() if path else [])
             return

@@ -14,6 +14,7 @@ from ..language import (
 from ..pyutils import Undefined, inspect
 from ..type import (
     GraphQLInputType,
+    is_enum_type,
     is_input_object_type,
     is_leaf_type,
     is_list_type,
@@ -172,7 +173,7 @@ def value_from_ast(
         # represent a failure to parse correctly, in which case Undefined is returned.
         parse_literal: Any = type_.parse_literal
         try:
-            if supports_suggestion_options(parse_literal):
+            if is_enum_type(type_) and supports_suggestion_options(parse_literal):
                 # This helper discards coercion errors, including their suggestions.
                 result = parse_literal(value_node, variables, True)
             elif variables:

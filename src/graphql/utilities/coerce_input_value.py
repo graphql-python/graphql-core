@@ -19,6 +19,7 @@ from ..pyutils import (
 )
 from ..type import (
     GraphQLArgument,
+    GraphQLEnumType,
     GraphQLInputField,
     GraphQLInputType,
     assert_leaf_type,
@@ -138,12 +139,13 @@ def coerce_input_value(input_value: Any, type_: GraphQLInputType) -> Any:
         return type_.out_type(coerced_dict)
 
     leaf_type = assert_leaf_type(type_)
-    coerce: Any = leaf_type.coerce_input_value
     try:
         # This helper discards coercion errors, so skip their enum suggestions.
-        if supports_suggestion_options(coerce):
-            return coerce(input_value, True)
-        return coerce(input_value)
+        if isinstance(leaf_type, GraphQLEnumType) and supports_suggestion_options(
+            leaf_type.coerce_input_value
+        ):
+            return leaf_type.coerce_input_value(input_value, True)
+        return leaf_type.coerce_input_value(input_value)
     except Exception:  # noqa: BLE001
         # Invalid: ignore error and intentionally return no value.
         return Undefined
@@ -332,7 +334,9 @@ def coerce_input_literal(
                 if isinstance(value_node, (ListValueNode, ObjectValueNode))
                 else cast("ConstValueNode", value_node)
             )
-            if supports_suggestion_options(coerce):
+            if isinstance(leaf_type, GraphQLEnumType) and supports_suggestion_options(
+                coerce
+            ):
                 return coerce(const_node, True)
             return coerce(const_node)
         return leaf_type.parse_literal(

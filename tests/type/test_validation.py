@@ -6,7 +6,7 @@ from operator import attrgetter
 import pytest
 
 from graphql.language import DirectiveLocation, parse
-from graphql.pyutils import inspect
+from graphql.pyutils import inspect, suggestion_budget
 from graphql.type import (
     GraphQLArgument,
     GraphQLDefaultInput,
@@ -2168,6 +2168,19 @@ def describe_type_system_argument_default_values_must_be_valid():
                 " value at .enum: Value 'Exotic' does not exist in 'TestEnum' enum.",
             },
         ]
+
+    def shares_the_suggestion_budget_across_default_values(monkeypatch):
+        # This is enough for one suggestion only.
+        monkeypatch.setattr(suggestion_budget, "DEFAULT_SUGGESTION_BUDGET", 40)
+        color_type = GraphQLEnumType("Color", {"RED": 1})
+        default = GraphQLDefaultInput("REDD")
+        field = GraphQLField(
+            GraphQLString,
+            args={name: GraphQLArgument(color_type, default=default) for name in "ab"},
+        )
+        schema = GraphQLSchema(GraphQLObjectType("Query", {"field": field}))
+        hints = ["Did you mean" in error.message for error in validate_schema(schema)]
+        assert hints == [True, False]
 
 
 def describe_type_system_input_object_fields_must_have_input_types():
