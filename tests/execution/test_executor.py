@@ -1454,6 +1454,44 @@ def describe_execute_handles_basic_execution_tasks():
             ],
         )
 
+    def uses_the_shared_subfield_cache_in_incremental_child_executors(monkeypatch):
+        module = import_module("graphql.execution.executor")
+        collect_subfields = module.collect_subfields
+        calls: list[tuple] = []
+
+        def recording_collect_subfields(*args):
+            calls.append(args)
+            return collect_subfields(*args)
+
+        monkeypatch.setattr(module, "collect_subfields", recording_collect_subfields)
+        parent = IncrementalExecutor.build(
+            build_schema("type Query { nested: Query, name: String }"),
+            parse("{ nested { name } }"),
+            {"nested": {"name": "value"}},
+        )
+        assert isinstance(parent, IncrementalExecutor)
+        child = parent.create_sub_executor()
+        assert child._shared_state is parent._shared_state  # noqa: SLF001
+        assert child.execute_operation() == ({"nested": {"name": "value"}}, None)
+        assert len(calls) == 1
+
+    def memoizes_subfields_separately_for_each_execution():
+        schema = build_schema("type Query { nested: Query, name: String }")
+        document = parse("{ nested { name } }")
+        query_type = schema.query_type
+        assert query_type
+        parent, other = (IncrementalExecutor.build(schema, document) for _ in range(2))
+        assert isinstance(parent, IncrementalExecutor)
+        assert isinstance(other, IncrementalExecutor)
+        node = parent.operation.selection_set.selections[0]
+        assert isinstance(node, FieldNode)
+        fields = [FieldDetails(node, None)]
+
+        collected = parent.collect_subfields(query_type, fields)
+        child = parent.create_sub_executor()
+        assert child.collect_subfields(query_type, fields) is collected
+        assert other.collect_subfields(query_type, fields) is not collected
+
     def memoizes_collect_subfields_results():
         deep_type = GraphQLObjectType("DeepType", {"name": GraphQLField(GraphQLString)})
         schema = GraphQLSchema(
