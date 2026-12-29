@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..error import GraphQLError
 from ..language import (
@@ -18,6 +18,7 @@ from ..language import (
 from ..language.printer import print_for_error
 from ..pyutils import (
     Path,
+    SuggestionBudget,
     Undefined,
     did_you_mean,
     inspect,
@@ -27,7 +28,6 @@ from ..pyutils import (
 )
 from ..type import (
     GraphQLInputType,
-    GraphQLScalarType,
     assert_leaf_type,
     is_enum_type,
     is_input_object_type,
@@ -35,6 +35,7 @@ from ..type import (
     is_non_null_type,
     is_required_input_field,
 )
+from ..type.definition import supports_suggestion_options
 from .replace_variables import replace_variables
 
 if TYPE_CHECKING:
@@ -52,6 +53,7 @@ def validate_input_value(
     type_: GraphQLInputType,
     on_error: OnErrorCB,
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> None:
     """Validate that the provided input value is allowed for this type.
 
@@ -61,6 +63,7 @@ def validate_input_value(
     :param type_: GraphQL input type to validate the value against.
     :param on_error: Callback invoked for each validation error and path.
     :param hide_suggestions: Whether suggestion text should be omitted from errors.
+    :param suggestion_budget: Shared work allowance for computing error suggestions.
 
     Collect validation errors with their input paths:
 
@@ -103,7 +106,11 @@ def validate_input_value(
     ["Expected value of type 'ReviewInput' not to include unknown field 'rating',
      found: {'rating': 'extra field'}."]
     """
-    validate_input_value_impl(input_value, type_, on_error, hide_suggestions, None)
+    if suggestion_budget is None:
+        suggestion_budget = SuggestionBudget()
+    validate_input_value_impl(
+        input_value, type_, on_error, hide_suggestions, suggestion_budget, None
+    )
 
 
 def validate_input_value_impl(
@@ -111,6 +118,7 @@ def validate_input_value_impl(
     type_: GraphQLInputType,
     on_error: OnErrorCB,
     hide_suggestions: bool,
+    suggestion_budget: SuggestionBudget,
     path: Path | None,
 ) -> None:
     if is_non_null_type(type_):
@@ -129,7 +137,12 @@ def validate_input_value_impl(
             )
             return
         validate_input_value_impl(
-            input_value, type_.of_type, on_error, hide_suggestions, path
+            input_value,
+            type_.of_type,
+            on_error,
+            hide_suggestions,
+            suggestion_budget,
+            path,
         )
         return
 
@@ -141,7 +154,12 @@ def validate_input_value_impl(
         if not is_iterable(input_value):
             # Lists accept a non-list value as a list of one.
             validate_input_value_impl(
-                input_value, item_type, on_error, hide_suggestions, path
+                input_value,
+                item_type,
+                on_error,
+                hide_suggestions,
+                suggestion_budget,
+                path,
             )
         else:
             for index, item_value in enumerate(input_value):
@@ -150,6 +168,7 @@ def validate_input_value_impl(
                     item_type,
                     on_error,
                     hide_suggestions,
+                    suggestion_budget,
                     Path(path, index, None),
                 )
     elif is_input_object_type(type_):
@@ -182,6 +201,7 @@ def validate_input_value_impl(
                     field.type,
                     on_error,
                     hide_suggestions,
+                    suggestion_budget,
                     Path(path, field_name, type_.name),
                 )
 
@@ -197,7 +217,10 @@ def validate_input_value_impl(
                     truncate_string(field_name) if is_name else inspect(field_name)
                 )
                 suggestion = suggest_input_field(
-                    field_defs, field_name, hide_suggestions or not is_name
+                    field_defs,
+                    field_name,
+                    hide_suggestions or not is_name,
+                    suggestion_budget,
                 )
                 printed_value = printed_value or inspect(input_value)
                 report_invalid_value(
@@ -229,20 +252,19 @@ def validate_input_value_impl(
                         Path(path, field_name, type_.name),
                     )
     else:
-        assert_leaf_type(type_)
+        leaf_type = assert_leaf_type(type_)
 
         result: Any = Undefined
         caught_error: Exception | None = None
 
         try:
-            # Note: only enum types accept ``hide_suggestions``, since scalar
-            # ``coerce_input_value`` functions are user-provided with a fixed
-            # signature.
-            if is_enum_type(type_):
-                result = type_.coerce_input_value(input_value, hide_suggestions)
+            coerce: Any = leaf_type.coerce_input_value
+            if supports_suggestion_options(coerce):
+                result = coerce(input_value, hide_suggestions, suggestion_budget)
+            elif is_enum_type(leaf_type):
+                result = coerce(input_value, hide_suggestions)
             else:
-                scalar_type = cast("GraphQLScalarType", type_)
-                result = scalar_type.coerce_input_value(input_value)
+                result = coerce(input_value)
         except GraphQLError as error:
             on_error(error, path.as_list() if path else [])
             return
@@ -265,9 +287,16 @@ def validate_input_value_impl(
 
 
 def suggest_input_field(
-    fields: GraphQLInputFieldMap, field_name: str, hide_suggestions: bool
+    fields: GraphQLInputFieldMap,
+    field_name: str,
+    hide_suggestions: bool,
+    budget: SuggestionBudget,
 ) -> str:
-    return "" if hide_suggestions else did_you_mean(suggestion_list(field_name, fields))
+    return (
+        ""
+        if hide_suggestions or budget.exhausted
+        else did_you_mean(suggestion_list(field_name, fields, budget))
+    )
 
 
 def report_invalid_value(
@@ -289,6 +318,7 @@ def validate_input_literal(
     variables: VariableValues | None = None,
     fragment_variable_values: FragmentVariableValues | None = None,
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> None:
     """Validate that the provided input literal is allowed for this type.
 
@@ -305,6 +335,7 @@ def validate_input_literal(
     :param fragment_variable_values: Fragment variable values for the current
         fragment scope.
     :param hide_suggestions: Whether suggestion text should be omitted from errors.
+    :param suggestion_budget: Shared work allowance for computing error suggestions.
 
     Validate literal input values and collect literal paths:
 
@@ -360,6 +391,9 @@ def validate_input_literal(
     """
     context = ValidationContext(
         static=not variables and not fragment_variable_values,
+        suggestion_budget=(
+            SuggestionBudget() if suggestion_budget is None else suggestion_budget
+        ),
         on_error=on_error,
         variables=variables,
         fragment_variable_values=fragment_variable_values,
@@ -371,6 +405,7 @@ class ValidationContext(NamedTuple):
     """Context for validating an input literal."""
 
     static: bool
+    suggestion_budget: SuggestionBudget
     on_error: OnErrorCB
     variables: VariableValues | None
     fragment_variable_values: FragmentVariableValues | None
@@ -526,7 +561,7 @@ def validate_input_literal_impl(
             field_name = field_node.name.value
             if field_name not in field_defs:
                 suggestion = suggest_input_field(
-                    field_defs, field_name, hide_suggestions
+                    field_defs, field_name, hide_suggestions, context.suggestion_budget
                 )
                 printed_value = printed_value or print_for_error(value_node)
                 report_invalid_literal(
@@ -574,22 +609,23 @@ def validate_input_literal_impl(
         variables = context.variables
         fragment_variable_values = context.fragment_variable_values
         try:
-            # Note: only enum types accept ``hide_suggestions``, since scalar
-            # ``coerce_input_literal``/``parse_literal`` functions are
-            # user-provided with a fixed signature.
-            if is_enum_type(leaf_type):
-                result = leaf_type.coerce_input_literal(
-                    replace_variables(value_node, variables, fragment_variable_values),
-                    hide_suggestions,
-                )
-            elif leaf_type.coerce_input_literal is not None:
-                result = leaf_type.coerce_input_literal(
-                    replace_variables(value_node, variables, fragment_variable_values)
-                )
-            else:
+            coerce: Any = leaf_type.coerce_input_literal
+            if coerce is None:
                 result = leaf_type.parse_literal(
                     value_node, variables.coerced if variables else None
                 )
+            else:
+                literal = replace_variables(
+                    value_node, variables, fragment_variable_values
+                )
+                if supports_suggestion_options(coerce):
+                    result = coerce(
+                        literal, hide_suggestions, context.suggestion_budget
+                    )
+                elif is_enum_type(leaf_type):
+                    result = coerce(literal, hide_suggestions)
+                else:
+                    result = coerce(literal)
         except GraphQLError as error:
             context.on_error(error, path.as_list() if path else [])
             return

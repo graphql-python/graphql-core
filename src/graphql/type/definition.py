@@ -62,6 +62,7 @@ from .assert_name import assert_enum_value_name, assert_name
 if TYPE_CHECKING:
     from ..execution.get_variable_signature import GraphQLVariableSignature
     from ..execution.values import VariableValues
+    from ..pyutils import SuggestionBudget
     from .schema import GraphQLSchema
 
     try:
@@ -2619,12 +2620,16 @@ class GraphQLEnumType(GraphQLNamedType):
         return self.coerce_input_value(input_value, hide_suggestions)
 
     def coerce_input_value(
-        self, input_value: str, hide_suggestions: bool = False
+        self,
+        input_value: str,
+        hide_suggestions: bool = False,
+        suggestion_budget: SuggestionBudget | None = None,
     ) -> Any:
         """Coerce an external enum name to its internal runtime value.
 
         :param input_value: external enum name to coerce
         :param hide_suggestions: whether suggestion text should be omitted from errors
+        :param suggestion_budget: shared work allowance for computing error suggestions
         :returns: the internal runtime value for the enum name
 
         >>> from graphql import GraphQLEnumType
@@ -2647,14 +2652,18 @@ class GraphQLEnumType(GraphQLNamedType):
                 value_str = truncate_string(input_value)
                 msg = (
                     f"Value '{value_str}' does not exist in '{self.name}' enum."
-                    + did_you_mean_enum_value(self, input_value, hide_suggestions)
+                    + did_you_mean_enum_value(
+                        self, input_value, hide_suggestions, suggestion_budget
+                    )
                 )
                 raise GraphQLError(msg) from error
             return enum_value.value
         value_str = inspect(input_value)
         msg = (
             f"Enum '{self.name}' cannot represent non-string value: {value_str}."
-            + did_you_mean_enum_value(self, value_str, hide_suggestions)
+            + did_you_mean_enum_value(
+                self, value_str, hide_suggestions, suggestion_budget
+            )
         )
         raise GraphQLError(msg)
 
@@ -2692,12 +2701,16 @@ class GraphQLEnumType(GraphQLNamedType):
         )
 
     def coerce_input_literal(
-        self, value_node: ConstValueNode, hide_suggestions: bool = False
+        self,
+        value_node: ConstValueNode,
+        hide_suggestions: bool = False,
+        suggestion_budget: SuggestionBudget | None = None,
     ) -> Any:
         """Coerce an enum value AST node to its internal runtime value.
 
         :param value_node: enum value AST node to coerce
         :param hide_suggestions: whether suggestion text should be omitted from errors
+        :param suggestion_budget: shared work allowance for computing error suggestions
         :returns: the internal runtime value for the enum literal
 
         >>> from graphql import GraphQLEnumType, parse_const_value
@@ -2716,7 +2729,9 @@ class GraphQLEnumType(GraphQLNamedType):
                 value_str = print_for_error(value_node)
                 msg = (
                     f"Value '{value_str}' does not exist in '{self.name}' enum."
-                    + did_you_mean_enum_value(self, value_node.value, hide_suggestions)
+                    + did_you_mean_enum_value(
+                        self, value_node.value, hide_suggestions, suggestion_budget
+                    )
                 )
                 raise GraphQLError(msg, value_node) from error
             return enum_value.value
@@ -2724,7 +2739,10 @@ class GraphQLEnumType(GraphQLNamedType):
         msg = (
             f"Enum '{self.name}' cannot represent non-enum value: {value_str}."
             + did_you_mean_enum_value(
-                self, value_str, hide_suggestions or value_str.endswith("...")
+                self,
+                value_str,
+                hide_suggestions or value_str.endswith("..."),
+                suggestion_budget,
             )
         )
         raise GraphQLError(msg, value_node)
@@ -2824,12 +2842,15 @@ def supports_suggestion_options(coercer: Any) -> bool:
 
 
 def did_you_mean_enum_value(
-    enum_type: GraphQLEnumType, unknown_value_str: str, hide_suggestions: bool
+    enum_type: GraphQLEnumType,
+    unknown_value_str: str,
+    hide_suggestions: bool,
+    budget: SuggestionBudget | None,
 ) -> str:
     """Return suggestions for enum value."""
-    if hide_suggestions:
+    if hide_suggestions or (budget is not None and budget.exhausted):
         return ""
-    suggested_values = suggestion_list(unknown_value_str, enum_type.values)
+    suggested_values = suggestion_list(unknown_value_str, enum_type.values, budget)
     return did_you_mean(suggested_values, "the enum value")
 
 

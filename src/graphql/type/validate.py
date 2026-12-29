@@ -18,7 +18,14 @@ from ..language import (
     SchemaDefinitionNode,
     SchemaExtensionNode,
 )
-from ..pyutils import Undefined, and_list, inspect, is_iterable, print_path_list
+from ..pyutils import (
+    SuggestionBudget,
+    Undefined,
+    and_list,
+    inspect,
+    is_iterable,
+    print_path_list,
+)
 from ..utilities.type_comparators import is_equal_type, is_type_sub_type_of
 from ..utilities.validate_input_value import (
     validate_input_literal,
@@ -125,9 +132,11 @@ class SchemaValidationContext:
 
     errors: list[GraphQLError]
     schema: GraphQLSchema
+    suggestion_budget: SuggestionBudget
 
     def __init__(self, schema: GraphQLSchema) -> None:
         self.errors = []
+        self.suggestion_budget = SuggestionBudget()
         self.schema = schema
 
     def report_error(
@@ -238,6 +247,7 @@ class SchemaValidationContext:
             default_input,
             input_value.type,
             lambda error, path: errors.append((error, path)),
+            suggestion_budget=self.suggestion_budget,
         )
 
         if not errors:
@@ -257,6 +267,7 @@ class SchemaValidationContext:
                     uncoerced_value,
                     input_value.type,
                     lambda error, path: uncoerced_errors.append((error, path)),
+                    suggestion_budget=self.suggestion_budget,
                 )
 
                 if not uncoerced_errors:
@@ -643,6 +654,7 @@ def validate_default_input(
     input_type: GraphQLInputType,
     on_error: Callable[[GraphQLError, list[str | int]], None],
     hide_suggestions: bool = False,
+    suggestion_budget: SuggestionBudget | None = None,
 ) -> None:
     """Validate a default input value against the given input type.
 
@@ -658,9 +670,12 @@ def validate_default_input(
             None,
             None,
             hide_suggestions,
+            suggestion_budget,
         )
         return
-    validate_input_value(default_input.value, input_type, on_error, hide_suggestions)
+    validate_input_value(
+        default_input.value, input_type, on_error, hide_suggestions, suggestion_budget
+    )
 
 
 def uncoerce_default_value(value: Any, type_: GraphQLInputType) -> Any:

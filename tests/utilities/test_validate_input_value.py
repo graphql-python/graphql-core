@@ -14,7 +14,7 @@ from graphql.execution.values import (
 from graphql.language import Node, TokenKind, parse_value
 from graphql.language.parser import Parser
 from graphql.language.printer import print_for_error
-from graphql.pyutils import Undefined
+from graphql.pyutils import SuggestionBudget, Undefined
 from graphql.type import (
     GraphQLDefaultInput,
     GraphQLEnumType,
@@ -241,6 +241,19 @@ def describe_validate_input_value():
                     }
                 ],
             )
+
+        def shares_the_suggestion_budget_within_and_across_values():
+            budget = SuggestionBudget(50)
+            messages: list[str] = []
+            for _ in range(3):
+                validate_input_value(
+                    ["FOOO", "FOOO"],
+                    GraphQLList(TestEnum),
+                    lambda error, _path: messages.append(error.message),
+                    suggestion_budget=budget,
+                )
+            hints = ["Did you mean" in message for message in messages]
+            assert hints == [True] + [False] * 5
 
     def describe_for_graphql_input_object():
         TestInputObject = GraphQLInputObjectType(
@@ -666,6 +679,35 @@ def describe_validate_input_value():
             _test([42, [None], None], TestNestedList, [])
 
 
+def describe_custom_enum_types_with_overridden_methods():
+    def supports_methods_without_a_suggestion_budget():
+        class CustomEnumType(GraphQLEnumType):
+            def coerce_input_value(  # type: ignore[override]
+                self, input_value, hide_suggestions=False
+            ):
+                return super().coerce_input_value(input_value, hide_suggestions)
+
+            def coerce_input_literal(  # type: ignore[override]
+                self, value_node, hide_suggestions=False
+            ):
+                return super().coerce_input_literal(value_node, hide_suggestions)
+
+        color = CustomEnumType("Color", {"RED": 1})
+        messages: list[str] = []
+
+        def on_error(error: GraphQLError, _path: list[str | int]) -> None:
+            messages.append(error.message)
+
+        for name in ("RED", "REDD"):
+            validate_input_value(name, color, on_error)
+            validate_input_literal(parse_value(name), color, on_error)
+        message = (
+            "Value 'REDD' does not exist in 'Color' enum."
+            " Did you mean the enum value 'RED'?"
+        )
+        assert messages == [message] * 2
+
+
 def describe_validate_input_literal():
     def _test(
         input_value: str,
@@ -1018,6 +1060,19 @@ def describe_validate_input_literal():
                     }
                 ],
             )
+
+        def shares_the_suggestion_budget_within_and_across_literals():
+            budget = SuggestionBudget(50)
+            messages: list[str] = []
+            for _ in range(3):
+                validate_input_literal(
+                    parse_value("[FOOO, FOOO]"),
+                    GraphQLList(TestEnum),
+                    lambda error, _path: messages.append(error.message),
+                    suggestion_budget=budget,
+                )
+            hints = ["Did you mean" in message for message in messages]
+            assert hints == [True] + [False] * 5
 
     def describe_for_graphql_input_object():
         TestInputObject = GraphQLInputObjectType(
