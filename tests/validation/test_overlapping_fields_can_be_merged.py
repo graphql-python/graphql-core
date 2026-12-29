@@ -382,6 +382,51 @@ second line\"\"\"
             " to fetch both if this was intentional."
         ]
 
+    def merges_repeated_simple_fields_within_and_across_selection_sets():
+        fields = "name " * 1000
+        assert_valid(f"""
+            fragment Both on Dog {{ {fields} ...Other }}
+            fragment Other on Dog {{ {fields} }}
+            """)
+
+    def merges_repeated_fields_with_equivalent_list_and_non_null_types():
+        schema = build_schema("""
+            type Query { result: Result }
+            union Result = A | B
+            type A { ids: [ID!]! }
+            type B { ids: [ID!]! }
+            """)
+        fields = "ids " * 500
+        assert_valid(
+            f"""
+            {{
+              result {{
+                ... on A {{ {fields} }}
+                ... on B {{ {fields} }}
+              }}
+              result {{
+                ... on B {{ {fields} }}
+              }}
+            }}
+            """,
+            schema=schema,
+        )
+
+    def counts_each_wrapper_when_checking_a_group_of_simple_fields():
+        # 100 wrappers per comparison, with a budget of 500,000.
+        type_ = "[" * 50 + "ID" + "]!" * 50
+        schema = build_schema(f"""
+            type Query {{ result: Result }}
+            union Result = A | B
+            type A {{ ids: {type_} }}
+            type B {{ ids: {type_} }}
+            """)
+        document = parse(
+            "{ result { ... on A { ids } ... on B { " + "ids " * 5001 + "} } }"
+        )
+        errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
+        assert errors == [{"message": "Validation aborted."}]
+
     def unique_fields():
         assert_valid("""
             fragment uniqueFields on Dog {
@@ -583,6 +628,25 @@ second line\"\"\"
               }
             }
             """)
+
+    def compares_each_occurrence_of_a_repeated_argument():
+        assert_errors(
+            """
+            fragment conflictingArgs on Dog {
+              doesKnowCommand(dogCommand: SIT, dogCommand: SIT)
+              doesKnowCommand(dogCommand: HEEL, dogCommand: SIT)
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'doesKnowCommand' conflict"
+                    " because they have differing arguments."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(3, 15), (4, 15)],
+                }
+            ],
+        )
 
     def allows_different_order_of_args():
         schema = build_schema("""
@@ -1698,9 +1762,12 @@ second line\"\"\"
             # pairwise comparisons. Once the budget is exhausted the rule aborts the
             # whole validation instead of running the comparison to completion. The
             # trailing `other` selection set is never visited, so exactly one error
-            # is reported for the whole document.
+            # is reported for the whole document. The fields need an argument, since
+            # groups of matching simple fields are not compared in pairs.
             query = (
-                "{ field { " + " ".join(["... on Node { x }"] * 10) + " } other { x } }"
+                "{ field { "
+                + " ".join(["... on Node { x(a: 1) }"] * 10)
+                + " } other { x } }"
             )
             with budget_of(10):
                 assert_errors(
@@ -1712,7 +1779,7 @@ second line\"\"\"
         def error_does_not_keep_the_exceeded_budget_alive():
             # The error is raised from deep inside the conflict search,
             # but must not keep its traceback, which keeps the comparison alive.
-            query = "{ field { " + " ".join(["... on Node { x }"] * 10) + " } }"
+            query = "{ field { " + " ".join(["... on Node { x(a: 1) }"] * 10) + " } }"
             with budget_of(10):
                 errors = validate(
                     budget_schema,
@@ -1729,7 +1796,11 @@ second line\"\"\"
             # The unknown field reaches the error limit, and the exceeded budget then
             # aborts the validation, without discarding the earlier error and without
             # anything staying attached to the aborted error.
-            query = "{ unknown field { " + " ".join(["... on Node { x }"] * 10) + " } }"
+            query = (
+                "{ unknown field { "
+                + " ".join(["... on Node { x(a: 1) }"] * 10)
+                + " } }"
+            )
             with budget_of(10):
                 errors = validate(
                     budget_schema,
@@ -1748,7 +1819,9 @@ second line\"\"\"
 
         def creates_a_new_error_for_every_abort():
             # A shared error would add the frames of every validation to its traceback.
-            query = parse("{ field { " + " ".join(["... on Node { x }"] * 10) + " } }")
+            query = parse(
+                "{ field { " + " ".join(["... on Node { x(a: 1) }"] * 10) + " } }"
+            )
             with budget_of(10):
                 errors1 = validate(
                     budget_schema, query, [OverlappingFieldsCanBeMergedRule]
@@ -1795,13 +1868,14 @@ second line\"\"\"
 
         def reads_the_budget_when_the_validation_of_the_rule_starts():
             document = parse(
-                "{ field { " + " ".join(["... on Node { x }"] * 10) + " } }"
+                "{ field { " + " ".join(["... on Node { x(a: 1) }"] * 10) + " } }"
             )
             rules = [OverlappingFieldsCanBeMergedRule]
-            with budget_of(90):
+            # two units for each of the 45 pairs of fields, and one per argument
+            with budget_of(135):
                 errors = validate(budget_schema, document, rules)
             assert errors == []
-            with budget_of(89):
+            with budget_of(134):
                 errors = validate(budget_schema, document, rules)
             assert errors == [{"message": "Validation aborted."}]
 
@@ -1821,13 +1895,14 @@ second line\"\"\"
             assert errors == [{"message": "Validation aborted."}]
             assert errors[0].locations is None
 
-        def aborts_for_many_spreads_of_undefined_fragments():
+        def ignores_spreads_of_undefined_fragments():
             schema = build_schema("type Query { node: Query, name: String }")
             spreads = " ".join(f"...missing{i}" for i in range(1024))
             document = parse(f"{{ node {{ {spreads} }} }}")
-            errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
-            assert errors == [{"message": "Validation aborted."}]
-            assert errors[0].locations is None
+            with budget_of(0):
+                assert (
+                    validate(schema, document, [OverlappingFieldsCanBeMergedRule]) == []
+                )
 
         def spends_one_unit_per_wrapper_level_of_compared_return_types():
             rules = [OverlappingFieldsCanBeMergedRule]
@@ -1843,8 +1918,8 @@ second line\"\"\"
                     type A {{ value: {wrapped} }}
                     type B {{ value: {wrapped} }}
                     """)
-                # two units for the pair of fields, one per list and non-null type
-                cost = 2 + (1 + 2 * depth)
+                # one unit per list and non-null type for checking the group of fields
+                cost = 1 + 2 * depth
                 with budget_of(cost):
                     assert validate(schema, query, rules) == []
                 with budget_of(cost - 1):
@@ -1857,12 +1932,8 @@ second line\"\"\"
             rules = [OverlappingFieldsCanBeMergedRule]
             for query in ("{ wrapped wrapped }", "{ named named }"):
                 document = parse(query)
-                with budget_of(2):
+                with budget_of(0):
                     assert validate(schema, document, rules) == []
-                with budget_of(1):
-                    assert validate(schema, document, rules) == [
-                        {"message": "Validation aborted."}
-                    ]
 
         def aborts_when_comparing_return_types_like_everywhere_else():
             schema = build_schema("""
@@ -1884,11 +1955,11 @@ second line\"\"\"
                 " Use different aliases on the fields to fetch both if this was"
                 " intentional."
             )
-            # two field pairs cost four units, and the last unit is for the list type
-            with budget_of(5):
+            # two units for the conflicting pair, and the last one is for the list type
+            with budget_of(3):
                 errors = validate(schema, document, rules)
             assert [error.message for error in errors] == [conflict]
-            with budget_of(4):
+            with budget_of(2):
                 errors = validate(schema, document, rules)
             assert [error.message for error in errors] == [
                 conflict,
@@ -1908,13 +1979,13 @@ second line\"\"\"
 
             def is_used_with_a_warning_if_it_was_changed():
                 document = parse(
-                    "{ field { " + " ".join(["... on Node { x }"] * 10) + " } }"
+                    "{ field { " + " ".join(["... on Node { x(a: 1) }"] * 10) + " } }"
                 )
                 rules = [OverlappingFieldsCanBeMergedRule]
-                with max_field_comparisons_of(45):
+                with max_field_comparisons_of(68):
                     with warns(DeprecationWarning, match="MAX_FIELD_COMPARISONS"):
                         assert validate(budget_schema, document, rules) == []
-                with max_field_comparisons_of(44):
+                with max_field_comparisons_of(67):
                     with warns(DeprecationWarning, match="MAX_COMPLEXITY_BUDGET"):
                         assert validate(budget_schema, document, rules) == [
                             {"message": "Validation aborted."}

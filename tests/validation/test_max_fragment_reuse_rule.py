@@ -8,7 +8,6 @@ from graphql.utilities import TypeInfo, build_schema
 from graphql.validation import (
     MaxFragmentReuseRule,
     NoUndefinedVariablesRule,
-    OverlappingFieldsCanBeMergedRule,
     ValidationContext,
     specified_rules,
     validate,
@@ -26,11 +25,6 @@ def describe_validate_max_fragment_reuse():
         f"{{ {spreads} left: human {{ ...One }} right: human {{ ...One }} }}"
         f" {fragment} fragment One on Human {{ __typename }}"
     )
-
-    # The many identical fields exhaust the separate budget of the overlap rule.
-    rules_without_overlap_check = [
-        rule for rule in specified_rules if rule is not OverlappingFieldsCanBeMergedRule
-    ]
 
     def _expect_reuse_work(
         schema: GraphQLSchema, document: DocumentNode, work: int, rules=None
@@ -114,7 +108,7 @@ def describe_validate_max_fragment_reuse():
 
     def allows_50_000_units_of_fragment_reuse_and_rejects_50_001_by_default():
         assert validate(test_schema, operation_at_limit, [MaxFragmentReuseRule]) == []
-        assert validate(test_schema, large_operation, rules_without_overlap_check) == [
+        assert validate(test_schema, large_operation) == [
             {"message": "Maximum fragment reuse exceeded", "locations": [(1, 1)]}
         ]
 
@@ -136,12 +130,7 @@ def describe_validate_max_fragment_reuse():
         doc = parse("{ ...Name ...Name } fragment Name on QueryRoot { __typename }")
 
         def check(document: DocumentNode):
-            return validate(
-                test_schema,
-                document,
-                rules_without_overlap_check,
-                max_fragment_reuse_work=None,
-            )
+            return validate(test_schema, document, max_fragment_reuse_work=None)
 
         assert check(doc) == []
         assert check(operation_at_limit) == []

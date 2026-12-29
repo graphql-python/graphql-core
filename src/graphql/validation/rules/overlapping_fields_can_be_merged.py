@@ -2,7 +2,19 @@
 
 import json
 import warnings
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, cast
+from itertools import combinations, product
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    cast,
+)
 
 from ...error import GraphQLError
 from ...language import (
@@ -12,6 +24,7 @@ from ...language import (
     FragmentSpreadNode,
     InlineFragmentNode,
     ListValueNode,
+    Node,
     ObjectValueNode,
     SelectionSetNode,
     StringValueNode,
@@ -148,11 +161,7 @@ class FieldDetails:
         self.is_simple_leaf = is_simple_leaf
 
 
-class ArgumentInfo(NamedTuple):
-    """Argument nodes together with their values by name."""
-
-    nodes: Sequence[ArgumentNode]
-    values: Dict[str, ValueNode]
+ArgumentNodes = Sequence[ArgumentNode]
 
 
 class FieldInfo:
@@ -161,7 +170,7 @@ class FieldInfo:
     __slots__ = "arguments", "comparisons", "named_type", "type_string"
 
     def __init__(
-        self, named_type: Optional[GraphQLNamedType], arguments: Optional[ArgumentInfo]
+        self, named_type: Optional[GraphQLNamedType], arguments: Optional[ArgumentNodes]
     ) -> None:
         self.named_type = named_type
         # An empty reason means the field names and arguments match.
@@ -174,32 +183,36 @@ FieldDetailsList = List[FieldDetails]
 GroupedFieldSet = Dict[str, FieldDetailsList]
 
 
-class OverlappingFields(NamedTuple):
+class OverlappingGroup(NamedTuple):
     """The fields of two collections that have the same response name."""
 
-    response_name: str
-    fields1: FieldDetailsList
-    fields2: FieldDetailsList
+    name: str
+    first: FieldDetailsList
+    second: FieldDetailsList
 
 
 class CollectFieldsResult:
-    """The fields and fragment names collected from a selection set."""
+    """The fields and fragment definitions collected from a selection set."""
 
     __slots__ = (
         "compared_fragments",
-        "fragment_names",
+        "fragments",
         "grouped_field_set",
         "overlapping_fields",
     )
 
-    compared_fragments: Optional[Dict[str, bool]]
-    overlapping_fields: Optional[Dict["CollectFieldsResult", List[OverlappingFields]]]
+    # Keyed by the ids of the fragment definitions, because AST nodes are compared by
+    # value and the document keeps them alive.
+    compared_fragments: Optional[Dict[int, bool]]
+    overlapping_fields: Optional[Dict["CollectFieldsResult", List[OverlappingGroup]]]
 
     def __init__(
-        self, grouped_field_set: GroupedFieldSet, fragment_names: List[str]
+        self,
+        grouped_field_set: GroupedFieldSet,
+        fragments: List[FragmentDefinitionNode],
     ) -> None:
         self.grouped_field_set = grouped_field_set
-        self.fragment_names = fragment_names
+        self.fragments = fragments
         self.compared_fragments = None
         self.overlapping_fields = None
 
@@ -210,18 +223,17 @@ class RuleContext:
     __slots__ = (
         "cached_collect_fields_results",
         "compared_fragment_pairs",
+        "only_compatible_simple_fields",
         "remaining_complexity_budget",
         "stringified_values",
     )
 
     def __init__(self) -> None:
-        # A memoization for when two fragments are compared for conflicts. Comparisons
-        # may be made many times, so memoizing this can dramatically improve the
-        # performance of this validator.
+        # Reuse comparisons between fragment definitions in either order.
         self.compared_fragment_pairs = PairSet()
 
-        # A cache for the "field map" and list of fragment names found in any given
-        # selection set.
+        # Reuse the fields and fragment definitions collected for a selection set under
+        # a given parent type. The parent type determines the field definitions.
         # Keyed by parent type and by the id of the selection set node, because AST
         # nodes are compared by value and the document keeps them alive.
         self.cached_collect_fields_results: Dict[
@@ -231,6 +243,11 @@ class RuleContext:
         # The comparison keys of value nodes, by the id of the node, because AST nodes
         # are compared by value and the document keeps them alive.
         self.stringified_values: Dict[int, str] = {}
+
+        # Whether groups contain only simple fields that can be merged, by the id of the
+        # group. Each group is checked once, even when several groups overlap it. The
+        # groups are kept alive by the cached results above.
+        self.only_compatible_simple_fields: Dict[int, bool] = {}
 
         self.remaining_complexity_budget = get_complexity_budget()
 
@@ -316,33 +333,31 @@ def find_conflicts_within_selection_set(
     )
 
     # Compare fragment uses only with fields or another spread.
-    fragment_names = collect_fields_result.fragment_names
-    if fragment_names and (
-        collect_fields_result.grouped_field_set or len(fragment_names) > 1
-    ):
+    fragments = collect_fields_result.fragments
+    if fragments and (collect_fields_result.grouped_field_set or len(fragments) > 1):
         # (B) Then collect conflicts between these fields and those represented by each
-        # spread fragment name found.
-        for i, fragment_name in enumerate(fragment_names):
+        # referenced fragment.
+        for i, fragment in enumerate(fragments):
             collect_conflicts_between_fields_and_fragment(
                 validation_context,
                 conflicts,
                 rule_context,
                 False,
                 collect_fields_result,
-                fragment_name,
+                fragment,
             )
             # (C) Then compare this fragment with all other fragments found in this
             # selection set to collect conflicts within fragments spread together.
-            # This compares each item in the list of fragment names to every other
+            # This compares each item in the list of fragments to every other
             # item in that same list (except for itself).
-            for other_fragment_name in fragment_names[i + 1 :]:
+            for other_fragment in fragments[i + 1 :]:
                 collect_conflicts_between_fragments(
                     validation_context,
                     conflicts,
                     rule_context,
                     False,
-                    fragment_name,
-                    other_fragment_name,
+                    fragment,
+                    other_fragment,
                 )
 
     return conflicts
@@ -354,7 +369,7 @@ def collect_conflicts_between_fields_and_fragment(
     rule_context: "RuleContext",
     are_mutually_exclusive: bool,
     collect_fields_result: CollectFieldsResult,
-    fragment_name: str,
+    fragment: FragmentDefinitionNode,
 ) -> None:
     """Collect conflicts between fields and fragment.
 
@@ -373,15 +388,11 @@ def collect_conflicts_between_fields_and_fragment(
         compared_fragments = collect_fields_result.compared_fragments = {}
     # Memoize so the fields and fragments are not compared for conflicts more
     # than once.
-    compared = compared_fragments.get(fragment_name)
+    compared = compared_fragments.get(id(fragment))
     # Only a non-exclusive comparison can be reused for overlapping parents.
     if compared is False or (are_mutually_exclusive and compared is True):
         return
-    compared_fragments[fragment_name] = are_mutually_exclusive
-
-    fragment = validation_context.get_fragment(fragment_name)
-    if not fragment:
-        return None
+    compared_fragments[id(fragment)] = are_mutually_exclusive
 
     collect_fields_result2 = collect_fragment_fields(
         validation_context, rule_context, fragment
@@ -403,15 +414,15 @@ def collect_conflicts_between_fields_and_fragment(
     )
 
     # (E) Then collect any conflicts between the provided collection of fields and any
-    # fragment names found in the given fragment.
-    for referenced_fragment_name in collect_fields_result2.fragment_names:
+    # fragments found in the given fragment.
+    for referenced_fragment in collect_fields_result2.fragments:
         collect_conflicts_between_fields_and_fragment(
             validation_context,
             conflicts,
             rule_context,
             are_mutually_exclusive,
             collect_fields_result,
-            referenced_fragment_name,
+            referenced_fragment,
         )
 
 
@@ -420,8 +431,8 @@ def collect_conflicts_between_fragments(
     conflicts: List[Conflict],
     rule_context: "RuleContext",
     are_mutually_exclusive: bool,
-    fragment_name1: str,
-    fragment_name2: str,
+    fragment1: FragmentDefinitionNode,
+    fragment2: FragmentDefinitionNode,
 ) -> None:
     """Collect conflicts between fragments.
 
@@ -433,20 +444,13 @@ def collect_conflicts_between_fragments(
 
     compared_fragment_pairs = rule_context.compared_fragment_pairs
     # No need to compare a fragment to itself.
-    if fragment_name1 == fragment_name2:
+    if fragment1 is fragment2:
         return
 
     # Memoize so two fragments are not compared for conflicts more than once.
-    if compared_fragment_pairs.has(
-        fragment_name1, fragment_name2, are_mutually_exclusive
-    ):
+    if compared_fragment_pairs.has(fragment1, fragment2, are_mutually_exclusive):
         return
-    compared_fragment_pairs.add(fragment_name1, fragment_name2, are_mutually_exclusive)
-
-    fragment1 = validation_context.get_fragment(fragment_name1)
-    fragment2 = validation_context.get_fragment(fragment_name2)
-    if not fragment1 or not fragment2:
-        return None
+    compared_fragment_pairs.add(fragment1, fragment2, are_mutually_exclusive)
 
     collect_fields_result1 = collect_fragment_fields(
         validation_context, rule_context, fragment1
@@ -468,26 +472,26 @@ def collect_conflicts_between_fragments(
 
     # (G) Then collect conflicts between the first fragment and any nested fragments
     # spread in the second fragment.
-    for referenced_fragment_name2 in collect_fields_result2.fragment_names:
+    for referenced_fragment2 in collect_fields_result2.fragments:
         collect_conflicts_between_fragments(
             validation_context,
             conflicts,
             rule_context,
             are_mutually_exclusive,
-            fragment_name1,
-            referenced_fragment_name2,
+            fragment1,
+            referenced_fragment2,
         )
 
     # (G) Then collect conflicts between the second fragment and any nested fragments
     # spread in the first fragment.
-    for referenced_fragment_name1 in collect_fields_result1.fragment_names:
+    for referenced_fragment1 in collect_fields_result1.fragments:
         collect_conflicts_between_fragments(
             validation_context,
             conflicts,
             rule_context,
             are_mutually_exclusive,
-            referenced_fragment_name1,
-            fragment_name2,
+            referenced_fragment1,
+            fragment2,
         )
 
 
@@ -514,8 +518,8 @@ def find_conflicts_between_sub_selection_sets(
     collect_fields_result2 = collect_fields(
         validation_context, rule_context, parent_type2, selection_set2
     )
-    fragment_names1 = collect_fields_result1.fragment_names
-    fragment_names2 = collect_fields_result2.fragment_names
+    fragments1 = collect_fields_result1.fragments
+    fragments2 = collect_fields_result2.fragments
 
     # (H) First, collect all conflicts between these two collections of field.
     collect_conflicts_between(
@@ -529,42 +533,42 @@ def find_conflicts_between_sub_selection_sets(
 
     # (I) Then collect conflicts between the first collection of fields and those
     # referenced by each fragment name associated with the second.
-    if fragment_names2:
-        for fragment_name2 in fragment_names2:
+    if fragments2:
+        for fragment2 in fragments2:
             collect_conflicts_between_fields_and_fragment(
                 validation_context,
                 conflicts,
                 rule_context,
                 are_mutually_exclusive,
                 collect_fields_result1,
-                fragment_name2,
+                fragment2,
             )
 
     # (I) Then collect conflicts between the second collection of fields and those
     # referenced by each fragment name associated with the first.
-    if fragment_names1:
-        for fragment_name1 in fragment_names1:
+    if fragments1:
+        for fragment1 in fragments1:
             collect_conflicts_between_fields_and_fragment(
                 validation_context,
                 conflicts,
                 rule_context,
                 are_mutually_exclusive,
                 collect_fields_result2,
-                fragment_name1,
+                fragment1,
             )
 
-    # (J) Also collect conflicts between any fragment names by the first and fragment
-    # names by the second. This compares each item in the first set of names to each
-    # item in the second set of names.
-    for fragment_name1 in fragment_names1:
-        for fragment_name2 in fragment_names2:
+    # (J) Also collect conflicts between any fragments by the first and fragments by
+    # the second. This compares each item in the first set of fragments to each item in
+    # the second set of fragments.
+    for fragment1 in fragments1:
+        for fragment2 in fragments2:
             collect_conflicts_between_fragments(
                 validation_context,
                 conflicts,
                 rule_context,
                 are_mutually_exclusive,
-                fragment_name1,
-                fragment_name2,
+                fragment1,
+                fragment2,
             )
 
     return conflicts
@@ -577,28 +581,32 @@ def collect_conflicts_within(
     grouped_field_set: GroupedFieldSet,
 ) -> None:
     """Collect all Conflicts "within" one collection of fields."""
-    # A field map is a keyed collection, where each key represents a response name and
-    # the value at that key is a list of all fields which provide that response name.
-    # For every response name, if there are multiple fields, they must be compared to
-    # find a potential conflict.
-    for response_name, field_details_list in grouped_field_set.items():
-        # This compares every field in the list to every other field in this list
-        # (except to itself). If the list only has one item, nothing needs to be
-        # compared.
-        if len(field_details_list) > 1:
-            for i, field_details in enumerate(field_details_list):
-                for other_field_details in field_details_list[i + 1 :]:
-                    conflict = find_conflict(
-                        validation_context,
-                        rule_context,
-                        # within one collection is never mutually exclusive
-                        False,
-                        response_name,
-                        field_details,
-                        other_field_details,
-                    )
-                    if conflict:
-                        conflicts.append(conflict)
+    for response_name, field_details1, field_details2 in pairs_within(
+        grouped_field_set,
+        lambda fields: has_only_compatible_simple_fields(rule_context, fields),
+    ):
+        conflict = find_conflict(
+            validation_context,
+            rule_context,
+            # within one collection is never mutually exclusive
+            False,
+            response_name,
+            field_details1,
+            field_details2,
+        )
+        if conflict:
+            conflicts.append(conflict)
+
+
+def pairs_within(
+    grouped_field_set: GroupedFieldSet,
+    can_skip_group: Callable[[FieldDetailsList], bool],
+) -> Iterator[Tuple[str, FieldDetails, FieldDetails]]:
+    """Get each unordered pair of fields with the same response name."""
+    for name, fields in grouped_field_set.items():
+        if len(fields) > 1 and not can_skip_group(fields):
+            for first, second in combinations(fields, 2):
+                yield name, first, second
 
 
 def collect_conflicts_between(
@@ -622,33 +630,37 @@ def collect_conflicts_between(
     ):
         return
 
-    # A field map is a keyed collection, where each key represents a response name and
-    # the value at that key is a list of all fields which provide that response name.
-    # For any response name which appears in both provided field maps, each field from
-    # the first field map must be compared to every field in the second field map to
-    # find potential conflicts.
-    for response_name, fields1, fields2 in get_overlapping_fields(
-        rule_context, collect_fields_result1, collect_fields_result2
+    for response_name, field_details1, field_details2 in pairs_between(
+        get_overlapping_fields(
+            rule_context, collect_fields_result1, collect_fields_result2
+        )
     ):
-        for field_details1 in fields1:
-            for field_details2 in fields2:
-                conflict = find_conflict(
-                    validation_context,
-                    rule_context,
-                    parent_fields_are_mutually_exclusive,
-                    response_name,
-                    field_details1,
-                    field_details2,
-                )
-                if conflict:
-                    conflicts.append(conflict)
+        conflict = find_conflict(
+            validation_context,
+            rule_context,
+            parent_fields_are_mutually_exclusive,
+            response_name,
+            field_details1,
+            field_details2,
+        )
+        if conflict:
+            conflicts.append(conflict)
+
+
+def pairs_between(
+    groups: List[OverlappingGroup],
+) -> Iterator[Tuple[str, FieldDetails, FieldDetails]]:
+    """Get each pair of fields from the first and the second side of the groups."""
+    for name, fields1, fields2 in groups:
+        for first, second in product(fields1, fields2):
+            yield name, first, second
 
 
 def get_overlapping_fields(
     rule_context: "RuleContext",
     collect_fields_result1: CollectFieldsResult,
     collect_fields_result2: CollectFieldsResult,
-) -> List[OverlappingFields]:
+) -> List[OverlappingGroup]:
     """Get the fields of two collections that have the same response name.
 
     Reuse matching response groups when these collections are compared again.
@@ -659,18 +671,57 @@ def get_overlapping_fields(
     cached = by_collect_fields_result.get(collect_fields_result2)
     if cached is not None:
         return cached
-    overlapping_fields: List[OverlappingFields] = []
+    overlapping_fields: List[OverlappingGroup] = []
     grouped_field_set2 = collect_fields_result2.grouped_field_set
     for response_name, fields1 in collect_fields_result1.grouped_field_set.items():
         # A field map can participate in many distinct comparisons.
         spend_complexity_budget(rule_context, 1)
         fields2 = grouped_field_set2.get(response_name)
         if fields2:
-            overlapping_fields.append(
-                OverlappingFields(response_name, fields1, fields2)
-            )
+            if (
+                are_compatible_simple_fields(rule_context, fields1[0], fields2[0])
+                and has_only_compatible_simple_fields(rule_context, fields1)
+                and has_only_compatible_simple_fields(rule_context, fields2)
+            ):
+                continue
+            overlapping_fields.append(OverlappingGroup(response_name, fields1, fields2))
     by_collect_fields_result[collect_fields_result2] = overlapping_fields
     return overlapping_fields
+
+
+def has_only_compatible_simple_fields(
+    rule_context: RuleContext, fields: FieldDetailsList
+) -> bool:
+    """Check whether a group contains only simple fields that can be merged."""
+    if len(fields) == 1:
+        return True
+    results = rule_context.only_compatible_simple_fields
+    result = results.get(id(fields))
+    if result is None:
+        first = fields[0]
+        result = results[id(fields)] = all(
+            are_compatible_simple_fields(rule_context, first, field) for field in fields
+        )
+    return result
+
+
+def are_compatible_simple_fields(
+    rule_context: RuleContext, first: FieldDetails, second: FieldDetails
+) -> bool:
+    """Check whether two fields without arguments and sub-fields can be merged."""
+    if (
+        not first.is_simple_leaf
+        or not second.is_simple_leaf
+        or first.node.name.value != second.node.name.value
+    ):
+        return False
+    if not first.definition or not second.definition:
+        return first.definition is second.definition
+    return not do_types_conflict(
+        rule_context,
+        first.definition.type,
+        second.definition.type,
+    )
 
 
 def find_conflict(
@@ -711,12 +762,7 @@ def find_conflict(
 
     # Count attempted field pairs, including pairs skipped by type exclusivity.
     spend_complexity_budget(rule_context, 2)
-    if (
-        field_details1.is_simple_leaf
-        and field_details2.is_simple_leaf
-        and type1 is type2
-        and node1.name.value == node2.name.value
-    ):
+    if are_compatible_simple_fields(rule_context, field_details1, field_details2):
         return None
 
     if not are_mutually_exclusive:
@@ -775,41 +821,41 @@ def find_conflict(
 
 
 def get_field_info(field_details: FieldDetails) -> FieldInfo:
-    """Prepare argument lookups only when a field overlaps."""
+    """Prepare arguments only when a field overlaps."""
     info = field_details.info
     if info is None:
         definition = field_details.definition
         info = field_details.info = FieldInfo(
             get_named_type(definition.type if definition else None),
-            get_argument_info(field_details.node.arguments),
+            get_sorted_arguments(field_details.node.arguments),
         )
     return info
 
 
-def get_argument_info(args: Optional[Sequence[ArgumentNode]]) -> Optional[ArgumentInfo]:
-    if not args:
-        return None
-    return ArgumentInfo(args, {arg.name.value: arg.value for arg in args})
+def get_sorted_arguments(args: Optional[ArgumentNodes]) -> Optional[ArgumentNodes]:
+    """Sort arguments by name.
+
+    Repeated arguments stay in source order so that each occurrence is compared.
+    """
+    return sorted(args, key=lambda arg: arg.name.value) if args else None
 
 
 def same_arguments(
     rule_context: RuleContext,
-    argument_info1: Optional[ArgumentInfo],
-    argument_info2: Optional[ArgumentInfo],
+    args1: Optional[ArgumentNodes],
+    args2: Optional[ArgumentNodes],
 ) -> bool:
-    if argument_info1 is None:
-        return argument_info2 is None
-    if argument_info2 is None or len(argument_info1.nodes) != len(argument_info2.nodes):
+    if args1 is None or args2 is None:
+        return args1 is args2
+    if len(args1) != len(args2):
         return False
 
-    values2 = argument_info2.values
-    for arg1 in argument_info1.nodes:
+    for arg1, arg2 in zip(args1, args2):
         # A prepared argument list can participate in many field-pair comparisons.
         spend_complexity_budget(rule_context, 1)
-        value2 = values2.get(arg1.name.value)
-        if value2 is None or stringify_value(
+        if arg1.name.value != arg2.name.value or stringify_value(
             rule_context, arg1.value
-        ) != stringify_value(rule_context, value2):
+        ) != stringify_value(rule_context, arg2.value):
             return False
 
     return True
@@ -889,10 +935,10 @@ def collect_fields(
     parent_type: Optional[GraphQLNamedType],
     selection_set: SelectionSetNode,
 ) -> CollectFieldsResult:
-    """Get fields and referenced fragment names
+    """Get fields and referenced fragments
 
     Given a selection set, return the collection of fields (a mapping of response name
-    to field nodes and definitions) as well as a list of fragment names referenced via
+    to field nodes and definitions) as well as a list of fragments referenced via
     fragment spreads.
     """
     cached_collect_fields_results = rule_context.cached_collect_fields_results
@@ -904,15 +950,15 @@ def collect_fields(
     cached = by_selection_set.get(id(selection_set))
     if cached is None:
         grouped_field_set: GroupedFieldSet = {}
-        fragment_names: Dict[str, bool] = {}
+        fragments: Dict[int, FragmentDefinitionNode] = {}
         collect_fields_impl(
             validation_context,
             parent_type,
             selection_set,
             grouped_field_set,
-            fragment_names,
+            fragments,
         )
-        cached = CollectFieldsResult(grouped_field_set, list(fragment_names))
+        cached = CollectFieldsResult(grouped_field_set, list(fragments.values()))
         by_selection_set[id(selection_set)] = cached
     return cached
 
@@ -922,10 +968,10 @@ def collect_fragment_fields(
     rule_context: "RuleContext",
     fragment: FragmentDefinitionNode,
 ) -> CollectFieldsResult:
-    """Get referenced fields and nested fragment names
+    """Get referenced fields and nested fragments
 
     Given a reference to a fragment, return the represented collection of fields as well
-    as a list of nested fragment names referenced via fragment spreads.
+    as a list of nested fragments referenced via fragment spreads.
     """
     fragment_type = type_from_ast(validation_context.schema, fragment.type_condition)
     return collect_fields(
@@ -938,7 +984,7 @@ def collect_fields_impl(
     parent_type: Optional[GraphQLNamedType],
     selection_set: SelectionSetNode,
     grouped_field_set: GroupedFieldSet,
-    fragment_names: Dict[str, bool],
+    fragments: Dict[int, FragmentDefinitionNode],
 ) -> None:
     for selection in selection_set.selections:
         if isinstance(selection, FieldNode):
@@ -949,10 +995,7 @@ def collect_fields_impl(
                 else None
             )
             response_name = selection.alias.value if selection.alias else field_name
-            field_details_list = grouped_field_set.get(response_name)
-            if not field_details_list:
-                field_details_list = grouped_field_set[response_name] = []
-            field_details_list.append(
+            grouped_field_set.setdefault(response_name, []).append(
                 FieldDetails(
                     parent_type,
                     selection,
@@ -961,7 +1004,9 @@ def collect_fields_impl(
                 )
             )
         elif isinstance(selection, FragmentSpreadNode):
-            fragment_names[selection.name.value] = True
+            fragment = validation_context.get_fragment(selection.name.value)
+            if fragment:
+                fragments[id(fragment)] = fragment
         elif isinstance(selection, InlineFragmentNode):  # pragma: no cover else
             type_condition = selection.type_condition
             inline_fragment_type = (
@@ -974,7 +1019,7 @@ def collect_fields_impl(
                 inline_fragment_type,
                 selection.selection_set,
                 grouped_field_set,
-                fragment_names,
+                fragments,
             )
 
 
@@ -1052,22 +1097,24 @@ def maybe_abbreviate(text: str) -> str:
 class PairSet:
     """Pair set
 
-    A way to keep track of pairs of things when the ordering of the pair doesn't matter.
+    A way to keep track of pairs of AST nodes when the ordering of the pair doesn't
+    matter. The nodes are compared by identity and must be kept alive elsewhere.
     """
 
     __slots__ = ("_data",)
 
-    _data: Dict[str, Dict[str, bool]]
+    _data: Dict[int, Dict[int, bool]]
 
     def __init__(self) -> None:
         self._data = {}
 
-    def has(self, a: str, b: str, are_mutually_exclusive: bool) -> bool:
-        return self._has_ordered(a, b, are_mutually_exclusive) or self._has_ordered(
-            b, a, are_mutually_exclusive
-        )
+    def has(self, a: Node, b: Node, are_mutually_exclusive: bool) -> bool:
+        id_a, id_b = id(a), id(b)
+        return self._has_ordered(
+            id_a, id_b, are_mutually_exclusive
+        ) or self._has_ordered(id_b, id_a, are_mutually_exclusive)
 
-    def _has_ordered(self, a: str, b: str, are_mutually_exclusive: bool) -> bool:
+    def _has_ordered(self, a: int, b: int, are_mutually_exclusive: bool) -> bool:
         map_ = self._data.get(a)
         if map_ is None:
             return False
@@ -1080,9 +1127,5 @@ class PairSet:
         # we have to ensure it was added as such.
         return True if are_mutually_exclusive else are_mutually_exclusive == result
 
-    def add(self, a: str, b: str, are_mutually_exclusive: bool) -> None:
-        map_ = self._data.get(a)
-        if map_ is None:
-            self._data[a] = {b: are_mutually_exclusive}
-        else:
-            map_[b] = are_mutually_exclusive
+    def add(self, a: Node, b: Node, are_mutually_exclusive: bool) -> None:
+        self._data.setdefault(id(a), {})[id(b)] = are_mutually_exclusive
