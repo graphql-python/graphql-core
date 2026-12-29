@@ -179,6 +179,7 @@ class FieldDetails:
         "definition",
         "info",
         "is_simple_leaf",
+        "name",
         "node",
         "parent_type",
         "stream_directive",
@@ -190,12 +191,14 @@ class FieldDetails:
         self,
         parent_type: GraphQLNamedType | None,
         node: FieldNode,
+        name: str,
         definition: GraphQLField | None,
         is_simple_leaf: bool,
         stream_directive: DirectiveNode | None,
     ) -> None:
         self.parent_type = parent_type
         self.node = node
+        self.name = name
         self.definition = definition
         self.info = None
         self.is_simple_leaf = is_simple_leaf
@@ -210,6 +213,7 @@ class FieldInfo:
         "comparisons",
         "named_type",
         "stream_arguments",
+        "stream_comparisons",
         "type_string",
     )
 
@@ -219,33 +223,25 @@ class FieldInfo:
         arguments: ArgumentNodes | None,
         stream_arguments: ArgumentNodes | None,
     ) -> None:
-        self.comparisons: dict[FieldInfo, FieldComparison] = {}
+        # The source comparisons with other fields, made when they are needed first.
+        self.comparisons: dict[FieldInfo, ArgumentComparison] = {}
+        self.stream_comparisons: dict[FieldInfo, ArgumentComparison] = {}
         self.named_type = named_type
         self.arguments = arguments
         self.stream_arguments = stream_arguments
         self.type_string: str | None = None
 
 
-class FieldComparison:
-    """The source comparisons of a field pair, made when they are needed first."""
-
-    __slots__ = "arguments", "same_name", "stream_arguments"
-
-    same_name: bool | None
-    arguments: ArgumentComparison | None
-    stream_arguments: ArgumentComparison | None
-
-    def __init__(self) -> None:
-        self.same_name = None
-        self.arguments = None
-        self.stream_arguments = None
-
-
 class ArgumentComparison(NamedTuple):
     """The result of comparing the source arguments of a field pair."""
 
     same_structure: bool
-    values_with_variables: list[ValueInfo]
+    values_with_variables: Sequence[ValueInfo] = ()
+
+
+# Most comparisons find no variables, so they can share the same results.
+SAME_ARGUMENTS = ArgumentComparison(True)
+DIFFERENT_ARGUMENTS = ArgumentComparison(False)
 
 
 T = TypeVar("T")
@@ -254,16 +250,19 @@ T = TypeVar("T")
 class SelectionGroups(dict[str, list[T]]):
     """Selections of the same kind, grouped by name in the order of their occurrence.
 
-    The groups with the same name in other selection groups are cached here.
+    The groups with the same name in other selection groups are cached here by the id of
+    the other selection groups, which are kept alive for the duration of the validation.
+    If there is only one group here, only the fact that the cost has been charged is
+    stored, since looking up the matching group again is cheaper than storing it.
     """
 
     __slots__ = ("overlaps",)
 
-    overlaps: RefMap[SelectionGroups[T], list[OverlappingGroup[T]]] | None
+    overlaps: dict[int, Sequence[OverlappingGroup[T]] | None]
 
     def __init__(self) -> None:
         super().__init__()
-        self.overlaps = None
+        self.overlaps = {}
 
     def add(self, name: str, selection: T) -> None:
         """Add a selection to the group with the given name."""
@@ -372,6 +371,7 @@ class RuleContext:
         "fragment_spread_info_by_key",
         "is_group_of_compatible_simple_fields",
         "is_group_of_simple_spreads",
+        "names",
         "remaining_complexity_budget",
         "reported_spread_pairs",
         "scope_by_fragment_name",
@@ -411,6 +411,10 @@ class RuleContext:
         # One scope per fragment for the definition of a fragment with parameters,
         # or for all spreads of a fragment without parameters.
         self.scope_by_fragment_name: dict[str, VariableScope] = {}
+
+        # Use the same object for equal names, so that comparing them again and again
+        # does not depend on their length.
+        self.names: dict[str, str] = {}
 
         self.remaining_complexity_budget = get_complexity_budget()
 
@@ -724,17 +728,16 @@ def collect_conflicts_within(
             conflicts.append(conflict)
 
 
-# The pair iterations are generators, because these add no frames to the call stack
-# while the pairs are checked. Callback functions would add two frames per level of
-# nested fields, so that deeply nested documents could exceed the recursion limit.
-
-
 def pairs_within(
     rule_context: RuleContext,
     groups: SelectionGroups[T],
     can_skip_group: Callable[[RuleContext, list[T]], bool],
 ) -> Iterator[tuple[str, T, T]]:
-    """Iterate over each pair of selections with the same name once."""
+    """Iterate over each pair of selections with the same name once.
+
+    This is a generator instead of a function with a callback, because it adds no frames
+    to the call stack while the pairs are checked.
+    """
     for name, selections in groups.items():
         if len(selections) < 2 or can_skip_group(rule_context, selections):
             continue
@@ -757,72 +760,75 @@ def collect_conflicts_between(
     collection with every matching field in the second. Also compare spreads of the
     same fragment unless the parent fields are mutually exclusive.
     """
-    for response_name, field1, field2 in pairs_between(
-        rule_context, first.fields, second.fields, have_only_compatible_simple_fields
-    ):
-        conflict = find_conflict(
-            validation_context,
-            rule_context,
-            parent_fields_are_mutually_exclusive,
-            response_name,
-            field1,
-            first.scope,
-            field2,
-            second.scope,
-        )
-        if conflict:
-            conflicts.append(conflict)
-
-    if not parent_fields_are_mutually_exclusive:
-        for _name, spread1, spread2 in pairs_between(
-            rule_context,
-            first.spreads_by_name,
-            second.spreads_by_name,
-            have_only_simple_spreads,
+    # These loops are written out for fields and spreads, since a generator would cost
+    # time and callback functions would add frames to the call stack for every level of
+    # nested fields.
+    scope1 = first.scope
+    scope2 = second.scope
+    if first.fields and second.fields:
+        for response_name, fields1, fields2 in get_overlapping_groups(
+            rule_context, first.fields, second.fields
         ):
-            collect_spread_conflict(
-                validation_context,
-                rule_context,
-                spread1,
-                first.scope,
-                spread2,
-                second.scope,
-            )
+            if have_only_compatible_simple_fields(rule_context, fields1, fields2):
+                # The same overlap can be visited in multiple scopes.
+                spend_complexity_budget(rule_context, 1)
+                continue
+            for field1 in fields1:
+                for field2 in fields2:
+                    conflict = find_conflict(
+                        validation_context,
+                        rule_context,
+                        parent_fields_are_mutually_exclusive,
+                        response_name,
+                        field1,
+                        scope1,
+                        field2,
+                        scope2,
+                    )
+                    if conflict:
+                        conflicts.append(conflict)
 
-
-def pairs_between(
-    rule_context: RuleContext,
-    first: SelectionGroups[T],
-    second: SelectionGroups[T],
-    can_skip_groups: Callable[[RuleContext, list[T], list[T]], bool],
-) -> Iterator[tuple[str, T, T]]:
-    """Iterate over all pairs of selections with the same name in two groups."""
-    if not first or not second:
-        return
-    for name, selections1, selections2 in get_overlapping_groups(
-        rule_context, first, second
+    if (
+        not parent_fields_are_mutually_exclusive
+        and first.spreads_by_name
+        and second.spreads_by_name
     ):
-        if can_skip_groups(rule_context, selections1, selections2):
-            # The same overlap can be visited in multiple scopes.
-            spend_complexity_budget(rule_context, 1)
-            continue
-        for selection1 in selections1:
-            for selection2 in selections2:
-                yield name, selection1, selection2
+        for _name, spreads1, spreads2 in get_overlapping_groups(
+            rule_context, first.spreads_by_name, second.spreads_by_name
+        ):
+            if have_only_simple_spreads(rule_context, spreads1, spreads2):
+                spend_complexity_budget(rule_context, 1)
+                continue
+            for spread1 in spreads1:
+                for spread2 in spreads2:
+                    collect_spread_conflict(
+                        validation_context,
+                        rule_context,
+                        spread1,
+                        scope1,
+                        spread2,
+                        scope2,
+                    )
 
 
 def get_overlapping_groups(
     rule_context: RuleContext, first: SelectionGroups[T], second: SelectionGroups[T]
-) -> list[OverlappingGroup[T]]:
+) -> Sequence[OverlappingGroup[T]]:
     """Get the groups of selections that have the same name.
 
-    The groups belong to this validation. Cache their matching names here so different
-    scopes can reuse them while comparing their own arguments.
+    The groups belong to this validation. Matching their names is charged only once, so
+    different scopes can reuse them while comparing their own arguments.
     """
     cache = first.overlaps
-    if cache is None:
-        cache = first.overlaps = RefMap()
-    cached = cache.get(second)
+    key = id(second)
+    if len(first) == 1:
+        if key not in cache:
+            spend_complexity_budget(rule_context, 1)
+            cache[key] = None
+        ((name, selections),) = first.items()
+        other = second.get(name)
+        return () if other is None else ((name, selections, other),)
+    cached = cache.get(key)
     if cached is not None:
         return cached
     overlaps: list[OverlappingGroup[T]] = []
@@ -831,7 +837,7 @@ def get_overlapping_groups(
         other = second.get(name)
         if other is not None:
             overlaps.append((name, selections, other))
-    cache[second] = overlaps
+    cache[key] = overlaps
     return overlaps
 
 
@@ -931,7 +937,7 @@ def are_compatible_simple_fields(
     if (
         not first.is_simple_leaf
         or not second.is_simple_leaf
-        or first.node.name.value != second.node.name.value
+        or first.name != second.name
     ):
         return False
     type1 = first.definition.type if first.definition else None
@@ -1015,19 +1021,12 @@ def find_conflict(
         return None
     field_info1 = get_field_info(field_details1)
     field_info2 = get_field_info(field_details2)
-    comparison = field_info1.comparisons.get(field_info2)
-    if comparison is None:
-        comparison = field_info1.comparisons[field_info2] = FieldComparison()
 
     if not are_mutually_exclusive:
         # Two aliases must refer to the same field.
-        name1 = node1.name.value
-        name2 = node2.name.value
-        # Field names do not depend on the fragment scope.
-        same_name = comparison.same_name
-        if same_name is None:
-            same_name = comparison.same_name = name1 == name2
-        if not same_name:
+        name1 = field_details1.name
+        name2 = field_details2.name
+        if name1 != name2:
             return Conflict(
                 response_name,
                 f"'{maybe_abbreviate(name1)}' and '{maybe_abbreviate(name2)}'"
@@ -1037,32 +1036,38 @@ def find_conflict(
             )
 
         # Two field calls must have the same arguments.
-        compared_arguments = comparison.arguments
-        if compared_arguments is None:
-            compared_arguments = comparison.arguments = compare_arguments(
-                rule_context, field_info1.arguments, field_info2.arguments
-            )
-        if not same_arguments(rule_context, compared_arguments, scope1, scope2):
-            reason = "they have differing arguments"
-            if compared_arguments.same_structure:
-                reason = (
-                    "their arguments use a variable from spreads of"
-                    f" '{maybe_abbreviate(scope1.definition.name.value)}'"
-                    " with different fragment arguments"
-                    if scope1 and scope2 and scope1.definition is scope2.definition
-                    else "their arguments reference variables from different scopes"
+        # If both have none, there is nothing to compare or to remember.
+        arguments1 = field_info1.arguments
+        arguments2 = field_info2.arguments
+        if arguments1 is not None or arguments2 is not None:
+            compared_arguments = field_info1.comparisons.get(field_info2)
+            if compared_arguments is None:
+                compared_arguments = field_info1.comparisons[field_info2] = (
+                    compare_arguments(rule_context, arguments1, arguments2)
                 )
-            return Conflict(response_name, reason, [node1], [node2])
+            if not same_arguments(rule_context, compared_arguments, scope1, scope2):
+                reason = "they have differing arguments"
+                if compared_arguments.same_structure:
+                    reason = (
+                        "their arguments use a variable from spreads of"
+                        f" '{maybe_abbreviate(scope1.definition.name.value)}'"
+                        " with different fragment arguments"
+                        if scope1 and scope2 and scope1.definition is scope2.definition
+                        else "their arguments reference variables from different scopes"
+                    )
+                return Conflict(response_name, reason, [node1], [node2])
 
     if stream_directive1 or stream_directive2:
         reason = "they have overlapping stream directives"
         if stream_directive1 and stream_directive2:
-            compared_arguments = comparison.stream_arguments
+            compared_arguments = field_info1.stream_comparisons.get(field_info2)
             if compared_arguments is None:
-                compared_arguments = comparison.stream_arguments = compare_arguments(
-                    rule_context,
-                    field_info1.stream_arguments,
-                    field_info2.stream_arguments,
+                compared_arguments = field_info1.stream_comparisons[field_info2] = (
+                    compare_arguments(
+                        rule_context,
+                        field_info1.stream_arguments,
+                        field_info2.stream_arguments,
+                    )
                 )
             if same_arguments(rule_context, compared_arguments, scope1, scope2):
                 # This was allowed in previous alpha versions of GraphQL.js.
@@ -1141,25 +1146,27 @@ def compare_arguments(
     Retain only values containing variables, whose meaning can differ between fragment
     scopes.
     """
-    values_with_variables: list[ValueInfo] = []
     if args1 is None:
-        return ArgumentComparison(args2 is None, values_with_variables)
+        return SAME_ARGUMENTS if args2 is None else DIFFERENT_ARGUMENTS
     if args2 is None or len(args1) != len(args2):
-        return ArgumentComparison(False, values_with_variables)
+        return DIFFERENT_ARGUMENTS
+    values_with_variables: list[ValueInfo] = []
     for arg1, arg2 in zip(args1, args2, strict=True):
         # A prepared argument list can participate in many selection-pair comparisons.
         spend_complexity_budget(rule_context, 1)
         if arg1.name.value != arg2.name.value:
-            return ArgumentComparison(False, values_with_variables)
+            return DIFFERENT_ARGUMENTS
         value_info1 = get_value_info(rule_context, arg1.value)
         if (
             value_info1.comparison_key
             != get_value_info(rule_context, arg2.value).comparison_key
         ):
-            return ArgumentComparison(False, values_with_variables)
+            return DIFFERENT_ARGUMENTS
         if value_info1.variables:
             values_with_variables.append(value_info1)
-    return ArgumentComparison(True, values_with_variables)
+    if values_with_variables:
+        return ArgumentComparison(True, values_with_variables)
+    return SAME_ARGUMENTS
 
 
 def same_arguments(
@@ -1332,7 +1339,11 @@ def collect_fields(
     if collect_fields_result is None:
         collect_fields_result = CollectFieldsResult()
         collect_fields_impl(
-            validation_context, parent_type, selection_set, collect_fields_result
+            validation_context,
+            rule_context,
+            parent_type,
+            selection_set,
+            collect_fields_result,
         )
         by_selection_set[selection_set] = collect_fields_result
     return collect_fields_result
@@ -1358,19 +1369,25 @@ def collect_fragment_selections(
 
 def collect_fields_impl(
     validation_context: ValidationContext,
+    rule_context: RuleContext,
     parent_type: GraphQLNamedType | None,
     selection_set: SelectionSetNode,
     result: CollectFieldsResult,
 ) -> None:
+    names = rule_context.names
     for selection in selection_set.selections:
         if isinstance(selection, FieldNode):
             field_name = selection.name.value
+            field_name = names.setdefault(field_name, field_name)
             field_def = (
                 validation_context.schema.get_field(parent_type, field_name)
                 if is_composite_type(parent_type)
                 else None
             )
-            response_name = selection.alias.value if selection.alias else field_name
+            response_name = field_name
+            if selection.alias:
+                response_name = selection.alias.value
+                response_name = names.setdefault(response_name, response_name)
             directives = selection.directives
             stream_directive = (
                 next(
@@ -1389,6 +1406,7 @@ def collect_fields_impl(
                 FieldDetails(
                     parent_type,
                     selection,
+                    field_name,
                     field_def,
                     not selection.arguments
                     and not selection.selection_set
@@ -1404,6 +1422,7 @@ def collect_fields_impl(
             ):
                 continue
             name = selection.name.value
+            name = names.setdefault(name, name)
             signature = validation_context.get_fragment_signature_by_name()(name)
             if signature:
                 spread = FragmentSpread(
@@ -1420,6 +1439,7 @@ def collect_fields_impl(
             )
             collect_fields_impl(
                 validation_context,
+                rule_context,
                 inline_fragment_type,
                 selection.selection_set,
                 result,

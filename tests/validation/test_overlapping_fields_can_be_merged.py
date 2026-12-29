@@ -3357,6 +3357,29 @@ second line\"\"\"
                         {"message": "Validation aborted."}
                     ]
 
+        def matches_the_names_of_two_selection_sets_only_once_across_scopes():
+            schema = build_schema("type Query { a: Int b: Int c: Int }")
+            rules = [OverlappingFieldsCanBeMergedRule]
+            for names in ("a", "a b", "a b c"):
+                # F has a different variable scope in each query.
+                document = parse(
+                    f"""
+                    query First {{ ...F(x: 1) ...G }}
+                    query Second {{ ...F(x: 2) ...G }}
+                    fragment F($x: Int) on Query {{ {names} }}
+                    fragment G on Query {{ {names} }}
+                    """,
+                    experimental_fragment_arguments=True,
+                )
+                # one unit for matching each name, and one per scope for skipping it
+                cost = 12 + 3 * len(names.split())
+                with budget_of(cost):
+                    assert validate(schema, document, rules) == []
+                with budget_of(cost - 1):
+                    assert validate(schema, document, rules) == [
+                        {"message": "Validation aborted."}
+                    ]
+
         def spends_nothing_for_identical_return_types():
             schema = build_schema("type Query { wrapped: [[Int!]!]!, named: Int }")
             rules = [OverlappingFieldsCanBeMergedRule]
