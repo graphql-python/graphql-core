@@ -64,6 +64,7 @@ class FieldDetails(NamedTuple):
     node: FieldNode
     defer_usage: DeferUsage | None
     fragment_variable_values: FragmentVariableValues | None = None
+    """Variables in scope for this field's arguments and directives."""
 
 
 class FragmentDetails(NamedTuple):

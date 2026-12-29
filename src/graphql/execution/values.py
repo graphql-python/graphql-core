@@ -80,9 +80,8 @@ class VariableValues(NamedTuple):
     Coerced variable values prepared for execution.
 
     The ``coerced`` dict contains runtime values keyed by variable name. The
-    ``sources`` dict records whether each value came from request input, an
-    operation default, or a fragment-variable default so utilities can preserve
-    defaults when replacing variables in literals.
+    ``sources`` dict records each operation variable's signature and any supplied
+    input so utilities can preserve defaults when replacing variables in literals.
     """
 
     sources: dict[str, VariableValueSource]
@@ -93,18 +92,42 @@ class VariableValues(NamedTuple):
 
 
 class FragmentVariableValueSource(NamedTuple):
-    """A fragment variable signature with the source value from its spread."""
+    """A fragment variable signature with the source value from its spread.
+
+    The :func:`~graphql.utilities.replace_variables` function uses the original spread
+    argument to substitute a fragment variable inside a custom scalar literal.
+    """
 
     signature: GraphQLVariableSignature
+    """Supplies the default literal when ``value`` is ``Undefined``."""
     value: Any = Undefined
+    """The spread argument as written, including explicit ``null``.
+
+    This is ``Undefined`` when the argument was omitted or the variable it names
+    has no value.
+    """
     fragment_variable_values: FragmentVariableValues | None = None
+    """The variables of the caller.
+
+    If a fragment spreads ``...Inner(id: $outerId)``, the supplied arguments share this
+    reference to the caller's variables. To replace ``$id`` in
+    ``search(filter: { id: $id })`` inside ``Inner``,
+    :func:`~graphql.utilities.replace_variables` looks up ``$outerId`` in the caller's
+    scope.
+    """
 
 
 class FragmentVariableValues(NamedTuple):
-    """The coerced values of fragment variables and their original sources."""
+    """The variables bound by a single fragment spread."""
 
     sources: dict[str, FragmentVariableValueSource]
+    """One entry per declaration.
+
+    So even a fragment variable with no value shadows an operation variable of the
+    same name.
+    """
     coerced: dict[str, Any]
+    """Runtime values used to coerce arguments, including fragment defaults."""
 
 
 VariableValuesOrErrors: TypeAlias = list[GraphQLError] | VariableValues
