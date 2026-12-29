@@ -552,9 +552,12 @@ class ValidationContext(ASTValidationContext):
         >>> [usage.node.name.value for usage in usages]
         ['prefix']
         """
+        get_variable_usages = self.get_variable_usages
+        if not self.get_fragment_spreads(operation.selection_set):
+            return get_variable_usages(operation)
+
         usages = self._recursive_variable_usages.get(operation)
         if usages is None:
-            get_variable_usages = self.get_variable_usages
             fragments = self.get_recursively_referenced_fragments(operation)
             fragment_usages = self._fragment_variable_usages.get(fragments)
             spend_fragment_work = self.spend_fragment_work
@@ -568,7 +571,9 @@ class ValidationContext(ASTValidationContext):
                     extend_usages(local_usages)
                 self._fragment_variable_usages[fragments] = fragment_usages
             spend_fragment_work(fragment_usages)
-            usages = [*get_variable_usages(operation), *fragment_usages]
+            usages = get_variable_usages(operation)
+            if fragment_usages:
+                usages = [*usages, *fragment_usages] if usages else fragment_usages
             self._recursive_variable_usages[operation] = usages
         return usages
 
