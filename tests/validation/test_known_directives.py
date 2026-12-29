@@ -1,7 +1,11 @@
 from functools import partial
+from typing import Any, Dict, List, Optional
 
+from graphql.language import parse
+from graphql.type import GraphQLSchema
 from graphql.utilities import build_schema
 from graphql.validation import KnownDirectivesRule
+from graphql.validation.validate import validate_sdl
 
 from .harness import assert_validation_errors, assert_sdl_validation_errors
 
@@ -44,6 +48,15 @@ assert_valid = partial(assert_errors, errors=[])
 assert_sdl_errors = partial(assert_sdl_validation_errors, KnownDirectivesRule)
 
 assert_sdl_valid = partial(assert_sdl_errors, errors=[])
+
+
+def assert_experimental_sdl_errors(
+    sdl_str: str,
+    errors: List[Dict[str, Any]],
+    schema: Optional[GraphQLSchema] = None,
+) -> None:
+    doc = parse(sdl_str, experimental_directives_on_directive_definitions=True)
+    assert validate_sdl(doc, schema, [KnownDirectivesRule]) == errors
 
 
 def describe_known_directives():
@@ -292,6 +305,34 @@ def describe_known_directives():
                 """,
                 [{"message": "Unknown directive '@unknown'.", "locations": [(2, 35)]}],
                 schema,
+            )
+
+        def extends_a_directive_defined_later_in_the_document():
+            assert_experimental_sdl_errors(
+                """
+                extend directive @test @deprecated
+                directive @test on FIELD
+                """,
+                [],
+            )
+
+        def extends_a_directive_defined_in_the_schema():
+            assert_experimental_sdl_errors(
+                "extend directive @test @deprecated",
+                [],
+                build_schema("directive @test on FIELD"),
+            )
+
+        def rejects_an_extension_of_an_unknown_directive():
+            assert_experimental_sdl_errors(
+                "extend directive @missing @deprecated",
+                [
+                    {
+                        "message": "Cannot extend directive '@missing'"
+                        " because it is not defined.",
+                        "locations": [(1, 19)],
+                    }
+                ],
             )
 
         def with_well_placed_directives():
