@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from asyncio import CancelledError, Event, Future, ensure_future, sleep
+from asyncio import CancelledError, Event, Future, ensure_future, sleep, wait_for
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -136,6 +136,61 @@ async def collect_work_run(work: Work) -> tuple[Any, Any, list[Any]]:
 
 
 def describe_work_queue():
+    async def cancels_sibling_tasks_and_streams_when_a_new_task_closes_the_queue():
+        group = Group()
+        stream = Stream(FakeStreamQueue())
+
+        async def never() -> Any:
+            await Event().wait()
+
+        def close() -> Any:
+            # must be done in another task, since this one will be cancelled
+            closing.append(ensure_future(work_queue.cancel()))
+            return never()
+
+        closing: list[Future[None]] = []
+
+        abort_spy = Spy(lambda _reason: None)
+        sibling = WorkTask([group], Computation(never, abort_spy))
+        sibling.computation.prime()
+        child = make_task([group], close)
+        parent = make_task(
+            [group], "parent", Work(tasks=[child, sibling], streams=[stream])
+        )
+        work_queue = WorkQueue(Work(groups=[group], tasks=[parent]))
+
+        with pytest.raises(StopAsyncIteration):
+            await wait_for(anext(work_queue.events()), 1)
+        await wait_for(closing[0], 1)
+        assert abort_spy.call_count == 1
+        assert isinstance(stream.queue, FakeStreamQueue)
+        assert stream.queue.aborted_with == [None]
+
+    async def closes_a_sibling_stream_when_a_newly_released_group_cancels():
+        root = Group(name="root")
+        group = Group(root)
+        stream = Stream(FakeStreamQueue(never_stops=True))
+
+        def close() -> Any:
+            closing.append(ensure_future(work_queue.cancel()))
+            return Event().wait()
+
+        closing: list[Future[None]] = []
+
+        child = make_task([group], close)
+        parent = make_task(
+            [root], "parent", Work(groups=[group], tasks=[child], streams=[stream])
+        )
+        work_queue = WorkQueue(Work(groups=[root], tasks=[parent]))
+        events = work_queue.events()
+
+        await wait_for(anext(events), 1)
+        with pytest.raises(StopAsyncIteration):
+            await wait_for(anext(events), 1)
+        await wait_for(closing[0], 1)
+        assert isinstance(stream.queue, FakeStreamQueue)
+        assert stream.queue.aborted_with == [None]
+
     async def runs_parent_and_child_groups_sequentially():
         root = Group(name="root")
         child = Group(root, name="child")
