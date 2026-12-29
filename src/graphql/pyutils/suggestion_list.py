@@ -7,7 +7,11 @@ from functools import cmp_to_key
 from typing import TYPE_CHECKING
 
 from .natural_compare import natural_comparison_key
-from .suggestion_budget import SuggestionBudget, with_suggestion_budget
+from .suggestion_budget import (
+    SuggestionBudget,
+    current_suggestion_budget,
+    with_suggestion_budget,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -27,10 +31,11 @@ def suggestion_list(
     Given an invalid input string and list of valid options, returns a filtered list
     of valid options sorted based on their similarity with the input.
 
-    The list is empty if the given budget runs out before it is complete.
+    The list is empty if the given budget runs out before it is complete. If no budget
+    is given, but the coercion of a custom enum type is running, its budget is used.
     """
     if budget is None:
-        budget = SuggestionBudget()
+        budget = current_suggestion_budget.get() or SuggestionBudget()
     return with_suggestion_budget(
         budget, lambda: ranked_suggestions(input_, options, budget)
     )

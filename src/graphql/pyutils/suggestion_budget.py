@@ -68,8 +68,9 @@ class SuggestionBudget:
 NO_SUGGESTIONS = SuggestionBudget(0)
 
 # The budget of the running coercion. It is only set while an overridden coercion method
-# of a custom enum type is called, which may not support the budget as a parameter, and
-# only used by the original methods when they are called without a budget from there.
+# of a custom enum type is called, which may not support the budget as a parameter. It
+# is used by the original methods and by ``suggestion_list()`` when they are called
+# without a budget from there.
 current_suggestion_budget: ContextVar[SuggestionBudget | None] = ContextVar(
     "current_suggestion_budget", default=None
 )

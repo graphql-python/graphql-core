@@ -14,7 +14,13 @@ from graphql import graphql_sync
 from graphql.error import GraphQLError
 from graphql.execution import execute_sync
 from graphql.language import EnumValueNode, StringValueNode, parse, parse_value
-from graphql.pyutils import SuggestionBudget, Undefined, suggestion_budget
+from graphql.pyutils import (
+    SuggestionBudget,
+    Undefined,
+    did_you_mean,
+    suggestion_budget,
+    suggestion_list,
+)
 from graphql.pyutils.suggestion_budget import current_suggestion_budget
 from graphql.type import (
     GraphQLArgument,
@@ -241,6 +247,27 @@ def describe_custom_enum_types():
                 assert coerce_input_value(["RED", value], GraphQLList(item_type)) == (
                     Undefined if item is Undefined else [1, item]
                 )
+
+    def share_the_budget_when_computing_their_own_suggestions(spent):
+        class EnumWithOwnSuggestions(GraphQLEnumType):
+            def coerce_input_value(self, input_value):  # type: ignore[override]
+                if input_value not in self.values:
+                    names = suggestion_list(input_value, self.values)
+                    raise GraphQLError(f"Unknown {input_value}.{did_you_mean(names)}")
+                return self.values[input_value].value
+
+        schema = build_enum_schema(EnumWithOwnSuggestions)
+        result = graphql_sync(
+            schema,
+            "query ($a: [Color]) { f(colors: $a) }",
+            variable_values={"a": ["REDD", "RED", "REDD", "REDD"]},
+        )
+        assert hints(result.errors) == [True, False, False]
+        assert 0 < sum(spent) <= 80
+
+        # Every call has its own budget when no coercion is running.
+        for _ in range(2):
+            assert suggestion_list("REDD", ["RED", "BLUE"]) == ["RED"]
 
     def support_methods_replaced_on_an_instance():
         color = GraphQLEnumType("Color", {"RED": 1})
