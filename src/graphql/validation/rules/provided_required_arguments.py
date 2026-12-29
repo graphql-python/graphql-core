@@ -18,7 +18,7 @@ from ...language import (
     VisitorAction,
     print_ast,
 )
-from ...pyutils import RefMap, inspect
+from ...pyutils import RefMap
 from ...type import (
     GraphQLArgument,
     get_named_type,
@@ -27,7 +27,6 @@ from ...type import (
     is_type,
     specified_directives,
 )
-from ...utilities import type_from_ast
 from . import ASTValidationRule, SDLValidationContext, ValidationContext
 
 if TYPE_CHECKING:
@@ -186,11 +185,11 @@ class ProvidedRequiredArgumentsRule(ProvidedRequiredArgumentsOnDirectivesRule):
         provided_args = {arg.name.value for arg in spread_node.arguments or ()}
         for var_name, variable_definition in required_args:
             if var_name not in provided_args:
-                arg_type = type_from_ast(self.context.schema, variable_definition.type)
+                arg_type_str = print_ast(variable_definition.type)
                 self.report_error(
                     GraphQLError(
                         f"Fragment '{spread_node.name.value}' argument"
-                        f" '{var_name}' of type '{inspect(arg_type)}' is required,"
+                        f" '{var_name}' of type '{arg_type_str}' is required,"
                         " but it was not provided.",
                         spread_node,
                     )

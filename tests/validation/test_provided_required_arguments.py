@@ -98,6 +98,26 @@ def describe_validate_provided_required_arguments():
                 ],
             )
 
+        def reports_the_declared_type_even_when_it_is_unknown():
+            assert_errors(
+                """
+                {
+                  ...F
+                }
+                fragment F($items: [Missing!]!) on Query {
+                  foo
+                }
+                """,
+                [
+                    {
+                        "message": "Fragment 'F' argument 'items'"
+                        " of type '[Missing!]!' is required,"
+                        " but it was not provided.",
+                        "locations": [(3, 19)],
+                    }
+                ],
+            )
+
         def supplies_required_variables():
             assert_valid(
                 """
