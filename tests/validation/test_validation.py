@@ -19,6 +19,7 @@ from graphql.validation import (
     KnownTypeNamesRule,
     NoFragmentCyclesRule,
     NoUndefinedVariablesRule,
+    NoUnusedFragmentsRule,
     NoUnusedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
     ValidationRule,
@@ -393,6 +394,82 @@ def describe_validate_limits_fragment_work():
         rules = [with_remaining_fragment_work(0), *specified_rules]
         assert validate(test_schema, doc, rules) == []
 
+    def skips_a_second_walk_when_one_operation_reaches_every_fragment():
+        doc = parse(
+            """
+            query Q($v: Boolean!) { ...Card @include(if: $v) }
+            fragment Card on QueryRoot { ...Name }
+            fragment Name on QueryRoot { __typename }
+            """
+        )
+
+        class UnusedFragmentsRule(NoUnusedFragmentsRule):
+            def leave_document(self, *args):
+                def get_fragment(name):  # pragma: no cover
+                    msg = f"Already looked up fragment '{name}'."
+                    raise RuntimeError(msg)
+
+                self.context.get_fragment = get_fragment  # type: ignore
+                super().leave_document(*args)
+
+        rules = [NoUnusedVariablesRule, UnusedFragmentsRule]
+        assert validate(test_schema, doc, rules) == []
+
+    def finds_unused_fragments_across_disjoint_operations():
+        doc = parse(
+            """
+            query First { ...A }
+            query Plain { __typename }
+            query Second { ...B }
+            fragment A on QueryRoot { ...Name }
+            fragment B on QueryRoot { ...Age }
+            fragment Name on QueryRoot { __typename }
+            fragment Age on QueryRoot { __typename }
+            fragment Unused on QueryRoot { __typename }
+            """
+        )
+        rules = [with_remaining_fragment_work(0), *specified_rules]
+        assert validate(test_schema, doc, rules) == [
+            {"message": "Fragment 'Unused' is never used.", "locations": [(9, 13)]}
+        ]
+
+    def checks_unused_fragments_independently_of_variable_checks():
+        doc = parse(
+            """
+            query First { ...Card }
+            query Second($v: Boolean!) { ...Name @include(if: $v) }
+            fragment Card on QueryRoot { ...Name ...Age }
+            fragment Name on QueryRoot { ...Details }
+            fragment Details on QueryRoot { __typename }
+            fragment Age on QueryRoot { __typename }
+            """
+        )
+        rules = [
+            with_remaining_fragment_work(0),
+            NoUnusedVariablesRule,
+            NoUnusedFragmentsRule,
+        ]
+        assert validate(test_schema, doc, rules) == []
+
+    def charges_once_per_distinct_name_when_revisiting_a_fragment():
+        doc = parse(
+            """
+            query First { ...Card }
+            query Second { ...Card ...Other }
+            fragment Card on QueryRoot { ...Name ...Name ...Age }
+            fragment Age on QueryRoot { __typename }
+            fragment Name on QueryRoot { __typename }
+            fragment Other on QueryRoot { __typename }
+            """
+        )
+
+        def check(units):
+            rules = [with_remaining_fragment_work(units), *specified_rules]
+            return validate(test_schema, doc, rules)
+
+        assert check(2) == []
+        assert check(1) == [{"message": "Validation aborted."}]
+
     def skips_variable_usage_checks_that_require_a_definition():
         doc = parse(
             """
@@ -449,7 +526,7 @@ def describe_validate_limits_fragment_work():
         assert validate(schema, _document(10, 10)) == []
 
     def aborts_validation_when_the_fragment_work_is_exhausted(monkeypatch):
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 100)
+        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 50)
         errors = validate(schema, _document(10, 10))
         assert len(errors) == 1
         error = errors[0]
@@ -461,7 +538,7 @@ def describe_validate_limits_fragment_work():
 
     def reads_the_budget_when_the_validation_starts(monkeypatch):
         document = _document(10, 10)
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 100)
+        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 50)
         assert len(validate(schema, document)) == 1
         monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 10_000)
         assert validate(schema, document) == []

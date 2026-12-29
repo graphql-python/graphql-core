@@ -154,6 +154,7 @@ class ASTValidationContext:
     _fragments: dict[str, FragmentDefinitionNode] | None
     _fragment_graph: FragmentGraph | None
     _fragment_spreads: RefMap[SelectionSetNode, list[FragmentSpreadNode]]
+    _direct_fragment_names: RefMap[list[FragmentSpreadNode], list[str]]
     _recursively_referenced_fragments: dict[
         frozenset[str], list[FragmentDefinitionNode]
     ]
@@ -169,6 +170,7 @@ class ASTValidationContext:
         self._fragments = None
         self._fragment_graph = None
         self._fragment_spreads = RefMap()
+        self._direct_fragment_names = RefMap()
         self._recursively_referenced_fragments = {}
 
     @property
@@ -297,14 +299,16 @@ class ASTValidationContext:
         >>> [fragment.name.value for fragment in fragments]
         ['A', 'B']
         """
-        return self.get_recursively_referenced_fragments_for_operations([operation])
+        spreads = self.get_fragment_spreads(operation.selection_set)
+        return self._get_referenced_fragments(self._get_direct_fragment_names(spreads))
 
     def get_recursively_referenced_fragments_for_operations(
-        self, operations: Collection[OperationDefinitionNode]
+        self, operations: Collection[OperationDefinitionNode] | None = None
     ) -> list[FragmentDefinitionNode]:
         """Get all fragments referenced by the operations, directly or indirectly.
 
-        :param operations: The operation definitions to inspect.
+        :param operations: The operation definitions to inspect. Defaults to all
+            operations in the document.
         :returns: The fragment definitions reachable from any of the operations.
 
         >>> from graphql import parse
@@ -323,39 +327,20 @@ class ASTValidationContext:
         >>> sorted(fragment.name.value for fragment in fragments)
         ['A', 'B']
         """
-        get_fragment_spreads = self.get_fragment_spreads
-        # keep the names in the order in which they are spread
-        fragment_names = list(
-            dict.fromkeys(
-                spread.name.value
-                for operation in operations
-                for spread in get_fragment_spreads(operation.selection_set)
-            )
+        definitions = self.document.definitions if operations is None else operations
+        # Use a dictionary to keep the names in the order in which they are spread.
+        fragment_names: dict[str, None] = {}
+        for node in definitions:
+            if isinstance(node, OperationDefinitionNode):
+                spreads = self.get_fragment_spreads(node.selection_set)
+                fragment_names.update(
+                    dict.fromkeys(self._get_direct_fragment_names(spreads))
+                )
+        # The whole document needs only one walk. Selected operations can revisit
+        # the same fragments in different groups.
+        return self._get_referenced_fragments(
+            fragment_names, spend_work=operations is not None
         )
-        key = frozenset(fragment_names)
-        fragments = self._recursively_referenced_fragments.get(key)
-        if fragments is None:
-            fragments = []
-            append_fragment = fragments.append
-            spend_fragment_work = self.spend_fragment_work
-            spend_fragment_work(fragment_names)
-            collected_names = set(fragment_names)
-            add_name = collected_names.add
-            # the list grows while it is iterated, like a set in JavaScript
-            append_name = fragment_names.append
-            get_fragment = self.get_fragment
-            for frag_name in fragment_names:
-                if fragment := get_fragment(frag_name):
-                    append_fragment(fragment)
-                    spreads = get_fragment_spreads(fragment.selection_set)
-                    spend_fragment_work(spreads)
-                    for spread in spreads:
-                        spread_name = spread.name.value
-                        if spread_name not in collected_names:
-                            add_name(spread_name)
-                            append_name(spread_name)
-            self._recursively_referenced_fragments[key] = fragments
-        return fragments
 
     def spend_fragment_work(self, items: Collection[Any]) -> None:
         """Spend work on shared fragments and abort validation when exhausted.
@@ -380,6 +365,47 @@ class ASTValidationContext:
 
             msg = "Validation aborted."
             raise ValidationAbortedError(msg)
+
+    def _get_direct_fragment_names(
+        self, spreads: list[FragmentSpreadNode]
+    ) -> list[str]:
+        """Get the distinct names in the given list of fragment spreads.
+
+        Reachability only depends on distinct names. The check for unused fragments and
+        operations that share fragments can reuse them.
+        """
+        names = self._direct_fragment_names.get(spreads)
+        if names is None:
+            names = list(dict.fromkeys(spread.name.value for spread in spreads))
+            self._direct_fragment_names[spreads] = names
+        return names
+
+    def _get_referenced_fragments(
+        self, fragment_names: Collection[str], spend_work: bool = True
+    ) -> list[FragmentDefinitionNode]:
+        """Get all fragments that can be reached from the given fragment names."""
+        key = frozenset(fragment_names)
+        fragments = self._recursively_referenced_fragments.get(key)
+        if fragments is None:
+            fragments = []
+            collected_names = set(key)
+            # the list grows while it is iterated, like a set in JavaScript
+            names_to_visit = list(fragment_names)
+            for name in names_to_visit:
+                fragment = self.get_fragment(name)
+                if not fragment:
+                    continue
+                fragments.append(fragment)
+                spreads = self.get_fragment_spreads(fragment.selection_set)
+                direct_names = self._get_direct_fragment_names(spreads)
+                if spend_work:
+                    self.spend_fragment_work(direct_names)
+                for direct_name in direct_names:
+                    if direct_name not in collected_names:
+                        collected_names.add(direct_name)
+                        names_to_visit.append(direct_name)
+            self._recursively_referenced_fragments[key] = fragments
+        return fragments
 
 
 class SDLValidationContext(ASTValidationContext):
