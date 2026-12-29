@@ -52,17 +52,10 @@ def located_error(
     if isinstance(original_error, GraphQLError) and original_error.path is not None:
         return original_error
     message = get_error_message(original_error)
-    try:
-        # noinspection PyUnresolvedReferences
-        source = original_error.source  # type: ignore
-        if not is_source(source):
-            source = Source(source) if isinstance(source, str) else None
-    except AttributeError:
-        source = None
     return GraphQLError(
         message,
         limit_error_nodes(get_error_nodes(original_error) or nodes),
-        source,
+        get_error_source(original_error),
         get_error_positions(original_error),
         path,
         original_error,
@@ -96,18 +89,39 @@ def get_error_nodes(error: Exception) -> Any:
     return None
 
 
+def get_error_source(error: Exception) -> Optional[Source]:
+    """Get the source of an arbitrary exception if it is a source or a string.
+
+    Exceptions of an application can have a different attribute with this name.
+    """
+    # noinspection PyBroadException
+    try:
+        source = getattr(error, "source", None)
+        if is_source(source):
+            return source
+        if isinstance(source, str):
+            return Source(source)
+    except Exception:
+        pass  # the attribute cannot be read
+    return None
+
+
 def get_error_positions(error: Exception) -> Any:
     """Get the positions of an arbitrary exception, limited to the maximum number.
 
     Exceptions of an application can have a different attribute with this name.
     """
-    positions = getattr(error, "positions", None)
-    if positions is None or isinstance(error, GraphQLError):
-        return limit_error_nodes(positions)
-    if isinstance(positions, (Collection, Iterator)):
-        positions = [*islice(positions, MAX_ERROR_NODES)]
-        if all(isinstance(position, int) for position in positions):
-            return positions
+    # noinspection PyBroadException
+    try:
+        positions = getattr(error, "positions", None)
+        if positions is None or isinstance(error, GraphQLError):
+            return limit_error_nodes(positions)
+        if isinstance(positions, (Collection, Iterator)):
+            positions = [*islice(positions, MAX_ERROR_NODES)]
+            if all(isinstance(position, int) for position in positions):
+                return positions
+    except Exception:
+        pass  # the attribute cannot be read
     return None
 
 
