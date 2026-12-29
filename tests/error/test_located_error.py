@@ -62,6 +62,11 @@ def describe_located_error():
 
         e = located_error(Exception("failed"), nodes[:10], ["f"])
         assert e.nodes == [*nodes[:10]]
+        # Other collections and single nodes are supported as well.
+        e = located_error(Exception("failed"), dict(enumerate(nodes)).values(), ["f"])
+        assert e.nodes == [*nodes[:10]]
+        e = located_error(Exception("failed"), nodes[0], ["f"])
+        assert e.nodes == [nodes[0]]
         # An error that is already located is not changed.
         e = GraphQLError("failed", nodes, path=["f"])
         assert located_error(e, None, ["g"]) is e

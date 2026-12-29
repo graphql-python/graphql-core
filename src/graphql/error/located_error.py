@@ -85,6 +85,10 @@ def located_error(
 
 def limit_error_nodes(nodes: Any) -> Any:
     """Limit the given nodes or positions of an error to the maximum number."""
+    if nodes is None or (
+        isinstance(nodes, (list, tuple)) and len(nodes) <= MAX_ERROR_NODES
+    ):
+        return nodes  # this is the common case, check it cheaply first
     if isinstance(nodes, Collection) and len(nodes) > MAX_ERROR_NODES:
         return [*islice(nodes, MAX_ERROR_NODES)]
     return nodes
