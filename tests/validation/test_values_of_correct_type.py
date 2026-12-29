@@ -1,8 +1,10 @@
 from functools import partial
 
+from graphql.error import GraphQLError
 from graphql.pyutils import Undefined, inspect
 from graphql.type import (
     GraphQLArgument,
+    GraphQLEnumType,
     GraphQLField,
     GraphQLObjectType,
     GraphQLSchema,
@@ -1327,3 +1329,21 @@ def describe_validate_values_of_correct_type():
                     },
                 ],
             )
+
+    def supports_custom_enum_types_with_fewer_parameters():
+        class CustomEnumType(GraphQLEnumType):
+            def parse_literal(  # type: ignore[override]
+                self, value_node, _variables=None, _hide_suggestions=False
+            ):
+                raise GraphQLError("Custom error", value_node)
+
+        color = CustomEnumType("Color", {"RED": 1})
+        query = GraphQLObjectType(
+            "Query",
+            {"field": GraphQLField(GraphQLString, {"arg": GraphQLArgument(color)})},
+        )
+        assert_errors(
+            "{ field(arg: RED) }",
+            [{"message": "Custom error", "locations": [(1, 14)]}],
+            schema=GraphQLSchema(query),
+        )

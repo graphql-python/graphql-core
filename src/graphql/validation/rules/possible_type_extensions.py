@@ -2,6 +2,7 @@
 
 import re
 from functools import partial
+from itertools import chain
 from typing import Any, Optional
 
 from ...error import GraphQLError
@@ -78,10 +79,11 @@ class PossibleTypeExtensionsRule(SDLValidationRule):
                     )
                 )
         else:
-            all_type_names = list(self.defined_types)
-            if self.schema:
-                all_type_names.extend(self.schema.type_map)
-            suggested_types = suggestion_list(type_name, all_type_names)
+            suggested_types = suggestion_list(
+                type_name,
+                chain(self.defined_types, schema.type_map if schema else ()),
+                self.context.suggestion_budget,
+            )
             self.report_error(
                 GraphQLError(
                     f"Cannot extend type '{type_name}' because it is not defined."

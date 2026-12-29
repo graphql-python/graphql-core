@@ -1,6 +1,6 @@
 """Value literals of correct type rule"""
 
-from typing import cast, Any, Mapping
+from typing import cast, Any, Callable, Mapping
 
 from ...error import GraphQLError
 from ...language import (
@@ -18,7 +18,7 @@ from ...language import (
     SKIP,
 )
 from ...language.printer import print_for_error
-from ...pyutils import did_you_mean, suggestion_list, Undefined
+from ...pyutils import Undefined
 from ...type import (
     GraphQLInputObjectType,
     GraphQLScalarType,
@@ -31,6 +31,8 @@ from ...type import (
     is_non_null_type,
     is_required_input_field,
 )
+from ...type.definition import supports_suggestion_options
+from ...utilities.suggest_input_field import suggest_input_field
 from . import ValidationContext, ValidationRule
 
 __all__ = ["ValuesOfCorrectTypeRule"]
@@ -107,16 +109,16 @@ class ValuesOfCorrectTypeRule(ValidationRule):
         field_type = self.context.get_input_type()
         if not field_type and is_input_object_type(parent_type):
             parent_type = cast(GraphQLInputObjectType, parent_type)
-            suggestions = (
-                []
-                if self.context.hide_suggestions
-                else suggestion_list(node.name.value, list(parent_type.fields))
+            suggestion = suggest_input_field(
+                parent_type.fields,
+                node.name.value,
+                self.context.hide_suggestions,
+                self.context.suggestion_budget,
             )
             self.report_error(
                 GraphQLError(
                     f"Field '{node.name.value}'"
-                    f" is not defined by type '{parent_type.name}'."
-                    + did_you_mean(suggestions),
+                    f" is not defined by type '{parent_type.name}'." + suggestion,
                     node,
                 )
             )
@@ -206,15 +208,18 @@ class ValuesOfCorrectTypeRule(ValidationRule):
         # throw or return an invalid value to indicate failure.
         type_ = cast(GraphQLScalarType, type_)
         try:
+            hide_suggestions = self.context.hide_suggestions
+            parse_literal: Callable[..., Any] = type_.parse_literal
             # Note: only enum types accept `hide_suggestions`, since scalar
             # `parse_literal` functions are user-provided with a fixed signature.
-            parse_result = (
-                type_.parse_literal(  # type: ignore
-                    node, None, self.context.hide_suggestions
+            if supports_suggestion_options(parse_literal):
+                parse_result = parse_literal(
+                    node, None, hide_suggestions, self.context.suggestion_budget
                 )
-                if is_enum_type(type_)
-                else type_.parse_literal(node)
-            )
+            elif is_enum_type(type_):
+                parse_result = parse_literal(node, None, hide_suggestions)
+            else:
+                parse_result = parse_literal(node)
             if parse_result is Undefined:
                 self.report_error(
                     GraphQLError(

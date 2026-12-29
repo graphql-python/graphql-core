@@ -4,7 +4,7 @@ from typing import Any, List, NamedTuple, Union
 from pytest import raises
 
 from graphql.error import GraphQLError
-from graphql.pyutils import Undefined
+from graphql.pyutils import SuggestionBudget, Undefined
 from graphql.type import (
     GraphQLEnumType,
     GraphQLFloat,
@@ -17,6 +17,7 @@ from graphql.type import (
     GraphQLScalarType,
 )
 from graphql.utilities import coerce_input_value
+from graphql.utilities.coerce_input_value import coerce_input_value_impl
 
 
 class CoercedValueError(NamedTuple):
@@ -111,6 +112,33 @@ def describe_coerce_input_value():
             ]
 
     def describe_for_graphql_enum():
+        def shares_a_suggestion_allowance_across_enum_list_items():
+            color = GraphQLEnumType("Color", {"RED": None})
+            messages: List[str] = []
+            coerce_input_value_impl(
+                ["red", "red"],
+                GraphQLList(color),
+                lambda _path, _value, error: messages.append(error.message),
+                None,
+                False,
+                SuggestionBudget(8),
+            )
+            assert messages == [
+                "Value 'red' does not exist in 'Color' enum."
+                " Did you mean the enum value 'RED'?",
+                "Value 'red' does not exist in 'Color' enum.",
+            ]
+
+        def supports_custom_enum_types_with_fewer_parameters():
+            class CustomEnumType(GraphQLEnumType):
+                def parse_value(  # type: ignore[override]
+                    self, input_value, hide_suggestions=False
+                ):
+                    return ["custom", super().parse_value(input_value)]
+
+            result = _coerce_value("RED", CustomEnumType("Color", {"RED": 1}))
+            assert expect_value(result) == ["custom", 1]
+
         TestEnum = GraphQLEnumType(
             "TestEnum", {"FOO": "InternalFoo", "BAR": 123_456_789}
         )

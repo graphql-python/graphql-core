@@ -2,7 +2,7 @@ import gc
 import weakref
 from importlib import import_module
 from math import nan
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from pytest import mark
 
@@ -12,7 +12,7 @@ from graphql.execution import ExecutionResult, execute_sync
 from graphql.execution.values import get_variable_values, input_is_nested_too_deeply
 from graphql.language import OperationDefinitionNode, StringValueNode, ValueNode, parse
 from graphql.language.parser import MAX_NESTING_DEPTH
-from graphql.pyutils import Undefined
+from graphql.pyutils import Undefined, suggestion_budget
 from graphql.type import (
     GraphQLArgument,
     GraphQLEnumType,
@@ -1043,6 +1043,35 @@ def describe_execute_handles_inputs():
             ]
 
 
+def describe_suggestions_for_variable_values():
+    def shares_one_suggestion_budget_across_all_variables(monkeypatch):
+        color_schema = build_schema("""
+            enum Color { RED }
+            type Query { field(a: Color, b: Color): String }
+            """)
+        doc = parse("query ($a: Color, $b: Color) { field(a: $a, b: $b) }")
+        operation = cast(OperationDefinitionNode, doc.definitions[0])
+        definitions = operation.variable_definitions or ()
+
+        def get_messages() -> List[str]:
+            errors = get_variable_values(
+                color_schema, definitions, {"a": "red", "b": "red"}
+            )
+            assert isinstance(errors, list)
+            return [error.message for error in errors]
+
+        messages = [
+            f"Variable '${name}' got invalid value 'red';"
+            " Value 'red' does not exist in 'Color' enum."
+            for name in "ab"
+        ]
+        hint = " Did you mean the enum value 'RED'?"
+
+        assert get_messages() == [message + hint for message in messages]
+        monkeypatch.setattr(suggestion_budget, "DEFAULT_SUGGESTION_BUDGET", 8)
+        assert get_messages() == [messages[0] + hint, messages[1]]
+
+
 def describe_too_deeply_nested_variable_values():
     schema = build_schema("""
         input Nested {
@@ -1181,17 +1210,19 @@ def describe_too_deeply_nested_variable_values():
             "graphql.execution.values.input_is_nested_too_deeply", lambda *_args: False
         )
         module = import_module("graphql.utilities.coerce_input_value")
-        coerce_input_value = module.coerce_input_value
+        coerce_input_value_impl = module.coerce_input_value_impl
 
         class Tracked:
             pass
 
-        def tracked_coerce_input_value(*args, **kwargs):
+        def tracked_coerce_input_value_impl(*args, **kwargs):
             tracked = Tracked()
             refs.append(weakref.ref(tracked))
-            return coerce_input_value(*args, **kwargs)
+            return coerce_input_value_impl(*args, **kwargs)
 
-        monkeypatch.setattr(module, "coerce_input_value", tracked_coerce_input_value)
+        monkeypatch.setattr(
+            module, "coerce_input_value_impl", tracked_coerce_input_value_impl
+        )
         result = get_variable_values(
             schema, variable_definitions, {"input": _nested(too_deep)}
         )

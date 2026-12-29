@@ -28,6 +28,7 @@ from ..language import (
     VisitorAction,
     visit,
 )
+from ..pyutils import SuggestionBudget
 from ..type import (
     GraphQLArgument,
     GraphQLCompositeType,
@@ -121,6 +122,9 @@ class ASTValidationContext:
     document: DocumentNode
     """The document AST being validated."""
 
+    suggestion_budget: SuggestionBudget
+    """Shared work allowance for computing suggestions, for internal use only."""
+
     # This budget is shared across operations, because the whole document is checked.
     _remaining_fragment_work: int
     # keyed by the ids of the collections, which are kept alive as the values
@@ -137,6 +141,7 @@ class ASTValidationContext:
     def __init__(
         self, ast: DocumentNode, on_error: Callable[[GraphQLError], None]
     ) -> None:
+        self.suggestion_budget = SuggestionBudget()
         self._remaining_fragment_work = MAX_FRAGMENT_WORK
         self._visited_fragment_collections = {}
         self.document = ast

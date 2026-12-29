@@ -22,7 +22,7 @@ from ..language import (
 )
 from ..language.parser import MAX_NESTING_DEPTH
 from ..language.printer import print_for_error
-from ..pyutils import Undefined, inspect, print_path_list
+from ..pyutils import SuggestionBudget, Undefined, inspect, print_path_list
 from ..type import (
     GraphQLDirective,
     GraphQLField,
@@ -33,7 +33,7 @@ from ..type import (
     is_list_type,
     is_non_null_type,
 )
-from ..utilities.coerce_input_value import coerce_input_value
+from ..utilities.coerce_input_value import coerce_input_value, coerce_input_value_impl
 from ..utilities.type_from_ast import type_from_ast
 from ..utilities.value_from_ast import value_from_ast
 
@@ -178,6 +178,7 @@ def coerce_variable_values(
     :meta private:
     """
     coerced_values: Dict[str, Any] = {}
+    suggestion_budget = SuggestionBudget()
     for var_def_node in var_def_nodes:
         var_name = var_def_node.variable.name.value
         var_type = type_from_ast(schema, var_def_node.type)
@@ -244,8 +245,13 @@ def coerce_variable_values(
 
         if input_is_nested_too_deeply(value, var_type):
             raise RecursionError
-        coerced_values[var_name] = coerce_input_value(
-            value, var_type, on_input_value_error, None, hide_suggestions
+        coerced_values[var_name] = coerce_input_value_impl(
+            value,
+            var_type,
+            on_input_value_error,
+            None,
+            hide_suggestions,
+            suggestion_budget,
         )
 
     return coerced_values

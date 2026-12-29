@@ -154,6 +154,7 @@ asyncio.events.AbstractEventLoop
 graphql.execution.execute.CollectedErrors
 graphql.execution.map_async_iterator.MapAsyncIterator
 graphql.language.lexer.EscapeSequence
+graphql.pyutils.suggestion_budget.SuggestionBudget
 graphql.language.visitor.EnterLeaveVisitor
 graphql.type.schema.InterfaceImplementations
 graphql.validation.validation_context.VariableUsage

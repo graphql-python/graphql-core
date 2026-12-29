@@ -10,9 +10,11 @@ from pytest import mark, raises
 from graphql.error import GraphQLError
 from graphql.language import parse
 from graphql.language.parser import MAX_NESTING_DEPTH
+from graphql.pyutils.suggestion_budget import DEFAULT_SUGGESTION_BUDGET
 from graphql.utilities import TypeInfo, build_schema
 from graphql.validation import (
     FieldsOnCorrectTypeRule,
+    KnownArgumentNamesRule,
     NoFragmentCyclesRule,
     NoUnusedFragmentsRule,
     NoUnusedVariablesRule,
@@ -28,6 +30,24 @@ from .harness import test_schema, with_remaining_fragment_work
 
 
 def describe_validate_supports_full_validation():
+    def shares_the_suggestion_allowance_across_rules_in_one_validation():
+        class SpendingRule(ValidationRule):
+            def __init__(self, context):
+                super().__init__(context)
+                context.suggestion_budget.spend(DEFAULT_SUGGESTION_BUDGET)
+
+        schema = build_schema("type Query { name(id: Int): String }")
+        doc = parse("{ nam name(i: 1) }")
+        rules = [FieldsOnCorrectTypeRule, KnownArgumentNamesRule]
+        errors = validate(schema, doc, [SpendingRule, *rules])
+        assert [error.message for error in errors] == [
+            "Cannot query field 'nam' on type 'Query'.",
+            "Unknown argument 'i' on field 'Query.name'.",
+        ]
+        fresh_errors = validate(schema, doc, rules)
+        assert len(fresh_errors) == 2
+        assert all("Did you mean" in error.message for error in fresh_errors)
+
     def handles_a_rule_abort_without_discarding_previous_errors():
         class AbortingRule(ValidationRule):
             def enter_document(self, *_args):

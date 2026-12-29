@@ -1,6 +1,9 @@
 from math import isnan, nan
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
+from pytest import raises
+
+from graphql.error import GraphQLError
 from graphql.language import parse_value, ValueNode
 from graphql.pyutils import Undefined
 from graphql.type import (
@@ -17,6 +20,7 @@ from graphql.type import (
     GraphQLScalarType,
     GraphQLString,
 )
+from graphql.type import definition
 from graphql.utilities import value_from_ast
 
 
@@ -122,6 +126,32 @@ def describe_value_from_ast():
     non_null_list_of_bool = GraphQLNonNull(list_of_bool)
     # [Boolean!]!
     non_null_list_of_non_mull_bool = GraphQLNonNull(list_of_non_null_bool)
+
+    def skips_suggestions_when_discarding_an_enum_literal_error(monkeypatch):
+        calls: List[str] = []
+
+        def recording_suggestion_list(name, *_args):
+            calls.append(name)
+            return []
+
+        monkeypatch.setattr(definition, "suggestion_list", recording_suggestion_list)
+        color = GraphQLEnumType("Color", {"RED": None})
+        invalid = parse_value('"RED"')
+        assert value_from_ast(invalid, color) is Undefined
+        assert calls == []
+        with raises(GraphQLError):
+            color.parse_literal(invalid)
+        assert calls == ['"RED"']
+
+    def supports_custom_enum_types_with_fewer_parameters():
+        class CustomEnumType(GraphQLEnumType):
+            def parse_literal(  # type: ignore[override]
+                self, value_node, variables=None
+            ):
+                return ["custom", super().parse_literal(value_node, variables)]
+
+        color = CustomEnumType("Color", {"RED": 1})
+        assert value_from_ast(parse_value("RED"), color) == ["custom", 1]
 
     def coerces_to_null_unless_non_null():
         assert _value_from("null", GraphQLBoolean) is None

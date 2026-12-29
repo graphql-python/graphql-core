@@ -51,6 +51,7 @@ from ..pyutils import (
     Path,
     Undefined,
     cached_property,
+    SuggestionBudget,
     did_you_mean,
     inspect,
     is_collection,
@@ -2400,11 +2401,17 @@ class GraphQLEnumType(GraphQLNamedType):
             f"Enum '{self.name}' cannot represent value: {inspect(output_value)}"
         )
 
-    def parse_value(self, input_value: str, hide_suggestions: bool = False) -> Any:
+    def parse_value(
+        self,
+        input_value: str,
+        hide_suggestions: bool = False,
+        suggestion_budget: Optional[SuggestionBudget] = None,
+    ) -> Any:
         """Parse a GraphQL enum name from variable input.
 
         :param input_value: runtime input value to parse
         :param hide_suggestions: omit suggestions from error messages
+        :param suggestion_budget: shared work allowance for computing suggestions
         :returns: the internal enum value represented by the input name
 
         >>> from graphql import GraphQLEnumType
@@ -2428,17 +2435,17 @@ class GraphQLEnumType(GraphQLNamedType):
             except KeyError:
                 raise GraphQLError(
                     f"Value '{input_value}' does not exist in '{self.name}' enum."
-                    + (
-                        ""
-                        if hide_suggestions
-                        else did_you_mean_enum_value(self, input_value)
+                    + did_you_mean_enum_value(
+                        self, input_value, hide_suggestions, suggestion_budget
                     )
                 )
             return enum_value.value
         value_str = inspect(input_value)
         raise GraphQLError(
             f"Enum '{self.name}' cannot represent non-string value: {value_str}."
-            + ("" if hide_suggestions else did_you_mean_enum_value(self, value_str))
+            + did_you_mean_enum_value(
+                self, value_str, hide_suggestions, suggestion_budget
+            )
         )
 
     def parse_literal(
@@ -2446,6 +2453,7 @@ class GraphQLEnumType(GraphQLNamedType):
         value_node: ValueNode,
         _variables: Optional[Dict[str, Any]] = None,
         hide_suggestions: bool = False,
+        suggestion_budget: Optional[SuggestionBudget] = None,
     ) -> Any:
         """Parse a GraphQL enum name from an AST value literal.
 
@@ -2453,6 +2461,7 @@ class GraphQLEnumType(GraphQLNamedType):
         :param _variables: runtime variable values; ignored because variables will
             be resolved before calling this method
         :param hide_suggestions: omit suggestions from error messages
+        :param suggestion_budget: shared work allowance for computing suggestions
         :returns: the internal enum value represented by the literal
 
         >>> from graphql import GraphQLEnumType, parse_value
@@ -2473,10 +2482,8 @@ class GraphQLEnumType(GraphQLNamedType):
                 value_str = print_for_error(value_node)
                 raise GraphQLError(
                     f"Value '{value_str}' does not exist in '{self.name}' enum."
-                    + (
-                        ""
-                        if hide_suggestions
-                        else did_you_mean_enum_value(self, value_str)
+                    + did_you_mean_enum_value(
+                        self, value_str, hide_suggestions, suggestion_budget
                     ),
                     value_node,
                 )
@@ -2484,7 +2491,9 @@ class GraphQLEnumType(GraphQLNamedType):
         value_str = print_for_error(value_node)
         raise GraphQLError(
             f"Enum '{self.name}' cannot represent non-enum value: {value_str}."
-            + ("" if hide_suggestions else did_you_mean_enum_value(self, value_str)),
+            + did_you_mean_enum_value(
+                self, value_str, hide_suggestions, suggestion_budget
+            ),
             value_node,
         )
 
@@ -2544,8 +2553,32 @@ def assert_enum_type(type_: Any) -> GraphQLEnumType:
     return cast(GraphQLEnumType, type_)
 
 
-def did_you_mean_enum_value(enum_type: GraphQLEnumType, unknown_value_str: str) -> str:
-    suggested_values = suggestion_list(unknown_value_str, enum_type.values)
+def supports_suggestion_options(coercer: Any) -> bool:
+    """Check whether additional options for suggestions can be passed to the coercer.
+
+    This holds only for the methods of ``GraphQLEnumType``. The methods of scalars are
+    user-provided with a fixed signature, and custom enum types may have overridden
+    the methods without supporting these optional parameters.
+
+    For internal use only.
+
+    :meta private:
+    """
+    return getattr(coercer, "__func__", None) in (
+        GraphQLEnumType.parse_value,
+        GraphQLEnumType.parse_literal,
+    )
+
+
+def did_you_mean_enum_value(
+    enum_type: GraphQLEnumType,
+    unknown_value_str: str,
+    hide_suggestions: bool,
+    budget: Optional[SuggestionBudget],
+) -> str:
+    if hide_suggestions or (budget and budget.exhausted):
+        return ""
+    suggested_values = suggestion_list(unknown_value_str, enum_type.values, budget)
     return did_you_mean(suggested_values, "the enum value")
 
 

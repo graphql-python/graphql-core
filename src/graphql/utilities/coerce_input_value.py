@@ -6,11 +6,10 @@ from typing import Any, Callable, Dict, List, Optional, Union, cast
 from ..error import GraphQLError
 from ..pyutils import (
     Path,
-    did_you_mean,
+    SuggestionBudget,
     inspect,
     is_iterable,
     print_path_list,
-    suggestion_list,
     Undefined,
 )
 from ..type import (
@@ -25,6 +24,8 @@ from ..type import (
     is_non_null_type,
     GraphQLNonNull,
 )
+from ..type.definition import supports_suggestion_options
+from .suggest_input_field import suggest_input_field
 
 __all__ = ["coerce_input_value"]
 
@@ -87,11 +88,33 @@ def coerce_input_value(
     >>> errors
     [([], None, "Expected non-nullable type 'Int!' not to be None.")]
     """
+    return coerce_input_value_impl(
+        input_value, type_, on_error, path, hide_suggestions, SuggestionBudget()
+    )
+
+
+def coerce_input_value_impl(
+    input_value: Any,
+    type_: GraphQLInputType,
+    on_error: OnErrorCB,
+    path: Optional[Path],
+    hide_suggestions: bool,
+    suggestion_budget: SuggestionBudget,
+) -> Any:
+    """Coerce a Python value sharing the given budget for suggestions.
+
+    :meta private:
+    """
     if is_non_null_type(type_):
         if input_value is not None and input_value is not Undefined:
             type_ = cast(GraphQLNonNull, type_)
-            return coerce_input_value(
-                input_value, type_.of_type, on_error, path, hide_suggestions
+            return coerce_input_value_impl(
+                input_value,
+                type_.of_type,
+                on_error,
+                path,
+                hide_suggestions,
+                suggestion_budget,
             )
         on_error(
             path.as_list() if path else [],
@@ -114,18 +137,26 @@ def coerce_input_value(
             append_item = coerced_list.append
             for index, item_value in enumerate(input_value):
                 append_item(
-                    coerce_input_value(
+                    coerce_input_value_impl(
                         item_value,
                         item_type,
                         on_error,
                         Path(path, index, None),
                         hide_suggestions,
+                        suggestion_budget,
                     )
                 )
             return coerced_list
         # Lists accept a non-list value as a list of one.
         return [
-            coerce_input_value(input_value, item_type, on_error, path, hide_suggestions)
+            coerce_input_value_impl(
+                input_value,
+                item_type,
+                on_error,
+                path,
+                hide_suggestions,
+                suggestion_budget,
+            )
         ]
 
     if is_input_object_type(type_):
@@ -160,26 +191,27 @@ def coerce_input_value(
                     )
                 continue
 
-            coerced_dict[field.out_name or field_name] = coerce_input_value(
+            coerced_dict[field.out_name or field_name] = coerce_input_value_impl(
                 field_value,
                 field.type,
                 on_error,
                 Path(path, field_name, type_.name),
                 hide_suggestions,
+                suggestion_budget,
             )
 
         # Ensure every provided field is defined.
         for field_name in input_value:
             if field_name not in fields:
-                suggestions = (
-                    [] if hide_suggestions else suggestion_list(field_name, fields)
+                suggestion = suggest_input_field(
+                    fields, field_name, hide_suggestions, suggestion_budget
                 )
                 on_error(
                     path.as_list() if path else [],
                     input_value,
                     GraphQLError(
                         f"Field '{field_name}' is not defined by type '{type_.name}'."
-                        + did_you_mean(suggestions)
+                        + suggestion
                     ),
                 )
 
@@ -213,13 +245,17 @@ def coerce_input_value(
         # indicate failure. If it throws, maintain a reference to the original error.
         type_ = cast(GraphQLScalarType, type_)
         try:
+            parse_value: Callable[..., Any] = type_.parse_value
             # Note: only enum types accept `hide_suggestions`, since scalar
             # `parse_value` functions are user-provided with a fixed signature.
-            parse_result = (
-                type_.parse_value(input_value, hide_suggestions)  # type: ignore
-                if is_enum_type(type_)
-                else type_.parse_value(input_value)
-            )
+            if supports_suggestion_options(parse_value):
+                parse_result = parse_value(
+                    input_value, hide_suggestions, suggestion_budget
+                )
+            elif is_enum_type(type_):
+                parse_result = parse_value(input_value, hide_suggestions)
+            else:
+                parse_result = parse_value(input_value)
         except GraphQLError as error:
             on_error(path.as_list() if path else [], input_value, error)
             return Undefined

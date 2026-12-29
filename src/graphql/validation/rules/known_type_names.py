@@ -1,5 +1,6 @@
 """Known type names rule"""
 
+from itertools import chain
 from typing import Any, Collection, List, Union, cast
 
 from ...error import GraphQLError
@@ -55,8 +56,6 @@ class KnownTypeNamesRule(ASTValidationRule):
                 defined_types.append(def_.name.value)
         self.defined_types = set(defined_types)
 
-        self.type_names = list(self.existing_types_map) + defined_types
-
     def enter_named_type(
         self,
         node: NamedTypeNode,
@@ -87,11 +86,12 @@ class KnownTypeNamesRule(ASTValidationRule):
                 if self.context.hide_suggestions
                 else suggestion_list(
                     type_name,
-                    (
-                        list(standard_type_names) + self.type_names
-                        if is_sdl
-                        else self.type_names
+                    chain(
+                        standard_type_names if is_sdl else (),
+                        self.existing_types_map,
+                        self.defined_types,
                     ),
+                    self.context.suggestion_budget,
                 )
             )
             self.report_error(

@@ -21,6 +21,7 @@ from ..type import (
     is_list_type,
     is_non_null_type,
 )
+from ..type.definition import supports_suggestion_options
 
 __all__ = ["value_from_ast"]
 
@@ -164,7 +165,12 @@ def value_from_ast(
         type_ = cast(GraphQLScalarType, type_)
         # noinspection PyBroadException
         try:
-            if variables:
+            if supports_suggestion_options(type_.parse_literal):
+                # This helper discards coercion errors, including their suggestions.
+                result = type_.parse_literal(  # type: ignore
+                    value_node, variables, True
+                )
+            elif variables:
                 result = type_.parse_literal(value_node, variables)
             else:
                 result = type_.parse_literal(value_node)
