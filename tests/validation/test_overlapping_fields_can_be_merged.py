@@ -1145,6 +1145,16 @@ def describe_validate_overlapping_fields_can_be_merged():
                 ],
             )
 
+    def merges_repeated_bare_spreads_within_and_across_selection_sets():
+        spreads = "...Name " * 1000
+        assert_valid(
+            f"""
+            fragment Both on Dog {{ {spreads} ...Other }}
+            fragment Other on Dog {{ {spreads} }}
+            fragment Name on Dog {{ name }}
+            """
+        )
+
     def merges_repeated_simple_fields_within_and_across_selection_sets():
         fields = "name " * 1000
         assert_valid(

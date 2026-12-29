@@ -367,6 +367,7 @@ class RuleContext:
         "compared_selections_and_fragment_pairs",
         "fragment_spread_info_by_key",
         "is_group_of_compatible_simple_fields",
+        "is_group_of_simple_spreads",
         "remaining_complexity_budget",
         "reported_spread_pairs",
         "shared_scope_by_fragment_name",
@@ -401,6 +402,7 @@ class RuleContext:
         self.is_group_of_compatible_simple_fields: RefMap[list[FieldDetails], bool] = (
             RefMap()
         )
+        self.is_group_of_simple_spreads: RefMap[list[FragmentSpread], bool] = RefMap()
 
         # Share one scope between all spreads of a fragment without parameters.
         self.shared_scope_by_fragment_name: dict[str, VariableScope] = {}
@@ -458,7 +460,7 @@ def find_conflicts_within_selection_set(
     if spreads and (collect_fields_result.grouped_field_set or len(spreads) > 1):
         selections = get_scoped_selections(rule_context, collect_fields_result, scope)
         for _name, first, second in pairs_within(
-            rule_context, selections.spreads_by_name
+            rule_context, selections.spreads_by_name, has_only_simple_spreads
         ):
             collect_spread_conflict(
                 validation_context, rule_context, first, scope, second, scope
@@ -725,13 +727,11 @@ def collect_conflicts_within(
 def pairs_within(
     rule_context: RuleContext,
     groups: SelectionGroups[T],
-    can_skip_group: Callable[[RuleContext, list[T]], bool] | None = None,
+    can_skip_group: Callable[[RuleContext, list[T]], bool],
 ) -> Iterator[tuple[str, T, T]]:
     """Iterate over each pair of selections with the same name once."""
     for name, selections in groups.items():
-        if len(selections) < 2 or (
-            can_skip_group and can_skip_group(rule_context, selections)
-        ):
+        if len(selections) < 2 or can_skip_group(rule_context, selections):
             continue
         for i, first in enumerate(selections, 1):
             for second in selections[i:]:
@@ -770,7 +770,10 @@ def collect_conflicts_between(
 
     if not parent_fields_are_mutually_exclusive:
         for _name, spread1, spread2 in pairs_between(
-            rule_context, first.spreads_by_name, second.spreads_by_name
+            rule_context,
+            first.spreads_by_name,
+            second.spreads_by_name,
+            have_only_simple_spreads,
         ):
             collect_spread_conflict(
                 validation_context,
@@ -786,7 +789,7 @@ def pairs_between(
     rule_context: RuleContext,
     first: SelectionGroups[T],
     second: SelectionGroups[T],
-    can_skip_groups: Callable[[RuleContext, list[T], list[T]], bool] | None = None,
+    can_skip_groups: Callable[[RuleContext, list[T], list[T]], bool],
 ) -> Iterator[tuple[str, T, T]]:
     """Iterate over all pairs of selections with the same name in two groups."""
     if not first or not second:
@@ -794,7 +797,7 @@ def pairs_between(
     for name, selections1, selections2 in get_overlapping_groups(
         rule_context, first, second
     ):
-        if can_skip_groups and can_skip_groups(rule_context, selections1, selections2):
+        if can_skip_groups(rule_context, selections1, selections2):
             # The same overlap can be visited in multiple scopes.
             spend_complexity_budget(rule_context, 1)
             continue
@@ -825,6 +828,33 @@ def get_overlapping_groups(
             overlaps.append((name, selections, other))
     cache[second] = overlaps
     return overlaps
+
+
+def has_only_simple_spreads(
+    rule_context: RuleContext, spreads: list[FragmentSpread]
+) -> bool:
+    """Check whether all spreads in a group omit arguments.
+
+    Such spreads cannot disagree on their arguments.
+    """
+    is_group_of_simple_spreads = rule_context.is_group_of_simple_spreads
+    result = is_group_of_simple_spreads.get(spreads)
+    if result is None:
+        result = is_group_of_simple_spreads[spreads] = all(
+            spread.arguments is None for spread in spreads
+        )
+    return result
+
+
+def have_only_simple_spreads(
+    rule_context: RuleContext,
+    first: list[FragmentSpread],
+    second: list[FragmentSpread],
+) -> bool:
+    """Check whether all spreads in two groups omit arguments."""
+    return has_only_simple_spreads(rule_context, first) and has_only_simple_spreads(
+        rule_context, second
+    )
 
 
 def collect_spread_conflict(
