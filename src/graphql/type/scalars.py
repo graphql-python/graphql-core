@@ -51,6 +51,8 @@ GRAPHQL_MAX_INT = 2_147_483_647
 GRAPHQL_MIN_INT = -2_147_483_648
 """Minimum possible Int value as per GraphQL Spec (32-bit signed integer)"""
 
+MAX_INT_LITERAL_LENGTH = len(str(GRAPHQL_MIN_INT))
+
 
 def serialize_int(output_value: Any) -> int:
     if isinstance(output_value, bool):
@@ -79,8 +81,10 @@ def parse_int_literal(value_node: ValueNode, _variables: Any = None) -> int:
     if not isinstance(value_node, IntValueNode):
         msg = "Int cannot represent non-integer value: " + print_for_error(value_node)
         raise GraphQLError(msg, value_node)
-    num = int(value_node.value)
-    if not GRAPHQL_MIN_INT <= num <= GRAPHQL_MAX_INT:
+    value = value_node.value
+    # Longer literals are always out of range. Conversion of very long ones can fail.
+    num = int(value) if len(value) <= MAX_INT_LITERAL_LENGTH else None
+    if num is None or not GRAPHQL_MIN_INT <= num <= GRAPHQL_MAX_INT:
         msg = (
             "Int cannot represent non 32-bit signed integer value: "
             + print_for_error(value_node)
@@ -157,7 +161,7 @@ def parse_float_literal(value_node: ValueNode, _variables: Any = None) -> float:
         )
     num = float(value_node.value)
     if not isfinite(num):
-        msg = f"Float cannot represent non-finite value: {value_node.value}"
+        msg = "Float cannot represent non-finite value: " + print_for_error(value_node)
         raise GraphQLError(msg, value_node)
     return num
 
