@@ -324,6 +324,30 @@ def describe_known_directives():
                 schema,
             )
 
+        def extends_a_directive_defined_later_in_the_document():
+            assert_sdl_valid(
+                """
+                extend directive @test @deprecated
+                directive @test on FIELD
+                """
+            )
+
+        def extends_a_directive_defined_in_the_schema():
+            schema = build_schema("directive @test on FIELD")
+            assert_sdl_valid("extend directive @test @deprecated", schema=schema)
+
+        def rejects_an_extension_of_an_unknown_directive():
+            assert_sdl_errors(
+                "extend directive @missing @deprecated",
+                [
+                    {
+                        "message": "Cannot extend directive '@missing'"
+                        " because it is not defined.",
+                        "locations": [(1, 19)],
+                    }
+                ],
+            )
+
         def with_well_placed_directives():
             assert_sdl_valid(
                 """

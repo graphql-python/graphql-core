@@ -7,6 +7,7 @@ from typing import Any, cast
 from ...error import GraphQLError
 from ...language import (
     DirectiveDefinitionNode,
+    DirectiveExtensionNode,
     DirectiveLocation,
     DirectiveNode,
     Node,
@@ -60,6 +61,22 @@ class KnownDirectivesRule(ASTValidationRule):
                     DirectiveLocation[name.value] for name in def_.locations
                 }
         self.locations_map = locations_map
+
+    def enter_directive_extension(
+        self, node: DirectiveExtensionNode, *_args: Any
+    ) -> None:
+        """Called when entering a directive extension node.
+
+        :meta private:
+        """
+        name = node.name.value
+        if name not in self.locations_map:
+            self.report_error(
+                GraphQLError(
+                    f"Cannot extend directive '@{name}' because it is not defined.",
+                    node.name,
+                )
+            )
 
     def enter_directive(
         self,
