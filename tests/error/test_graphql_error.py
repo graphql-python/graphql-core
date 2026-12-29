@@ -1,5 +1,5 @@
 from collections import deque
-from typing import cast, List, Union
+from typing import cast, Any, List, Union
 
 from pytest import mark, raises
 
@@ -366,6 +366,22 @@ def describe_limits_the_number_of_locations():
         assert e.positions == list(positions[:100])
         assert e.locations == [(1, 1 + 2 * i) for i in range(100)]
         assert str(e).count("GraphQL request:") == 100
+
+    def limits_positions_given_as_an_iterator():
+        source = Source("f " * 101)
+        positions = list(range(0, 202, 2))
+        iterator: Any = iter(positions)
+        e = GraphQLError("msg", source=source, positions=iterator)
+        assert e.positions == positions[:100]
+        assert e.locations == [(1, 1 + 2 * i) for i in range(100)]
+        iterator = iter([])
+        e = GraphQLError("msg", source=source, positions=iterator)
+        assert e.positions is None
+        assert e.locations is None
+        nodes = parse("{ f }").definitions
+        e = GraphQLError("msg", nodes, positions=iter(iterator))
+        assert e.positions == [0]
+        assert e.locations == [(1, 1)]
 
 
 def describe_to_string():

@@ -1,7 +1,7 @@
 """GraphQL Error"""
 
 from itertools import islice
-from typing import Any, Collection, Dict, List, Optional, Union, TYPE_CHECKING
+from typing import Any, Collection, Dict, Iterator, List, Optional, Union, TYPE_CHECKING
 
 try:
     from typing import TypedDict
@@ -252,10 +252,16 @@ class GraphQLError(Exception):
             loc = node_locations[0]
             if loc.source:  # pragma: no cover else
                 self.source = loc.source
+        if positions and (
+            isinstance(positions, Iterator)
+            or (
+                isinstance(positions, Collection)
+                and len(positions) > MAX_ERROR_LOCATIONS
+            )
+        ):
+            positions = list(islice(positions, MAX_ERROR_LOCATIONS))
         if not positions and node_locations:
             positions = [loc.start for loc in node_locations]
-        elif isinstance(positions, Collection) and len(positions) > MAX_ERROR_LOCATIONS:
-            positions = list(islice(positions, MAX_ERROR_LOCATIONS))
         self.positions = positions or None
         source_positions = (
             [(source, pos) for pos in positions]
