@@ -452,15 +452,17 @@ def validate_input_literal_impl(
 
         field_defs = type_.fields
         field_nodes = {field.name.value: field for field in value_node.fields}
+        printed_value: str | None = None
 
         for field_name, field in field_defs.items():
             field_node = field_nodes.get(field_name)
             if field_node is None:
                 if is_required_input_field(field):
+                    printed_value = printed_value or print_for_error(value_node)
                     report_invalid_literal(
                         context.on_error,
                         f"Expected value of type '{type_}' to include required"
-                        f" field '{field_name}', found: {print_for_error(value_node)}.",
+                        f" field '{field_name}', found: {printed_value}.",
                         value_node,
                         path,
                     )
@@ -518,12 +520,13 @@ def validate_input_literal_impl(
                     if hide_suggestions
                     else did_you_mean(suggestion_list(field_name, list(field_defs)))
                 )
+                printed_value = printed_value or print_for_error(value_node)
                 report_invalid_literal(
                     context.on_error,
                     f"Expected value of type '{type_}' not to include unknown"
                     f" field '{truncate_string(field_name)}'"
                     + (f".{suggestion} Found" if suggestion else ", found")
-                    + f": {print_for_error(value_node)}.",
+                    + f": {printed_value}.",
                     field_node,
                     path,
                 )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib import import_module
 from math import nan
 from typing import TYPE_CHECKING, Any
 
@@ -10,8 +11,9 @@ from graphql.execution.values import (
     VariableValues,
     get_variable_values,
 )
-from graphql.language import TokenKind, parse_value
+from graphql.language import Node, TokenKind, parse_value
 from graphql.language.parser import Parser
+from graphql.language.printer import print_for_error
 from graphql.pyutils import Undefined
 from graphql.type import (
     GraphQLDefaultInput,
@@ -1067,6 +1069,32 @@ def describe_validate_input_literal():
                     }
                 ],
             )
+
+        def prints_an_object_literal_once_for_missing_and_unknown_field_errors(
+            monkeypatch,
+        ):
+            printed: list[Node] = []
+
+            def counting_print(node: Node) -> str:
+                printed.append(node)
+                return print_for_error(node)
+
+            module = import_module(validate_input_literal.__module__)
+            monkeypatch.setattr(module, "print_for_error", counting_print)
+            value = parse_value("{ unknownField: 123 }")
+            messages: list[str] = []
+            validate_input_literal(
+                value,
+                TestInputObject,
+                lambda error, _path: messages.append(error.message),
+            )
+            prefix = "Expected value of type 'TestInputObject'"
+            found = "found: { unknownField: 123 }."
+            assert messages == [
+                f"{prefix} to include required field 'foo', {found}",
+                f"{prefix} not to include unknown field 'unknownField', {found}",
+            ]
+            assert printed == [value]
 
         def allows_variables_in_an_object_statically():
             _test("{ foo: $var }", TestInputObject, [])
