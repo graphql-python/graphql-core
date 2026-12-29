@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from contextlib import suppress
 from itertools import islice
 from typing import TYPE_CHECKING, Any
@@ -66,18 +66,13 @@ def located_error(
             source = Source(source) if isinstance(source, str) else None
     except AttributeError:
         source = None
-    try:
-        positions = original_error.positions  # type: ignore
-    except AttributeError:
-        positions = None
-
     with suppress_attribute_error:
         nodes = original_error.nodes or nodes  # type: ignore
     return GraphQLError(
         message,
         limit_error_nodes(nodes),
         source,
-        limit_error_nodes(positions),
+        get_error_positions(original_error),
         path,
         original_error,
     )
@@ -92,6 +87,21 @@ def limit_error_nodes(nodes: Any) -> Any:
     if isinstance(nodes, Collection) and len(nodes) > MAX_ERROR_NODES:
         return [*islice(nodes, MAX_ERROR_NODES)]
     return nodes
+
+
+def get_error_positions(error: Exception) -> Any:
+    """Get the positions of an arbitrary exception, limited to the maximum number.
+
+    Exceptions of an application can have a different attribute with this name.
+    """
+    positions = getattr(error, "positions", None)
+    if positions is None or isinstance(error, GraphQLError):
+        return limit_error_nodes(positions)
+    if isinstance(positions, (Collection, Iterator)):
+        positions = [*islice(positions, MAX_ERROR_NODES)]
+        if all(isinstance(position, int) for position in positions):
+            return positions
+    return None
 
 
 def get_error_message(error: Exception) -> str:
