@@ -145,14 +145,20 @@ def describe_incremental_executor():
         )
         executor.abort_in_background()
         assert executor.background_futures
-        await executor.cancel_incremental_work()
+        cleanup = executor.cancel_incremental_work()
+        assert cleanup is not None
+        await cleanup
+        assert executor.cancel_incremental_work() is None  # nothing left to do
 
     async def cancelling_incremental_work_awaits_abort_cleanup():
         executor = build_executor("{ echo }")
         executor.get_or_create_incremental_work().tasks.append(
             parked_execution_group(executor)
         )
-        await executor.cancel_incremental_work()
+        cleanup = executor.cancel_incremental_work()
+        assert cleanup is not None
+        await cleanup
+        assert executor.cancel_incremental_work() is None  # nothing left to do
 
     def memoizes_sub_execution_plans_per_defer_usage_set():
         executor = build_executor("{ echo }")

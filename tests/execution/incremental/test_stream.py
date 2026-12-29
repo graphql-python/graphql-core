@@ -15,6 +15,7 @@ from asyncio import (
 )
 from collections.abc import Awaitable
 from contextlib import suppress
+from inspect import CORO_CLOSED, getcoroutinestate
 from itertools import product
 from typing import Any, NamedTuple
 
@@ -4640,6 +4641,98 @@ def describe_execute_stream_directive():
         await sleep(0)
         assert finished
 
+    @pytest.mark.parametrize("started", [False, True])
+    async def finishes_the_execution_when_closing_the_response_is_cancelled(started):
+        log: list[str] = []
+        cleaning_up, release = Event(), Event()
+
+        async def items(_info):
+            try:
+                yield 1
+                await Event().wait()
+            finally:
+                cleaning_up.set()
+                await release.wait()
+                log.append("closed")
+
+        result = experimental_execute_incrementally(
+            build_schema("type Query { items: [Int] }"),
+            parse("{ items @stream }"),
+            {"items": items},
+            enable_early_execution=True,
+            hooks=ExecutionHooks(
+                async_work_finished=lambda _info: log.append("finished")
+            ),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            result = await wait_for(result, 1)
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            stream = result.subsequent_results
+            if started:
+                await wait_for(anext(stream), 1)
+            for _ in range(3):
+                await sleep(0)
+            closing = ensure_future(stream.aclose())
+            await wait_for(cleaning_up.wait(), 1)
+            closing.cancel()
+            with pytest.raises(CancelledError):
+                await closing
+            # closing the response again waits for the same cleanup
+            closing_again = [ensure_future(stream.aclose()) for _ in range(2)]
+            for _ in range(5):
+                await sleep(0)
+            assert not any(task.done() for task in closing_again)
+            assert log == []
+            release.set()
+            await wait_for(gather(*closing_again), 1)
+            assert log == ["closed", "finished"]
+            await stream.aclose()
+        assert log == ["closed", "finished"]
+
+    async def waits_for_a_late_source_below_a_nulled_position_when_closed():
+        late = get_running_loop().create_future()
+
+        class Source:
+            closed = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):  # pragma: no cover
+                pytest.fail("Should not be pulled")
+
+            async def aclose(self):
+                for _ in range(20):
+                    await sleep(0)
+                self.closed += 1
+
+        async def other(_info):
+            await sleep(0)
+            late.set_result(source)
+            for _ in range(3):
+                await sleep(0)
+            return "other"
+
+        source = Source()
+        result = experimental_execute_incrementally(
+            build_schema(
+                """
+                type Query { row: Row other: String slow: String }
+                type Row { items: [Int] required: String! }
+                """
+            ),
+            parse("{ row { items required } other ... @defer { slow } }"),
+            {"row": {"items": late}, "other": other},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            result = await wait_for(result, 1)
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            assert result.initial_result.data == {"row": None, "other": "other"}
+            await wait_for(result.subsequent_results.aclose(), 1)
+            assert source.closed == 1
+
     async def original_execute_function_throws_error_if_streamed_and_all_is_sync():
         """Original execute function throws error if streamed and all is sync
 
@@ -4667,36 +4760,28 @@ def describe_execute_stream_directive():
             " multiple payloads (due to @defer or @stream directive)"
         )
 
-    async def observes_a_list_discarded_by_the_single_payload_executor():
-        settled = Event()
+    async def closes_items_discarded_by_the_single_payload_executor():
+        async def item():  # pragma: no cover
+            pytest.fail("Should not be started")
 
-        async def item():
-            try:
-                raise RuntimeError("discarded item")
-            finally:
-                settled.set()
-
+        coroutine = item()
         document = parse("{ scalarList @stream }")
         with pytest.raises(GraphQLError, match="multiple payloads"):
-            execute(schema, document, {"scalarList": [item()]})
-        await wait_for(settled.wait(), 1)
+            execute(schema, document, {"scalarList": [coroutine]})
+        assert getcoroutinestate(coroutine) == CORO_CLOSED
 
-    async def observes_stored_items_when_execute_sync_discards_a_stream():
-        settled = Event()
+    async def closes_stored_items_when_execute_sync_discards_a_stream():
+        async def item():  # pragma: no cover
+            pytest.fail("Should not be started")
 
-        async def item():
-            try:
-                raise RuntimeError("discarded item")
-            finally:
-                settled.set()
-
+        coroutine = item()
         document = parse("{ scalarList @stream }")
-        with no_leftovers():
-            with pytest.raises(RuntimeError, match="failed to complete synchronously"):
-                execute_sync(
-                    schema, document, {"scalarList": [item()]}, check_sync=True
-                )
-            await wait_for(settled.wait(), 1)
+        with (
+            no_leftovers(),
+            pytest.raises(RuntimeError, match="failed to complete synchronously"),
+        ):
+            execute_sync(schema, document, {"scalarList": [coroutine]}, check_sync=True)
+        assert getcoroutinestate(coroutine) == CORO_CLOSED
 
     def closes_stored_items_when_execute_sync_discards_a_stream_without_event_loop():
         async def item():  # pragma: no cover
@@ -4715,26 +4800,23 @@ def describe_execute_stream_directive():
         with pytest.raises(GraphQLError, match="multiple payloads"):
             graphql_sync(plain_schema, "{ items @stream }", {"items": ["a"]}, rules=[])
 
-    async def observes_a_list_discarded_by_async_single_payload_execution():
-        settled = Event()
+    async def closes_items_discarded_by_async_single_payload_execution():
+        async def item():  # pragma: no cover
+            pytest.fail("Should not be started")
 
-        async def item():
-            try:
-                raise RuntimeError("discarded item")
-            finally:
-                settled.set()
+        coroutine = item()
 
         async def scalar_list(_info):
             return ["apple"]
 
         document = parse("{ scalarList friendList @stream { name } }")
         result = execute(
-            schema, document, {"scalarList": scalar_list, "friendList": [item()]}
+            schema, document, {"scalarList": scalar_list, "friendList": [coroutine]}
         )
         assert isinstance(result, Awaitable)
         with pytest.raises(GraphQLError, match="multiple payloads"):
             await result
-        await wait_for(settled.wait(), 1)
+        assert getcoroutinestate(coroutine) == CORO_CLOSED
 
     async def closes_an_async_source_discarded_by_single_payload_execution():
         closed = Event()

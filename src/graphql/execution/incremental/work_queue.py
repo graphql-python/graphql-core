@@ -17,7 +17,7 @@ from ...pyutils.task_cancellation import settle_all
 
 if TYPE_CHECKING:
     from asyncio import Future, Task
-    from collections.abc import AsyncIterator, Awaitable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Coroutine, Sequence
 
     from .computation import Computation
 
@@ -285,8 +285,14 @@ class WorkQueue:
             if work_queue_events:
                 yield work_queue_events
 
-    async def cancel(self, reason: BaseException | None = None) -> None:
-        """Cancel all pending work, awaiting any asynchronous cleanup."""
+    def cancel(
+        self, reason: BaseException | None = None
+    ) -> Coroutine[Any, Any, None] | None:
+        """Cancel all pending work, returning a coroutine to await the cleanup.
+
+        The work is already cancelled when this is called, and not only when the
+        coroutine is awaited. Returns None if there is nothing to be awaited.
+        """
         self._stopped = True
         cleanups: list[Awaitable[Any]] = []
 
@@ -322,8 +328,7 @@ class WorkQueue:
             pump_task.cancel()
         cleanups.extend(self._pump_tasks)
         cleanups.extend(self._background_cleanups)
-        if cleanups:
-            await settle_all(cleanups)
+        return settle_all(cleanups) if cleanups else None
 
     def _cancel_task(
         self, task: WorkTask, reason: BaseException | None

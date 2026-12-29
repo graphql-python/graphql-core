@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from asyncio import FIRST_COMPLETED, CancelledError, ensure_future, gather, wait
+from asyncio import (
+    FIRST_COMPLETED,
+    CancelledError,
+    ensure_future,
+    gather,
+    shield,
+    wait,
+)
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from ...error import GraphQLError, located_error
 from ...pyutils import RefMap
+from ...pyutils.task_cancellation import run_cleanup
 from ..types import (
     CompletedResult,
     ExperimentalIncrementalExecutionResults,
@@ -28,6 +36,7 @@ from .work_queue import (
 )
 
 if TYPE_CHECKING:
+    from asyncio import Future
     from collections.abc import Awaitable, Callable, Sequence
     from types import TracebackType
 
@@ -57,10 +66,13 @@ class IncrementalPublisherContext(Protocol):
         """Return the exception to raise when execution has been aborted."""
         ...  # pragma: no cover
 
-    async def cancel_incremental_work(
+    def cancel_incremental_work(
         self, reason: BaseException | None = None
-    ) -> None:
-        """Cancel all pending incremental work and close the stream sources."""
+    ) -> Awaitable[None] | None:
+        """Cancel all pending incremental work and close the stream sources.
+
+        Returns an awaitable for the cleanup or None if nothing must be awaited.
+        """
         ...  # pragma: no cover
 
     def run_async_work_finished_hook(self) -> None:
@@ -78,15 +90,17 @@ class SubsequentResults(AsyncGenerator[SubsequentIncrementalExecutionResult, Non
     For internal use only.
     """
 
-    __slots__ = "_finish", "_results", "_started"
+    __slots__ = "_finish", "_is_finishing", "_results", "_started"
 
     def __init__(
         self,
         results: AsyncGenerator[SubsequentIncrementalExecutionResult, None],
         finish: Callable[[], Awaitable[None]],
+        is_finishing: Callable[[], bool],
     ) -> None:
         self._results = results
         self._finish = finish
+        self._is_finishing = is_finishing
         self._started = False
 
     async def asend(self, value: None) -> SubsequentIncrementalExecutionResult:
@@ -115,14 +129,15 @@ class SubsequentResults(AsyncGenerator[SubsequentIncrementalExecutionResult, Non
             await self._finish()
 
     async def aclose(self) -> None:
-        """Close the stream, finishing the incremental execution."""
-        if self._started:
+        """Close the stream, finishing the incremental execution.
+
+        If this is already being finished, wait until this has been done.
+        """
+        self._started = True
+        if not self._is_finishing():
             await self._results.aclose()
-            return
         # a native async generator that has not been started runs no code when
         # it is closed, so the incremental execution must be finished here
-        self._started = True
-        await self._results.aclose()
         await self._finish()
 
 
@@ -149,11 +164,15 @@ class IncrementalPublisher:
     For internal use only.
     """
 
+    _cleanup: Future[None] | None
+    _finishing: bool
     _ids: dict[DeliveryGroup | ItemStream, str]
     _next_id: int
     _path_lists: RefMap[Path, list[str | int]]
 
     def __init__(self) -> None:
+        self._cleanup = None
+        self._finishing = False
         self._ids = {}
         self._next_id = 0
         # Paths are shared by every defer label at one response position, so the
@@ -187,7 +206,11 @@ class IncrementalPublisher:
 
         return ExperimentalIncrementalExecutionResults(
             initial_result,
-            SubsequentResults(self._subscribe(work_queue, context), finish),
+            SubsequentResults(
+                self._subscribe(work_queue, context),
+                finish,
+                lambda: self._finishing,
+            ),
         )
 
     def _path_to_list(self, path: Path | None) -> list[str | int]:
@@ -272,14 +295,42 @@ class IncrementalPublisher:
         finally:
             await self._finish(work_queue, context)
 
-    @staticmethod
     async def _finish(
-        work_queue: WorkQueue, context: IncrementalPublisherContext
+        self, work_queue: WorkQueue, context: IncrementalPublisherContext
     ) -> None:
-        """Finish the incremental execution."""
-        await work_queue.cancel()
-        await context.cancel_incremental_work()
-        context.run_async_work_finished_hook()
+        """Finish the incremental execution.
+
+        This is only done once and goes on when waiting for it is cancelled.
+        """
+        if not self._finishing:
+            self._finishing = True
+            self._cleanup = self._start_cleanup(work_queue, context)
+        if self._cleanup is not None:
+            await shield(self._cleanup)
+
+    @staticmethod
+    def _start_cleanup(
+        work_queue: WorkQueue, context: IncrementalPublisherContext
+    ) -> Future[None] | None:
+        """Cancel all work immediately and run the cleanup in its own task.
+
+        Returns this task or None if there is nothing to be awaited.
+        """
+        cancelled: Awaitable[None] | None = work_queue.cancel()
+        if cancelled is None:
+            cancelled = context.cancel_incremental_work()
+            if cancelled is None:
+                context.run_async_work_finished_hook()
+                return None
+
+        async def clean_up() -> None:
+            await cancelled
+            remaining = context.cancel_incremental_work()
+            if remaining is not None:
+                await remaining
+            context.run_async_work_finished_hook()
+
+        return run_cleanup(clean_up())
 
     def _handle_batch(
         self, batch: Sequence[WorkQueueEvent]

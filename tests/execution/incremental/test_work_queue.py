@@ -135,6 +135,15 @@ async def collect_work_run(work: Work) -> tuple[Any, Any, list[Any]]:
     return work_queue.initial_groups, work_queue.initial_streams, events
 
 
+async def close_queue(
+    work_queue: WorkQueue, reason: BaseException | None = None
+) -> None:
+    """Close the work queue and wait until all of its work has been cancelled"""
+    cleanup = work_queue.cancel(reason)
+    if cleanup is not None:
+        await cleanup
+
+
 def describe_work_queue():
     async def cancels_a_primed_task_discovered_after_its_parent_group_was_removed():
         parent = Group(name="parent")
@@ -157,7 +166,7 @@ def describe_work_queue():
         assert work_queue.initial_groups == []
         with pytest.raises(CancelledError):
             computation.result()
-        await wait_for(work_queue.cancel(), 1)
+        await wait_for(close_queue(work_queue), 1)
         assert closed == ["closed"]
         assert computation.pending_future is None
 
@@ -178,7 +187,7 @@ def describe_work_queue():
                 streams=[Stream(queue)],
             )
         )
-        await wait_for(work_queue.cancel(reason), 1)
+        await wait_for(close_queue(work_queue, reason), 1)
         with pytest.raises(StopAsyncIteration):
             await wait_for(anext(work_queue.events()), 1)
         await sleep(0)
@@ -213,7 +222,7 @@ def describe_work_queue():
             WorkQueueTerminationEvent(),
         ]
         assert child_queue.aborted_with == [error]
-        await wait_for(work_queue.cancel(), 1)
+        await wait_for(close_queue(work_queue), 1)
         assert closed == ["closed"]
 
     async def discards_a_completed_task_result_once_when_two_groups_are_cancelled():
@@ -223,7 +232,7 @@ def describe_work_queue():
         result = task.computation.result()
         work_queue = WorkQueue(Work(groups=groups, tasks=[task]))
 
-        await wait_for(work_queue.cancel(), 1)
+        await wait_for(close_queue(work_queue), 1)
         assert on_abort.call_count == 1
         assert task.computation.result() is result
 
@@ -247,7 +256,7 @@ def describe_work_queue():
             await sleep(0)
 
         reason = RuntimeError("closed")
-        await wait_for(work_queue.cancel(reason), 1)
+        await wait_for(close_queue(work_queue, reason), 1)
         assert abort_task.call_count == 1
         assert child_queue.aborted_with == [reason]
 
@@ -272,7 +281,7 @@ def describe_work_queue():
         next_task = ensure_future(anext(work_queue.events()))
         await wait_for(started.wait(), 1)
 
-        await wait_for(work_queue.cancel(), 1)
+        await wait_for(close_queue(work_queue), 1)
         with pytest.raises(StopAsyncIteration):
             await wait_for(next_task, 1)
         assert abort_parent.call_count == 0
@@ -287,7 +296,7 @@ def describe_work_queue():
 
         def close() -> Any:
             # must be done in another task, since this one will be cancelled
-            closing.append(ensure_future(work_queue.cancel()))
+            closing.append(ensure_future(close_queue(work_queue)))
             return never()
 
         closing: list[Future[None]] = []
@@ -314,7 +323,7 @@ def describe_work_queue():
         stream = Stream(FakeStreamQueue(never_stops=True))
 
         def close() -> Any:
-            closing.append(ensure_future(work_queue.cancel()))
+            closing.append(ensure_future(close_queue(work_queue)))
             return Event().wait()
 
         closing: list[Future[None]] = []
@@ -1352,7 +1361,7 @@ def describe_work_queue():
             StreamValuesEvent(root_stream, [1], [], []),
         ]
 
-        cancelled = ensure_future(work_queue.cancel())
+        cancelled = ensure_future(close_queue(work_queue))
         await sleep(0)
         assert child_task_cancelled is True
         assert child_stream_cancelled is True
@@ -1400,7 +1409,7 @@ def describe_work_queue():
         iterator = work_queue.events()
         await anext(iterator)
 
-        await work_queue.cancel(abort_reason)
+        await close_queue(work_queue, abort_reason)
 
         assert child_task_cancel_reasons == [abort_reason]
         assert child_stream_cancel_reasons == [abort_reason]
@@ -1424,7 +1433,7 @@ def describe_work_queue():
 
         consumer = ensure_future(consume())
         await sleep(0)  # park the consumer on the event channel
-        await work_queue.cancel()
+        await close_queue(work_queue)
         await consumer  # the stop sentinel ends the iteration
 
         assert events == []
@@ -1448,7 +1457,7 @@ def describe_work_queue():
         iterator = work_queue.events()
         consumer = ensure_future(anext(iterator))
         await sleep(0)
-        await work_queue.cancel()
+        await close_queue(work_queue)
         with pytest.raises(StopAsyncIteration):
             await consumer
 

@@ -1,6 +1,7 @@
 from asyncio import (
     CancelledError,
     Event,
+    Task,
     current_task,
     ensure_future,
     gather,
@@ -8,10 +9,12 @@ from asyncio import (
     sleep,
     wait_for,
 )
+from typing import Any
 
 import pytest
 
 from graphql.pyutils.task_cancellation import (
+    allow_cancelling_again,
     cancel_task,
     protect_task,
     settle_all,
@@ -91,6 +94,34 @@ def describe_protect_task():
         cancel_task(task)  # not protected any more
         await gather(task, return_exceptions=True)
         assert task.cancelled()
+
+
+class CustomTask:
+    """A task that is neither hashable nor weakly referenceable"""
+
+    __slots__ = ("task",)
+    __hash__ = None  # type: ignore[assignment]
+
+    def __init__(self, task: Task) -> None:
+        self.task = task
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.task, name)
+
+
+def describe_custom_tasks():
+    async def leaves_tasks_unprotected_that_cannot_be_remembered():
+        work = Work()
+        task: Any = CustomTask(work.task)
+        await wait_for(work.started.wait(), 1)
+        assert protect_task(task)
+        assert unprotect_task(task) is False
+        allow_cancelling_again(task)
+        assert cancel_task(task)
+        await wait_for(work.cleaning_up.wait(), 1)
+        work.release.set()
+        await gather(work.task, return_exceptions=True)
+        assert work.cleaned_up
 
 
 def describe_settle_all():

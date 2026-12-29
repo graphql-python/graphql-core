@@ -787,14 +787,11 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                 return None
             # Settle any awaitable items that a collection still holds before they
             # would be orphaned, or close an iterator creating its items on demand.
-            self.track_async_work(
-                collect_iterator_awaitables(
-                    cast("Iterator[Any]", iterator),
-                    materialized,
-                    is_awaitable,
-                    item_type,
-                )
+            awaitables = collect_iterator_awaitables(
+                cast("Iterator[Any]", iterator), materialized, self, item_type
             )
+            if awaitables:
+                self.settle_in_background(awaitables, cancellable=True)
             return None
 
         return StreamItemQueue(produce, on_abort, eager=enable_early_execution)

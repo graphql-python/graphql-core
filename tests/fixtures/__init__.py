@@ -45,6 +45,8 @@ def no_leftovers():
         )
     with catch_warnings(record=True) as caught:
         simplefilter("always")
+        # PyPy 3.12 itself uses a deprecated signature when closing async generators
+        simplefilter("ignore", DeprecationWarning)
 
         def collect_leftovers():
             # In PyPy, objects held by objects with finalizers are not collected in

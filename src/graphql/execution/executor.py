@@ -11,6 +11,7 @@ from asyncio import (
     get_running_loop,
     iscoroutine,
     isfuture,
+    shield,
     wait,
 )
 from collections import deque
@@ -19,6 +20,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -71,6 +73,7 @@ from ..pyutils.task_cancellation import (
     is_unstarted_task,
     observe_future,
     protect_task,
+    run_cleanup,
     settle_all,
     unprotect_task,
 )
@@ -962,8 +965,7 @@ class Executor(Generic[TContext]):
                     except (Exception, CancelledError):
                         # cancel incremental work started early and close the
                         # stream sources before re-raising, e.g. the abort reason
-                        await self.cancel_incremental_work()
-                        self.run_async_work_finished_hook()
+                        await self.finish_incremental_work()
                         raise
                     return self.build_response(data)
 
@@ -1745,29 +1747,59 @@ class Executor(Generic[TContext]):
         futures.add(future)
         future.add_done_callback(futures.discard)
 
-    async def cancel_incremental_work(
+    def cancel_incremental_work(
         self, reason: BaseException | None = None
-    ) -> None:
+    ) -> Coroutine[Any, Any, None] | None:
         """Cancel all pending incremental work and close the stream sources.
 
         Aborts the incremental work produced by this executor, which cancels
         the still pending incremental execution tasks and triggers the early
-        return of the stream sources, and cancels any remaining pending
-        incremental futures, waiting until all cancellation has settled.
+        return of the stream sources. Returns a coroutine that cancels any remaining
+        pending incremental futures and waits until all cancellation has settled,
+        or None if there is nothing to be awaited.
 
         :meta private:
         """
         abort_result = self.abort(reason)
-        if default_is_awaitable(abort_result):
-            await abort_result
-        futures = [*self._shared_state.discarded_tasks]
-        for future in futures:
-            cancel_aborted(future)
-        for future in self.pending_incremental_futures:
-            cancel_task(future)
-            futures.append(future)
-        await settle_all(futures)
-        await settle_all(self._shared_state.cleanups)
+        discarded_tasks = self._shared_state.discarded_tasks
+        cleanups = self._shared_state.cleanups
+        pending_futures = self.pending_incremental_futures
+        if abort_result is None and not (
+            discarded_tasks or cleanups or pending_futures
+        ):
+            return None
+
+        async def settle() -> None:
+            if default_is_awaitable(abort_result):
+                await abort_result
+            futures = [*discarded_tasks]
+            for future in futures:
+                cancel_aborted(future)
+            for future in pending_futures:
+                cancel_task(future)
+                futures.append(future)
+            await settle_all(futures)
+            while cleanups:
+                await wait(list(cleanups))
+
+        return settle()
+
+    async def finish_incremental_work(self) -> None:
+        """Cancel all pending incremental work and signal that it has finished.
+
+        The work is aborted immediately. The cleanup is run in its own task and goes on
+        when waiting for it is cancelled.
+
+        :meta private:
+        """
+        cancelled = self.cancel_incremental_work()
+
+        async def finish() -> None:
+            if cancelled is not None:
+                await cancelled
+            self.run_async_work_finished_hook()
+
+        await shield(run_cleanup(finish()))
 
     def settle_in_background(
         self, awaitables: list[Awaitable[Any]], cancellable: bool = False
@@ -1843,7 +1875,7 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         awaitables: list[Awaitable[Any]] = []
-        collect_discarded_value(value, type_, self.is_discarded_awaitable, awaitables)
+        collect_discarded_value(value, type_, self, awaitables)
         if awaitables:
             self.settle_in_background(awaitables)
 
@@ -2441,7 +2473,7 @@ class Executor(Generic[TContext]):
                 collect_iterator_awaitables(
                     iterator,
                     not read_failed and is_materialized(items),
-                    self.is_discarded_awaitable,
+                    self,
                     item_type,
                 )
             )
@@ -2943,7 +2975,7 @@ def is_materialized(items: Any) -> bool:
 def collect_iterator_awaitables(
     iterator: Iterator[Any],
     materialized: bool,
-    is_awaitable: Callable[[Any], bool],
+    executor: Executor,
     item_type: GraphQLOutputType,
 ) -> list[Awaitable[Any]]:
     """Discard a synchronous iterator after an abrupt completion.
@@ -2963,7 +2995,7 @@ def collect_iterator_awaitables(
         return awaitables
     try:
         for item in iterator:
-            collect_discarded_value(item, item_type, is_awaitable, awaitables)
+            collect_discarded_value(item, item_type, executor, awaitables)
     except Exception:
         close_iterator(iterator)
     return awaitables
@@ -2972,20 +3004,23 @@ def collect_iterator_awaitables(
 def collect_discarded_value(
     value: Any,
     type_: GraphQLOutputType,
-    is_awaitable: Callable[[Any], bool],
+    executor: Executor,
     awaitables: list[Awaitable[Any]],
 ) -> None:
-    """Collect the awaitables of a discarded value following its declared type."""
+    """Collect the awaitables of a discarded value following its declared type.
+
+    Asynchronous list sources held by the value are closed in the background.
+    """
     try:
         nullable_type = get_nullable_type(type_)
-        if is_awaitable(value):
+        if executor.is_discarded_awaitable(value):
             awaitables.append(
-                discard_awaited_list(value, nullable_type.of_type, is_awaitable)
+                discard_awaited_list(value, nullable_type.of_type, executor)
                 if is_list_type(nullable_type)
                 else value
             )
         elif is_list_type(nullable_type):
-            discard_list(value, nullable_type.of_type, is_awaitable, awaitables)
+            discard_list(value, nullable_type.of_type, executor, awaitables)
     except Exception:  # noqa: S110
         pass  # inspection must preserve the error reported by execution
 
@@ -2993,15 +3028,15 @@ def collect_discarded_value(
 def discard_list(
     items: Any,
     item_type: GraphQLOutputType,
-    is_awaitable: Callable[[Any], bool],
+    executor: Executor,
     awaitables: list[Awaitable[Any]],
 ) -> None:
     """Close a discarded list value or collect the awaitables that it holds."""
     if default_is_async_iterable(items):
-        awaitables.append(close_async_iterator(items.__aiter__()))
+        executor.clean_up_in_background(close_async_iterator(items.__aiter__()))
     elif is_materialized(items):
         awaitables.extend(
-            collect_iterator_awaitables(iter(items), True, is_awaitable, item_type)
+            collect_iterator_awaitables(iter(items), True, executor, item_type)
         )
     elif isinstance(items, Iterator):
         close_iterator(items)
@@ -3011,11 +3046,11 @@ def discard_list(
 async def discard_awaited_list(
     value: Awaitable[Any],
     item_type: GraphQLOutputType,
-    is_awaitable: Callable[[Any], bool],
+    executor: Executor,
 ) -> None:
     """Await a discarded list value, then settle what it still holds."""
     awaitables: list[Awaitable[Any]] = []
-    discard_list(await value, item_type, is_awaitable, awaitables)
+    discard_list(await value, item_type, executor, awaitables)
     await gather(*ensure_futures(awaitables), return_exceptions=True)
 
 

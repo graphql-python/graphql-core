@@ -10,6 +10,7 @@ from asyncio import (
     get_running_loop,
     wait,
 )
+from contextlib import suppress
 from enum import Enum
 from inspect import CORO_CREATED, getcoroutinestate
 from threading import local
@@ -19,7 +20,7 @@ from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
     from asyncio import Task
-    from collections.abc import Awaitable, Iterable, Sequence
+    from collections.abc import Awaitable, Coroutine, Iterable, Sequence
     from typing import TypeGuard
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "is_unstarted_task",
     "observe_future",
     "protect_task",
+    "run_cleanup",
     "settle_all",
     "unprotect_task",
 ]
@@ -55,6 +57,18 @@ class _Protection(Enum):
 _protected_tasks: WeakKeyDictionary[Future[Any], _Protection] = WeakKeyDictionary()
 
 
+def _get_protection(task: Future[Any]) -> _Protection | None:
+    try:
+        return _protected_tasks.get(task)
+    except TypeError:  # custom class that is not hashable or weakly referenceable
+        return None
+
+
+def _set_protection(task: Future[Any], protection: _Protection) -> None:
+    with suppress(TypeError):  # such a task stays unprotected
+        _protected_tasks[task] = protection
+
+
 def cancel_task(task: Future[Any]) -> bool:
     """Cancel a task, but not more than once and not while it is cleaning up.
 
@@ -65,18 +79,18 @@ def cancel_task(task: Future[Any]) -> bool:
 
     Returns whether the task will be cancelled because of this call.
     """
-    protection = _protected_tasks.get(task)
+    protection = _get_protection(task)
     if protection is None:
         if task.done():
             return False
         if is_unstarted_task(task):
             task.get_loop().call_soon(cancel_task, task)
         else:
-            _protected_tasks[task] = _Protection.CANCELLED
+            _set_protection(task, _Protection.CANCELLED)
             task.cancel()
         return True
     if protection is _Protection.CLEANING_UP:
-        _protected_tasks[task] = _Protection.CANCEL_LATER
+        _set_protection(task, _Protection.CANCEL_LATER)
         return True
     return False
 
@@ -98,9 +112,9 @@ def protect_task(task: Future[Any]) -> bool:
     Returns False if the task has already been protected. Otherwise, the caller must
     remove the protection again with ``unprotect_task()``.
     """
-    if task in _protected_tasks:
+    if _get_protection(task) is not None:
         return False
-    _protected_tasks[task] = _Protection.CLEANING_UP
+    _set_protection(task, _Protection.CLEANING_UP)
     return True
 
 
@@ -109,12 +123,16 @@ def unprotect_task(task: Future[Any]) -> bool:
 
     Returns whether the task shall be cancelled now.
     """
-    return _protected_tasks.pop(task, None) is _Protection.CANCEL_LATER
+    protection = _get_protection(task)
+    if protection is None:
+        return False
+    del _protected_tasks[task]
+    return protection is _Protection.CANCEL_LATER
 
 
 def allow_cancelling_again(task: Future[Any]) -> None:
     """Allow to cancel a task again that has obviously ignored its cancellation."""
-    if _protected_tasks.get(task) is _Protection.CANCELLED:
+    if _get_protection(task) is _Protection.CANCELLED:
         del _protected_tasks[task]
 
 
@@ -131,6 +149,23 @@ async def finish_cleanup(cleanup: Awaitable[Any]) -> None:
         cancelled = protected and unprotect_task(task)
     if cancelled:
         raise CancelledError
+
+
+_running_cleanups: set[Future[Any]] = set()
+
+
+def run_cleanup(cleanup: Coroutine[Any, Any, None]) -> Future[None]:
+    """Run a cleanup in its own task and return this task.
+
+    It can be awaited with ``asyncio.shield()``, so that the cleanup goes on when the
+    task waiting for it is cancelled.
+    """
+    task = ensure_future(cleanup)
+    # keep a reference to the task so that it is not garbage collected
+    _running_cleanups.add(task)
+    task.add_done_callback(_running_cleanups.discard)
+    task.add_done_callback(observe_future)
+    return task
 
 
 class _CancelledLevels(local):

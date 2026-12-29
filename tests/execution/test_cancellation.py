@@ -1027,28 +1027,27 @@ def describe_execute_cancellation():
             await anext(result.subsequent_results)
 
     async def finishes_a_stream_discarded_with_pending_initial_result_of_execute_sync():
-        async def item() -> str:
-            settled.append("item")
-            return "item"
+        async def item() -> str:  # pragma: no cover
+            pytest.fail("Should not be started")
 
         async def blocker(_info) -> str:
             return "done"  # pragma: no cover
 
-        settled: list[str] = []
+        coroutine = item()
         finished = Event()
         with no_leftovers():
             with pytest.raises(RuntimeError, match="failed to complete synchronously"):
                 execute_sync(
                     schema,
                     parse("{ todo { items @stream } blocker }"),
-                    {"todo": {"items": [item()]}, "blocker": blocker},
+                    {"todo": {"items": [coroutine]}, "blocker": blocker},
                     hooks=ExecutionHooks(
                         async_work_finished=lambda _info: finished.set()
                     ),
                     check_sync=True,
                 )
             await wait_for(finished.wait(), 1)
-        assert settled == ["item"]
+        assert getcoroutinestate(coroutine) == CORO_CLOSED
 
     async def preserves_a_caller_abort_and_partial_incremental_result_in_execute_sync():
         controller = AbortController()
@@ -1603,6 +1602,83 @@ def describe_execute_cancellation():
 
         async def closes_eager_deferred_lists_as_their_rows_are_nulled():
             await expect_nulled_rows_closed("... @defer { items }")
+
+        async def runs_the_finished_hook_after_a_deferred_resolver_has_cleaned_up():
+            required = get_running_loop().create_future()
+            started, finished = Event(), Event()
+            log: list[str] = []
+
+            async def slow(_info):
+                started.set()
+                try:
+                    await Event().wait()
+                finally:
+                    for _ in range(20):
+                        await sleep(0)
+                    log.append("cleaned up")
+
+            result = experimental_execute_incrementally(
+                build_schema(
+                    "type Query { row: Row }"
+                    " type Row { slow: String required: String! }"
+                ),
+                parse("{ row { required ... @defer { slow } } }"),
+                {"row": {"slow": slow, "required": required}},
+                enable_early_execution=True,
+                hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+            )
+            assert isinstance(result, Awaitable)
+            with no_leftovers():
+                task = ensure_future(result)
+                await wait_for(started.wait(), 1)
+                required.set_result(None)
+                result = await wait_for(task, 1)
+                assert isinstance(result, ExecutionResult)
+                assert result.data == {"row": None}
+                assert log == []
+                await wait_for(finished.wait(), 1)
+            assert log == ["cleaned up"]
+
+    async def finishes_an_execution_that_is_cancelled_again_while_cleaning_up():
+        cleaning_up, release = Event(), Event()
+        log: list[str] = []
+
+        async def items(_info):
+            try:
+                yield 1
+                await Event().wait()  # pragma: no cover
+            finally:
+                cleaning_up.set()
+                await release.wait()
+                log.append("closed")
+
+        async def blocker(_info):
+            await Event().wait()
+
+        result = experimental_execute_incrementally(
+            build_schema("type Query { items: [Int] blocker: String }"),
+            parse("{ items @stream blocker }"),
+            {"items": items, "blocker": blocker},
+            enable_early_execution=True,
+            hooks=ExecutionHooks(
+                async_work_finished=lambda _info: log.append("finished")
+            ),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            for _ in range(5):
+                await sleep(0)
+            task.cancel()
+            await wait_for(cleaning_up.wait(), 1)
+            task.cancel()
+            with pytest.raises(CancelledError):
+                await task
+            assert log == []
+            release.set()
+            for _ in range(10):
+                await sleep(0)
+        assert log == ["closed", "finished"]
 
     async def closes_active_lists_below_nulled_parents_and_leaves_sibling_lists_open():
         keep = PendingSource()
