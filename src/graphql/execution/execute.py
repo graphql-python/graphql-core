@@ -137,6 +137,12 @@ def execute(  # noqa: PLR0913, PLR0917
     fields continue to execute. Errors from fields of non-null type may propagate to
     the nearest nullable parent, which can be the entire response data.
 
+    If a running operation is aborted via the ``abort_signal``, an
+    :exc:`~graphql.execution.AbortedGraphQLExecutionError` is raised, either
+    immediately or when the result is awaited. Its ``aborted_result`` attribute holds
+    the partial result, or an awaitable resolving to it. This also tells which fields
+    of an aborted mutation have been completed.
+
     This function does not support incremental delivery (``@defer`` and
     ``@stream``). Use :func:`~graphql.execution.experimental_execute_incrementally`
     to execute operations with incremental delivery enabled.

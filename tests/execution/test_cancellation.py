@@ -571,6 +571,40 @@ def describe_execute_cancellation():
             ],
         )
 
+    @pytest.mark.parametrize("kind", ["synchronous", "asynchronous"])
+    async def preserves_completed_mutation_fields_on_the_abort_error(kind):
+        controller = AbortController()
+        reason = RuntimeError("cancelled")
+
+        async def foo(_info) -> str:
+            return "saved"
+
+        def bar(_info) -> str:
+            controller.abort(reason)
+            return "done"
+
+        async def execute_mutation() -> Any:
+            result = execute(
+                schema,
+                parse("mutation { foo bar skipped: foo }"),
+                {"foo": "saved" if kind == "synchronous" else foo, "bar": bar},
+                abort_signal=controller.signal,
+            )
+            assert kind == "asynchronous"
+            assert isinstance(result, Awaitable)
+            return await wait_for(result, 1)
+
+        with pytest.raises(AbortedGraphQLExecutionError, match="cancelled") as exc_info:
+            await execute_mutation()
+        assert exc_info.value.__cause__ is reason
+        aborted_result = exc_info.value.aborted_result
+        if is_awaitable(aborted_result):
+            aborted_result = await wait_for(aborted_result, 1)
+        assert aborted_result == (
+            {"foo": "saved", "bar": "done", "skipped": None},
+            [{"message": "Aborted!", "locations": [(1, 20)], "path": ["skipped"]}],
+        )
+
     def skips_the_subscription_source_resolver_when_setup_starts_after_abort():
         controller = AbortController()
         controller.abort(RuntimeError("cancelled before setup"))

@@ -1004,7 +1004,6 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         is_awaitable = self.is_awaitable
-        abort_signal = self.abort_signal
 
         def reducer(
             results: dict[str, Any],
@@ -1012,10 +1011,9 @@ class Executor(Generic[TContext]):
         ) -> AwaitableOrValue[dict[str, Any]]:
             response_name, field_details_list = field_item
             field_path = Path(path, response_name, parent_type.name)
-            if abort_signal is not None and abort_signal.aborted:
-                # Reject the whole operation rather than serially completing the
-                # remaining fields with located abort errors.
-                raise self.abort_error()
+            if self.is_aborted():
+                self.skip_field(parent_type, field_details_list, field_path, results)
+                return results
             result = self.execute_field(
                 parent_type,
                 source_value,
