@@ -13,12 +13,19 @@ from graphql.type import (
 )
 from graphql.validation import ValidationRule
 
-from .fixtures import cleanup
+from .fixtures import cleanup, no_leftovers
 
 pytestmark = [
     pytest.mark.anyio,
     pytest.mark.filterwarnings("ignore:coroutine .* was never awaited:RuntimeWarning"),
 ]
+
+
+NOT_SYNCHRONOUS = r"^GraphQL execution failed to complete synchronously\.$"
+
+
+def must_not_be_called(*_args, **_kwargs):
+    raise AssertionError("must not be called")  # pragma: no cover
 
 
 def _resolve_context_echo(_source, info):
@@ -350,6 +357,32 @@ def describe_graphql_sync():
         result = graphql_sync(schema, "{ syncField }", root_value="rootValue")
 
         assert result == ({"syncField": "rootValue"}, None)
+
+    async def stops_before_validation_when_the_parser_returns_an_awaitable():
+        async def custom_parse(source, **options):  # pragma: no cover
+            return default_harness.parse(source, **options)
+
+        harness = default_harness._replace(
+            parse=custom_parse,
+            validate=must_not_be_called,
+            execute=must_not_be_called,
+        )
+        with no_leftovers():
+            with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+                graphql_sync(schema, "{ syncField }", harness=harness)
+            await sleep(0)
+
+    async def stops_before_execution_when_validation_returns_an_awaitable():
+        async def custom_validate(*_args, **_kwargs):  # pragma: no cover
+            return []
+
+        harness = default_harness._replace(
+            validate=custom_validate, execute=must_not_be_called
+        )
+        with no_leftovers():
+            with pytest.raises(RuntimeError, match=NOT_SYNCHRONOUS):
+                graphql_sync(schema, "{ syncField }", harness=harness)
+            await sleep(0)
 
     async def throws_for_asynchronous_execution():
         # Unlike graphql-js, graphql_sync only detects asynchronous execution when

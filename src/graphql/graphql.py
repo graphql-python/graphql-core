@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from inspect import iscoroutine
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .error import GraphQLError
 from .execution import ExecutionResult, Executor, Middleware
@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from .validation import ASTValidationRule
 
 __all__ = ["graphql", "graphql_sync"]
+
+T = TypeVar("T")
 
 
 async def graphql(  # noqa: PLR0913, PLR0917
@@ -352,41 +354,111 @@ def graphql_sync(  # noqa: PLR0913, PLR0917
         else (None if check_sync else assume_not_awaitable)
     )
     is_async_iterable = assume_not_async_iterable if not check_sync else None
-    result = graphql_impl(
-        schema,
-        source,
-        root_value,
-        context_value,
-        variable_values,
-        operation_name,
-        field_resolver,
-        type_resolver,
-        middleware,
-        executor_class,
-        is_awaitable,
-        is_async_iterable,
-        hide_suggestions,
-        abort_signal,
-        no_location,
-        max_tokens,
-        experimental_fragment_arguments,
-        rules,
-        max_errors,
-        harness,
-        max_lexical_tokens,
-        max_comments,
-        max_source_length,
+
+    # Stop at the first stage that does not complete synchronously.
+    document = require_synchronous(
+        parse_request(
+            schema,
+            source,
+            harness,
+            no_location,
+            max_tokens,
+            experimental_fragment_arguments,
+            max_lexical_tokens,
+            max_comments,
+            max_source_length,
+        )
+    )
+    if isinstance(document, ExecutionResult):
+        return document
+
+    validation_errors = require_synchronous(
+        harness.validate(
+            schema, document, rules, max_errors, hide_suggestions=hide_suggestions
+        )
+    )
+    if validation_errors:
+        return ExecutionResult(data=None, errors=validation_errors)
+
+    return require_synchronous(
+        harness.execute(
+            schema,
+            document,
+            root_value,
+            context_value,
+            variable_values,
+            operation_name,
+            field_resolver,
+            type_resolver,
+            None,
+            50,
+            False,
+            middleware,
+            executor_class,
+            is_awaitable,
+            is_async_iterable,
+            hide_suggestions=hide_suggestions,
+            abort_signal=abort_signal,
+        )
     )
 
-    # Assert that the execution was synchronous.
-    if default_is_awaitable(result):
-        if iscoroutine(result):  # pragma: no branch
+
+def require_synchronous(value: AwaitableOrValue[T]) -> T:
+    """Assert that the given result of a request stage is not awaitable.
+
+    :meta private:
+    """
+    if default_is_awaitable(value):
+        if iscoroutine(value):  # pragma: no branch
             # close the coroutine to avoid a "was never awaited" warning
-            result.close()
+            value.close()
         msg = "GraphQL execution failed to complete synchronously."
         raise RuntimeError(msg)
+    return cast("T", value)
 
-    return cast("ExecutionResult", result)
+
+def parse_request(
+    schema: GraphQLSchema,
+    source: str | Source,
+    harness: GraphQLHarness,
+    no_location: bool,
+    max_tokens: int | None,
+    experimental_fragment_arguments: bool,
+    max_lexical_tokens: int | None,
+    max_comments: int | None,
+    max_source_length: int | None,
+) -> AwaitableOrValue[DocumentNode] | ExecutionResult:
+    """Validate the schema and parse the source of a request.
+
+    Returns an execution result with only errors if one of these steps fails.
+
+    :meta private:
+    """
+    if schema_validation_errors := validate_schema(schema):
+        return ExecutionResult(data=None, errors=schema_validation_errors)
+
+    # Pass these limits only when set, so that a custom harness
+    # with a parse function that does not know them keeps working.
+    parse_limits = {
+        name: limit
+        for name, limit in (
+            ("max_lexical_tokens", max_lexical_tokens),
+            ("max_comments", max_comments),
+            ("max_source_length", max_source_length),
+        )
+        if limit is not None
+    }
+
+    try:
+        return harness.parse(
+            source,
+            no_location=no_location,
+            max_tokens=max_tokens,
+            experimental_fragment_arguments=experimental_fragment_arguments,
+            **parse_limits,
+        )
+    except GraphQLError as error:
+        return ExecutionResult(data=None, errors=[error])
 
 
 def graphql_impl(  # noqa: PLR0913, PLR0917
@@ -418,9 +490,6 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
 
     :meta private:
     """
-    # Validate Schema
-    if schema_validation_errors := validate_schema(schema):
-        return ExecutionResult(data=None, errors=schema_validation_errors)
 
     def check_validation_and_execute(
         validation_errors: list[GraphQLError], document: DocumentNode
@@ -474,29 +543,19 @@ def graphql_impl(  # noqa: PLR0913, PLR0917
             cast("list[GraphQLError]", validation_result), document
         )
 
-    # Pass these limits only when set, so that a custom harness
-    # with a parse function that does not know them keeps working.
-    parse_limits = {
-        name: limit
-        for name, limit in (
-            ("max_lexical_tokens", max_lexical_tokens),
-            ("max_comments", max_comments),
-            ("max_source_length", max_source_length),
-        )
-        if limit is not None
-    }
-
-    # Parse
-    try:
-        document = harness.parse(
-            source,
-            no_location=no_location,
-            max_tokens=max_tokens,
-            experimental_fragment_arguments=experimental_fragment_arguments,
-            **parse_limits,
-        )
-    except GraphQLError as error:
-        return ExecutionResult(data=None, errors=[error])
+    document = parse_request(
+        schema,
+        source,
+        harness,
+        no_location,
+        max_tokens,
+        experimental_fragment_arguments,
+        max_lexical_tokens,
+        max_comments,
+        max_source_length,
+    )
+    if isinstance(document, ExecutionResult):
+        return document
 
     if default_is_awaitable(document):
 

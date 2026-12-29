@@ -1,8 +1,11 @@
 """Fixtures for graphql tests"""
 
 import json
+from asyncio import get_running_loop
+from contextlib import contextmanager, suppress
 from gc import collect
 from pathlib import Path
+from warnings import catch_warnings, simplefilter
 
 import pytest
 
@@ -13,6 +16,7 @@ __all__ = [
     "kitchen_sink_query",
     "kitchen_sink_sdl",
     "large_query",
+    "no_leftovers",
 ]
 
 
@@ -23,6 +27,34 @@ def cleanup(rounds=5):
     """
     for _generation in range(rounds):
         collect()
+
+
+@contextmanager
+def no_leftovers():
+    """Check that no asynchronous work is left behind.
+
+    Fails if a coroutine has never been awaited, if a pending task is destroyed, or if
+    the exception of a future is never retrieved.
+    """
+    messages = []
+    loop = None
+    with suppress(RuntimeError):
+        loop = get_running_loop()
+        loop.set_exception_handler(
+            lambda _loop, context: messages.append(context["message"])
+        )
+    cleanup()  # do not report what other tests have left behind
+    messages.clear()
+    try:
+        with catch_warnings(record=True) as caught:
+            simplefilter("always")
+            yield
+            cleanup()
+    finally:
+        if loop is not None:
+            loop.set_exception_handler(None)
+    messages.extend(str(warning.message) for warning in caught)
+    assert messages == []
 
 
 def read_graphql(name):
