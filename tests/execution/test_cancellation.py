@@ -242,6 +242,66 @@ async def expect_unpublished_work_closed(source: str) -> None:
         assert events == ["author", "hook"]
 
 
+async def expect_nulled_rows_closed(selection: str) -> None:
+    loop = get_running_loop()
+
+    class Row:
+        def __init__(self) -> None:
+            self.items = PendingSource()
+            self.required = loop.create_future()
+
+        async def fail(self) -> None:
+            await wait_for(self.items.pulling.wait(), 1)
+            self.required.set_result(None)
+            for _ in range(20):
+                await sleep(0)
+
+    first, second = Row(), Row()
+    later, blocker = loop.create_future(), loop.create_future()
+    finished: list[int] = []
+
+    result = experimental_execute_incrementally(
+        build_schema(
+            """
+            type Query { rows: [Row] blocker: String }
+            type Row { items: [String] required: String! }
+            """
+        ),
+        parse(f"{{ rows {{ required {selection} }} blocker }}"),
+        {"rows": [first, later], "blocker": blocker},
+        enable_early_execution=True,
+        hooks=ExecutionHooks(
+            async_work_finished=lambda _info: finished.append(
+                first.items.closed + second.items.closed
+            )
+        ),
+    )
+    assert isinstance(result, Awaitable)
+    with no_leftovers():
+        task = ensure_future(result)
+        await first.fail()
+        assert (first.items.pulls, first.items.closed) == (1, 1)
+        later.set_result(second)
+        await second.fail()
+        assert (second.items.pulls, second.items.closed) == (1, 1)
+        blocker.set_result("ok")
+        assert await wait_for(task, 1) == (
+            {"rows": [None, None], "blocker": "ok"},
+            [
+                {
+                    "message": "Cannot return null"
+                    " for non-nullable field Row.required.",
+                    "locations": [(1, 10)],
+                    "path": ["rows", index, "required"],
+                }
+                for index in range(2)
+            ],
+        )
+        await sleep(0)
+        assert finished == [2]
+    assert (first.items.closed, second.items.closed) == (1, 1)
+
+
 async def expect_deferred_resolver_stopped(source: str) -> None:
     controller = AbortController()
     started, finished = Event(), Event()
@@ -1536,6 +1596,13 @@ def describe_execute_cancellation():
                 ],
             )
         assert calls == ["is_type_of"]
+
+    def describe_null_propagation_before_the_initial_response():
+        async def closes_eager_streams_as_their_rows_are_nulled():
+            await expect_nulled_rows_closed("items @stream")
+
+        async def closes_eager_deferred_lists_as_their_rows_are_nulled():
+            await expect_nulled_rows_closed("... @defer { items }")
 
     async def closes_active_lists_below_nulled_parents_and_leaves_sibling_lists_open():
         keep = PendingSource()

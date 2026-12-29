@@ -1805,19 +1805,19 @@ class Executor(Generic[TContext]):
         future.add_done_callback(background_futures.discard)
         return future
 
-    def clean_up_in_background(self, cleanup: Awaitable[Any]) -> None:
-        """Run a cleanup in the background.
+    def clean_up_in_background(self, *cleanups: Awaitable[Any]) -> None:
+        """Run cleanups in the background.
 
         In contrast to other things that are settled in the background, this is waited
         for when the incremental execution is stopped.
 
         :meta private:
         """
-        future = self.settle_in_background([cleanup])
+        future = self.settle_in_background(list(cleanups))
         if future is not None:  # pragma: no branch
-            cleanups = self._shared_state.cleanups
-            cleanups.add(future)
-            future.add_done_callback(cleanups.discard)
+            pending_cleanups = self._shared_state.cleanups
+            pending_cleanups.add(future)
+            future.add_done_callback(pending_cleanups.discard)
 
     def add_discarded_tasks(self, tasks: list[Future[Any]]) -> None:
         """Remember tasks to be cancelled when the incremental execution is stopped.

@@ -18,6 +18,7 @@ from ..executor import (
     collect_iterator_awaitables,
     to_error_nodes,
 )
+from ..pending_work import PendingWork
 from .build_execution_plan import build_execution_plan
 from .computation import Computation
 from .incremental_publisher import IncrementalPublisher
@@ -26,7 +27,7 @@ from .work_queue import Work, WorkResult, WorkTask
 
 if TYPE_CHECKING:
     from asyncio import Future
-    from collections.abc import AsyncIterator, Iterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
 
     from ...pyutils import AwaitableOrValue, Path, SetMap
     from ...type import (
@@ -171,16 +172,43 @@ class StreamItemValue(NamedTuple):
 class CollectedIncrementalWork:
     """Incremental work collected by an executor, allocated on demand."""
 
-    __slots__ = "groups", "streams", "tasks"
+    __slots__ = "groups", "pending", "streams", "tasks"
 
     groups: list[DeliveryGroup]
     tasks: list[ExecutionGroup]
     streams: list[ItemStream]
 
+    pending: PendingWork[ExecutionGroup | ItemStream] | None
+    """The tasks and streams by path, collected when a position is nulled."""
+
     def __init__(self) -> None:
         self.groups = []
         self.tasks = []
         self.streams = []
+        self.pending = None
+
+    def add_task(self, task: ExecutionGroup) -> None:
+        """Add an execution group."""
+        self.tasks.append(task)
+        if self.pending is not None:
+            self.pending.add(task.path, task)
+
+    def add_stream(self, stream: ItemStream) -> None:
+        """Add an item stream."""
+        self.streams.append(stream)
+        if self.pending is not None:
+            self.pending.add(stream.path, stream)
+
+    def get_pending(self) -> PendingWork[ExecutionGroup | ItemStream]:
+        """Get the tasks and streams that have not been cancelled by path."""
+        pending = self.pending
+        if pending is None:
+            pending = self.pending = PendingWork()
+            for task in self.tasks:
+                pending.add(task.path, task)
+            for stream in self.streams:
+                pending.add(stream.path, stream)
+        return pending
 
 
 class MemoizedExecutionPlans(NamedTuple):
@@ -239,24 +267,54 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         work = self.incremental_work
         if work is None:
             return None
-        awaitables: list[Any] = []
-        is_awaitable = self.is_awaitable
+        awaitables: list[Awaitable[Any]] = []
         for task in work.tasks:
+            self.abort_task_or_stream(task, reason, awaitables)
+        for stream in work.streams:
+            self.abort_task_or_stream(stream, reason, awaitables)
+        return settle_all(awaitables) if awaitables else None
+
+    def abort_task_or_stream(
+        self,
+        task_or_stream: ExecutionGroup | ItemStream,
+        reason: BaseException | None,
+        awaitables: list[Awaitable[Any]],
+    ) -> None:
+        """Abort an execution group or an item stream produced by this executor.
+
+        Adds everything that must be awaited to finish this to the given awaitables.
+        """
+        if isinstance(task_or_stream, ItemStream):
+            abort_result = task_or_stream.queue.abort(reason)
+        else:
+            computation = task_or_stream.computation
             # also settle the future that abort() cancels
-            pending_future = task.computation.pending_future
-            abort_result = task.computation.abort(reason)
+            pending_future = computation.pending_future
             if pending_future is not None:
                 awaitables.append(pending_future)
-            if is_awaitable(abort_result):
-                awaitables.append(abort_result)
-        for stream in work.streams:
-            abort_result = stream.queue.abort(reason)
-            if is_awaitable(abort_result):
-                awaitables.append(abort_result)
-        if not awaitables:
-            return None
+            abort_result = computation.abort(reason)
+        if self.is_awaitable(abort_result):
+            awaitables.append(abort_result)
 
-        return settle_all(awaitables)
+    def cancel_work_at(self, path: Path | None, error: GraphQLError) -> None:
+        """Cancel the work at or below the given position, which has been nulled.
+
+        This includes the execution groups and item streams that have been produced.
+        """
+        super().cancel_work_at(path, error)
+        work = self.incremental_work
+        if work is None:
+            return
+        pending = work.get_pending()
+        awaitables: list[Awaitable[Any]] = []
+
+        def cancel(task_or_stream: ExecutionGroup | ItemStream) -> None:
+            pending.delete(task_or_stream.path, task_or_stream)
+            self.abort_task_or_stream(task_or_stream, error, awaitables)
+
+        pending.for_each_at(path, cancel)
+        if awaitables:
+            self.clean_up_in_background(*awaitables)
 
     def abort_in_background(self, reason: BaseException | None = None) -> None:
         """Abort the produced incremental work, settling cleanup in background.
@@ -440,7 +498,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         delivery_group_map: DeliveryGroupMap,
     ) -> None:
         """Create execution groups for the new deferred grouped field sets."""
-        append_task = self.get_or_create_incremental_work().tasks.append
+        add_task = self.get_or_create_incremental_work().add_task
         parent_defer_usages = self.defer_usage_set
         enable_early_execution = self.enable_early_execution
         for defer_usage_set, grouped_field_set in new_grouped_field_sets.items():
@@ -466,7 +524,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                 )
 
             computation = Computation(execute_group, sub_executor.abort)
-            append_task(ExecutionGroup(delivery_groups, computation, path))
+            add_task(ExecutionGroup(delivery_groups, computation, path))
 
             if enable_early_execution:
                 if should_defer(parent_defer_usages, defer_usage_set):
@@ -562,10 +620,8 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
     def get_incremental_work(self) -> Work | None:
         """Get the incremental work produced by this executor.
 
-        When errors have been collected, execution groups and item streams
-        whose position has been nulled via error propagation are aborted and
-        filtered out before they reach the scheduler, cancelling work that is
-        no longer being delivered.
+        Execution groups and item streams whose position has been nulled via error
+        propagation have already been cancelled and are filtered out here.
         """
         work = self.incremental_work
         if work is None:
@@ -577,30 +633,11 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             return Work(groups, tasks, streams)
 
         has_nulled_position = collected_errors.has_nulled_position
-        cancellation_reason = RuntimeError(
-            "Cancelled secondary to null within original result"
+        return Work(
+            groups,
+            [task for task in tasks if not has_nulled_position(task.path)],
+            [stream for stream in streams if not has_nulled_position(stream.path)],
         )
-
-        filtered_tasks: list[ExecutionGroup] = []
-        for task in tasks:
-            if has_nulled_position(task.path):
-                self.settle_abort_result(task.computation.abort(cancellation_reason))
-            else:
-                filtered_tasks.append(task)
-
-        filtered_streams: list[ItemStream] = []
-        for stream in streams:
-            if has_nulled_position(stream.path):
-                self.settle_abort_result(stream.queue.abort(cancellation_reason))
-            else:
-                filtered_streams.append(stream)
-
-        return Work(groups, filtered_tasks, filtered_streams)
-
-    def settle_abort_result(self, abort_result: AwaitableOrValue[None]) -> None:
-        """Settle the asynchronous part of an abort in the background."""
-        if self.is_awaitable(abort_result):
-            self.clean_up_in_background(abort_result)
 
     def get_new_delivery_group_map(
         self,
@@ -671,7 +708,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
         item_stream = ItemStream(path, stream_usage.label, queue, index)
 
-        self.get_or_create_incremental_work().streams.append(item_stream)
+        self.get_or_create_incremental_work().add_stream(item_stream)
         return True
 
     def build_stream_item_queue(
