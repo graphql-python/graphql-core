@@ -3,12 +3,7 @@
 from typing import Any, List
 
 from ...error import GraphQLError
-from ...language import (
-    FragmentDefinitionNode,
-    OperationDefinitionNode,
-    VisitorAction,
-    SKIP,
-)
+from ...language import FragmentDefinitionNode, VisitorAction, SKIP
 from . import ASTValidationContext, ASTValidationRule
 
 __all__ = ["NoUnusedFragmentsRule"]
@@ -38,18 +33,7 @@ class NoUnusedFragmentsRule(ASTValidationRule):
 
     def __init__(self, context: ASTValidationContext):
         super().__init__(context)
-        self.operation_defs: List[OperationDefinitionNode] = []
         self.fragment_defs: List[FragmentDefinitionNode] = []
-
-    def enter_operation_definition(
-        self, node: OperationDefinitionNode, *_args: Any
-    ) -> VisitorAction:
-        """Called when entering an operation definition node.
-
-        :meta private:
-        """
-        self.operation_defs.append(node)
-        return SKIP
 
     def enter_fragment_definition(
         self, node: FragmentDefinitionNode, *_args: Any
@@ -66,13 +50,19 @@ class NoUnusedFragmentsRule(ASTValidationRule):
 
         :meta private:
         """
-        get_fragments = self.context.get_recursively_referenced_fragments_for_operations
-        fragment_names_used = {
-            fragment.name.value for fragment in get_fragments(self.operation_defs)
-        }
-        for fragment_def in self.fragment_defs:
+        fragment_defs = self.fragment_defs
+        if not fragment_defs:
+            return
+        used_fragments = (
+            self.context.get_recursively_referenced_fragments_for_operations()
+        )
+        # Each reachable definition appears only once.
+        if len(used_fragments) == len(fragment_defs):
+            return
+        used_names = {fragment.name.value for fragment in used_fragments}
+        for fragment_def in fragment_defs:
             frag_name = fragment_def.name.value
-            if frag_name not in fragment_names_used:
+            if frag_name not in used_names:
                 self.report_error(
                     GraphQLError(f"Fragment '{frag_name}' is never used.", fragment_def)
                 )

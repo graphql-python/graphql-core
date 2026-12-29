@@ -7,9 +7,11 @@ from typing import (
     Collection,
     Dict,
     FrozenSet,
+    KeysView,
     List,
     NamedTuple,
     Optional,
+    Tuple,
     Union,
     cast,
 )
@@ -52,11 +54,11 @@ __all__ = [
 
 NodeWithSelectionSet = Union[OperationDefinitionNode, FragmentDefinitionNode]
 
-# The maximum amount of work spent on fragments shared by the operations of a single
-# document, counted in fragment spreads and variable usages. Once it is exhausted,
-# validation is aborted with a "Validation aborted." error. Unlike GraphQL.js, the
-# budget can be raised or lowered by assigning to
-# ``graphql.validation.validation_context.MAX_FRAGMENT_WORK``.
+# The maximum amount of work spent on repeated scans of the fragments shared by the
+# operations of a single document, counted in the scanned items, such as fragment
+# spreads and variable usages. Once it is exhausted, validation is aborted with a
+# "Validation aborted." error. Unlike GraphQL.js, the budget can be raised or lowered
+# by assigning to ``graphql.validation.validation_context.MAX_FRAGMENT_WORK``.
 MAX_FRAGMENT_WORK = 50_000
 
 
@@ -119,9 +121,14 @@ class ASTValidationContext:
     document: DocumentNode
     """The document AST being validated."""
 
+    # This budget is shared across operations, because the whole document is checked.
     _remaining_fragment_work: int
+    # keyed by the ids of the collections, which are kept alive as the values
+    _visited_fragment_collections: Dict[int, Collection]
     _fragments: Optional[Dict[str, FragmentDefinitionNode]]
     _fragment_spreads: Dict[SelectionSetNode, List[FragmentSpreadNode]]
+    # keyed by the ids of the spread lists, which are kept alive with the values
+    _direct_fragment_names: Dict[int, Tuple[List[FragmentSpreadNode], KeysView[str]]]
     _recursively_referenced_fragments: Dict[
         FrozenSet[str], List[FragmentDefinitionNode]
     ]
@@ -131,10 +138,12 @@ class ASTValidationContext:
         self, ast: DocumentNode, on_error: Callable[[GraphQLError], None]
     ) -> None:
         self._remaining_fragment_work = MAX_FRAGMENT_WORK
+        self._visited_fragment_collections = {}
         self.document = ast
         self.on_error = on_error  # type: ignore
         self._fragments = None
         self._fragment_spreads = {}
+        self._direct_fragment_names = {}
         self._recursively_referenced_fragments = {}
         self._fragment_graph = None
 
@@ -256,14 +265,16 @@ class ASTValidationContext:
         >>> [fragment.name.value for fragment in fragments]
         ['A', 'B']
         """
-        return self.get_recursively_referenced_fragments_for_operations([operation])
+        spreads = self.get_fragment_spreads(operation.selection_set)
+        return self._get_referenced_fragments(self._get_direct_fragment_names(spreads))
 
     def get_recursively_referenced_fragments_for_operations(
-        self, operations: Collection[OperationDefinitionNode]
+        self, operations: Optional[Collection[OperationDefinitionNode]] = None
     ) -> List[FragmentDefinitionNode]:
         """Get all fragments referenced by the operations, directly or indirectly.
 
-        :param operations: The operation definitions to inspect.
+        :param operations: The operation definitions to inspect. Defaults to all
+            operations in the document.
         :returns: The fragment definitions reachable from any of the operations.
 
         >>> from graphql import parse
@@ -282,54 +293,83 @@ class ASTValidationContext:
         >>> sorted(fragment.name.value for fragment in fragments)
         ['A', 'B']
         """
-        get_fragment_spreads = self.get_fragment_spreads
-        # keep the names in the order in which they are spread
-        fragment_names = list(
-            dict.fromkeys(
-                spread.name.value
-                for operation in operations
-                for spread in get_fragment_spreads(operation.selection_set)
-            )
-        )
+        # The whole document needs only one walk. Selected operations can revisit
+        # the same fragments in different groups.
+        limited = operations is not None
+        # Use the keys of a dictionary to keep the names in the order of the spreads.
+        fragment_names: Dict[str, None] = {}
+        for node in self.document.definitions if operations is None else operations:
+            if isinstance(node, OperationDefinitionNode):
+                spreads = self.get_fragment_spreads(node.selection_set)
+                fragment_names.update(
+                    dict.fromkeys(self._get_direct_fragment_names(spreads))
+                )
+        return self._get_referenced_fragments(fragment_names.keys(), limited)
+
+    def spend_fragment_work(self, items: Collection) -> None:
+        """Spend work on shared fragments and abort validation when exhausted.
+
+        The first scan of each collection is free across the document. All further
+        scans of the same collection cost the number of its items.
+
+        :param items: The collection that will be scanned.
+        :raises ValidationAbortedError: If the budget for fragment work is exhausted.
+
+        :meta private:
+        """
+        if not items:
+            return
+        visited = self._visited_fragment_collections
+        if id(items) not in visited:
+            visited[id(items)] = items
+            return
+        self._remaining_fragment_work -= len(items)
+        if self._remaining_fragment_work < 0:
+            from .validate import ValidationAbortedError
+
+            raise ValidationAbortedError("Validation aborted.")
+
+    def _get_direct_fragment_names(
+        self, spreads: List[FragmentSpreadNode]
+    ) -> KeysView[str]:
+        """Get the distinct names in the given list of fragment spreads.
+
+        Reachability only depends on the distinct names. The check for unused fragments
+        and operations that share fragments can reuse them.
+        """
+        cached = self._direct_fragment_names.get(id(spreads))
+        if cached is None:
+            names = dict.fromkeys(spread.name.value for spread in spreads).keys()
+            cached = self._direct_fragment_names[id(spreads)] = spreads, names
+        return cached[1]
+
+    def _get_referenced_fragments(
+        self, fragment_names: KeysView[str], limited: bool = True
+    ) -> List[FragmentDefinitionNode]:
+        """Get all fragments that can be reached from the given fragment names."""
         key = frozenset(fragment_names)
         fragments = self._recursively_referenced_fragments.get(key)
         if fragments is None:
             fragments = []
             append_fragment = fragments.append
-            spend_fragment_work = self.spend_fragment_work
-            spend_fragment_work(len(fragment_names))
-            collected_names = set(fragment_names)
-            add_name = collected_names.add
-            # the list grows while it is iterated, like a set in JavaScript
-            append_name = fragment_names.append
-            get_fragment = self.get_fragment
-            for frag_name in fragment_names:
-                fragment = get_fragment(frag_name)
-                if fragment:
-                    append_fragment(fragment)
-                    spreads = get_fragment_spreads(fragment.selection_set)
-                    spend_fragment_work(len(spreads))
-                    for spread in spreads:
-                        spread_name = spread.name.value
-                        if spread_name not in collected_names:
-                            add_name(spread_name)
-                            append_name(spread_name)
+            collected_names = set(key)
+            # The list grows while it is iterated, like a set in JavaScript.
+            names_to_visit = list(fragment_names)
+            for name in names_to_visit:
+                fragment = self.get_fragment(name)
+                if not fragment:
+                    continue
+                append_fragment(fragment)
+                spreads = self.get_fragment_spreads(fragment.selection_set)
+                direct_names = self._get_direct_fragment_names(spreads)
+                if limited:
+                    self.spend_fragment_work(direct_names)
+                for direct_name in direct_names:
+                    if direct_name not in collected_names:
+                        collected_names.add(direct_name)
+                        names_to_visit.append(direct_name)
             self._recursively_referenced_fragments[key] = fragments
         return fragments
-
-    def spend_fragment_work(self, cost: int) -> None:
-        """Spend work on shared fragments and abort validation when exhausted.
-
-        :param cost: The amount of work to spend.
-        :raises ValidationAbortedError: If the budget for fragment work is exhausted.
-
-        :meta private:
-        """
-        self._remaining_fragment_work -= cost
-        if self._remaining_fragment_work < 0:
-            from .validate import ValidationAbortedError
-
-            raise ValidationAbortedError("Validation aborted.")
 
 
 class SDLValidationContext(ASTValidationContext):
@@ -490,15 +530,15 @@ class ValidationContext(ASTValidationContext):
             fragment_usages = self._fragment_variable_usages.get(id(fragments))
             spend_fragment_work = self.spend_fragment_work
             if fragment_usages is None:
-                spend_fragment_work(len(fragments))
+                spend_fragment_work(fragments)
                 fragment_usages = []
                 extend_usages = fragment_usages.extend
                 for fragment in fragments:
                     local_usages = get_variable_usages(fragment)
-                    spend_fragment_work(len(local_usages))
+                    spend_fragment_work(local_usages)
                     extend_usages(local_usages)
                 self._fragment_variable_usages[id(fragments)] = fragment_usages
-            spend_fragment_work(len(fragment_usages))
+            spend_fragment_work(fragment_usages)
             usages = [*get_variable_usages(operation), *fragment_usages]
             self._recursive_variable_usages[operation] = usages
         return usages

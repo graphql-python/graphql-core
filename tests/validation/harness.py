@@ -6,11 +6,13 @@ from graphql.type import GraphQLSchema
 from graphql.utilities import build_schema
 from graphql.validation import ASTValidationRule
 from graphql.validation.validate import validate, validate_sdl
+from graphql.validation.validation_context import MAX_FRAGMENT_WORK
 
 __all__ = [
     "test_schema",
     "assert_validation_errors",
     "assert_sdl_validation_errors",
+    "with_remaining_fragment_work",
 ]
 
 test_schema = build_schema("""
@@ -147,3 +149,16 @@ def assert_sdl_validation_errors(
     returned_errors = validate_sdl(doc, schema, [rule])
     assert returned_errors == errors
     return returned_errors
+
+
+def with_remaining_fragment_work(units: int) -> Type[ASTValidationRule]:
+    """Get a rule that leaves only the given budget for repeated fragment work."""
+
+    class RemainingFragmentWorkRule(ASTValidationRule):
+        def __init__(self, context) -> None:
+            super().__init__(context)
+            items = [None] * (MAX_FRAGMENT_WORK - units)
+            context.spend_fragment_work(items)
+            context.spend_fragment_work(items)
+
+    return RemainingFragmentWorkRule

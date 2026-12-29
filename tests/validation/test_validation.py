@@ -13,14 +13,17 @@ from graphql.utilities import TypeInfo, build_schema
 from graphql.validation import (
     FieldsOnCorrectTypeRule,
     NoFragmentCyclesRule,
+    NoUnusedFragmentsRule,
+    NoUnusedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
     ValidationRule,
+    specified_rules,
     validate,
 )
 from graphql.validation import validation_context as validation_context_module
 from graphql.validation.validate import ValidationAbortedError
 
-from .harness import test_schema
+from .harness import test_schema, with_remaining_fragment_work
 
 
 def describe_validate_supports_full_validation():
@@ -300,6 +303,124 @@ def describe_validate_limit_maximum_number_of_validation_errors():
 
 
 def describe_validate_limits_fragment_work():
+    def keeps_previous_errors_when_the_fragment_work_limit_is_exceeded():
+        class RepeatingRule(ValidationRule):
+            def enter_document(self, node, *_args):
+                self.context.spend_fragment_work(node.definitions)
+                self.report_error(GraphQLError("Earlier error."))
+                self.context.spend_fragment_work(node.definitions)
+
+        errors = validate(
+            test_schema,
+            parse("{ human { name } }"),
+            [with_remaining_fragment_work(0), RepeatingRule],
+        )
+        assert [error.message for error in errors] == [
+            "Earlier error.",
+            "Validation aborted.",
+        ]
+
+    def checks_repeated_operation_spreads_without_spending_fragment_work():
+        doc = parse("""
+            query First { ...Card ...Card }
+            query Second { ...Card }
+            fragment Card on QueryRoot { __typename }
+            """)
+        rules = [with_remaining_fragment_work(0), *specified_rules]
+        assert validate(test_schema, doc, rules) == []
+
+    def charges_shared_variable_usages_across_different_fragment_groups():
+        doc = parse("""
+            query First($v: Boolean!) { ...A }
+            query Second($v: Boolean!) { ...A ...B }
+            query Third($v: Boolean!) { ...A }
+            fragment A on QueryRoot { __typename @include(if: $v) }
+            fragment B on QueryRoot { __typename }
+            """)
+
+        class UsagesRule(ValidationRule):
+            def enter_operation_definition(self, node, *_args):
+                self.context.get_recursive_variable_usages(node)
+
+        def check(units: int):
+            return validate(
+                test_schema, doc, [with_remaining_fragment_work(units), UsagesRule]
+            )
+
+        # Second scans A's usages again. Third reuses First's group.
+        assert check(2) == []
+        assert check(1) == [{"message": "Validation aborted."}]
+
+    def skips_a_second_walk_when_one_operation_reaches_every_fragment():
+        doc = parse("""
+            query Q($v: Boolean!) { ...Card @include(if: $v) }
+            fragment Card on QueryRoot { ...Name }
+            fragment Name on QueryRoot { __typename }
+            """)
+
+        class CheckedRule(NoUnusedFragmentsRule):
+            def leave_document(self, *_args):
+                def get_fragment(name):  # pragma: no cover
+                    raise RuntimeError(f"Already looked up fragment '{name}'.")
+
+                self.context.get_fragment = get_fragment  # type: ignore
+                super().leave_document()
+
+        assert validate(test_schema, doc, [NoUnusedVariablesRule, CheckedRule]) == []
+
+    def finds_unused_fragments_across_disjoint_operations():
+        doc = parse("""
+            query First { ...A }
+            query Plain { __typename }
+            query Second { ...B }
+            fragment A on QueryRoot { ...Name }
+            fragment B on QueryRoot { ...Age }
+            fragment Name on QueryRoot { __typename }
+            fragment Age on QueryRoot { __typename }
+            fragment Unused on QueryRoot { __typename }
+            """)
+        rules = [with_remaining_fragment_work(0), *specified_rules]
+        assert validate(test_schema, doc, rules) == [
+            {"message": "Fragment 'Unused' is never used.", "locations": [(9, 13)]}
+        ]
+
+    def checks_unused_fragments_independently_of_variable_checks():
+        doc = parse("""
+            query First { ...Card }
+            query Second($v: Boolean!) { ...Name @include(if: $v) }
+            fragment Card on QueryRoot { ...Name ...Age }
+            fragment Name on QueryRoot { ...Details }
+            fragment Details on QueryRoot { __typename }
+            fragment Age on QueryRoot { __typename }
+            """)
+        # The variable rule revisits the spread in Name.
+        rules = [
+            with_remaining_fragment_work(1),
+            NoUnusedVariablesRule,
+            NoUnusedFragmentsRule,
+        ]
+        assert validate(test_schema, doc, rules) == []
+
+    def charges_once_per_distinct_name_when_revisiting_a_fragment():
+        doc = parse("""
+            query First { ...Card }
+            query Second { ...Card ...Other }
+            fragment Card on QueryRoot { ...Name ...Name ...Age }
+            fragment Age on QueryRoot { __typename }
+            fragment Name on QueryRoot { __typename }
+            fragment Other on QueryRoot { __typename }
+            """)
+
+        def check(units: int):
+            return validate(
+                test_schema,
+                doc,
+                [with_remaining_fragment_work(units), *specified_rules],
+            )
+
+        assert check(2) == []
+        assert check(1) == [{"message": "Validation aborted."}]
+
     schema = build_schema("type Query { name(arg: String): String }")
 
     def _document(num_operations: int, num_fragments: int):
@@ -319,7 +440,7 @@ def describe_validate_limits_fragment_work():
         assert validate(schema, _document(10, 10)) == []
 
     def aborts_validation_when_the_fragment_work_is_exhausted(monkeypatch):
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 100)
+        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 50)
         errors = validate(schema, _document(10, 10))
         assert len(errors) == 1
         error = errors[0]
@@ -331,7 +452,7 @@ def describe_validate_limits_fragment_work():
 
     def reads_the_budget_when_the_validation_starts(monkeypatch):
         document = _document(10, 10)
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 100)
+        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 50)
         assert len(validate(schema, document)) == 1
         monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 10_000)
         assert validate(schema, document) == []

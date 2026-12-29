@@ -348,18 +348,16 @@ def describe_validate_subscriptions_with_single_field():
 
     def spends_fragment_work_like_graphql_js(monkeypatch):
         # A GraphQL-core-only test: the work counted here must equal the work counted
-        # by GraphQL.js (2 definitions, 2 root selections, 2 directives, 1 argument of
-        # @include, none of the custom directive, and 1 fragment selection).
+        # by GraphQL.js. Only the second scan of the fragment is counted (1 selection,
+        # 2 directives, 1 argument of @include and none of the custom directive).
         document = """
-            subscription {
-              ...newMessageFields @include(if: true) @custom(arg: 1)
-              newMessage { body }
-            }
+            subscription One { ...newMessageFields }
+            subscription Two { ...newMessageFields }
             fragment newMessageFields on SubscriptionRoot {
-              newMessage { body sender }
+              newMessage @include(if: true) @custom(arg: 1) { body sender }
             }
             """
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 8)
+        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 4)
         assert_valid(document)
-        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 7)
+        monkeypatch.setattr(validation_context_module, "MAX_FRAGMENT_WORK", 3)
         assert_errors(document, [{"message": "Validation aborted."}])

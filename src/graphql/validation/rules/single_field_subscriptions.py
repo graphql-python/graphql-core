@@ -50,14 +50,14 @@ class SingleFieldSubscriptionsRule(ValidationRule):
         """
         spend_fragment_work = self.context.spend_fragment_work
         selections = selection_set.selections
-        spend_fragment_work(len(selections))
+        spend_fragment_work(selections)
         for selection in selections:
             directives = selection.directives
             if directives:
-                spend_fragment_work(len(directives))
+                spend_fragment_work(directives)
                 for directive in directives:
                     if directive.name.value in ("skip", "include"):
-                        spend_fragment_work(len(directive.arguments or ()))
+                        spend_fragment_work(directive.arguments or ())
 
     def enter_operation_definition(
         self, node: OperationDefinitionNode, *_args: Any
@@ -76,7 +76,7 @@ class SingleFieldSubscriptionsRule(ValidationRule):
             fragments = self._fragments
             if fragments is None:
                 definitions = self.context.document.definitions
-                self.context.spend_fragment_work(len(definitions))
+                self.context.spend_fragment_work(definitions)
                 fragments = self._fragments = {
                     definition.name.value: definition
                     for definition in definitions
