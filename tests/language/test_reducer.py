@@ -65,6 +65,18 @@ def describe_reduce():
         reduce(type_, {"list_type": count_list_type})
         assert count == 10_000
 
+    def finishes_the_current_field_and_skips_later_list_entries_at_the_node_limit():
+        visited: list[str] = []
+        reduce(
+            parse_value("[{ a: 1, b: 2 }, 3]"),
+            {
+                "name": lambda node: visited.append(node.value),
+                "int_value": lambda node: visited.append(node.value),
+            },
+            3,
+        )
+        assert visited == ["a", "1"]
+
     def uses_none_for_missing_callbacks():
         assert reduce(parse_value("1"), {}) is None
         assert reduce(

@@ -10,6 +10,7 @@ from graphql.language import (
     ListValueNode,
     NameNode,
     SelectionSetNode,
+    ValueNode,
     parse,
     parse_schema_coordinate,
     parse_value,
@@ -19,6 +20,12 @@ from graphql.language.printer import print_for_error
 
 from ..fixtures import kitchen_sink_query  # noqa: F401
 from ..utils import dedent
+
+
+class UnreadableNode(ValueNode):
+    @property
+    def kind(self) -> str:  # type: ignore[override]  # pragma: no cover
+        raise RuntimeError("Unexpected read")
 
 
 def describe_printer_query_document():
@@ -55,6 +62,32 @@ def describe_printer_query_document():
 
         longer = parse_value('"' + "a" * 999 + '"')
         assert print_for_error(longer) == print_ast(longer)[:1000] + "..."
+
+    def skips_later_items_when_one_escaped_string_fills_the_preview():
+        value = parse_value('"' + "\\n" * 600 + '"')
+        printed = print_ast(ListValueNode(values=(value, parse_value("1"))))
+        assert print_for_error(ListValueNode(values=(value, UnreadableNode()))) == (
+            printed[:1000] + "..."
+        )
+
+    def counts_nested_values_once_and_skips_items_beyond_the_preview():
+        item = parse_value('["' + "a" * 400 + '"]')
+        items = [item, item, item]
+        printed = print_ast(ListValueNode(values=(*items, parse_value("1"))))
+        assert print_for_error(ListValueNode(values=(*items, UnreadableNode()))) == (
+            printed[:1000] + "..."
+        )
+
+    def keeps_line_wrapping_for_a_list_starting_near_the_preview_cutoff():
+        prefix = '"' + "a" * 980 + '"'
+        value = parse_value(f"[{prefix} [123456789012345678 {prefix}]]")
+        assert print_for_error(value) == print_ast(value)[:1000] + "..."
+
+    def preserves_the_opening_of_a_long_block_string_in_a_preview():
+        text = "a" * 1001
+        for value in (text, " " + text, " " + text + "\nb", text + "\\"):
+            block = parse_value(f'"""{value}\n"""')
+            assert print_for_error(block) == print_ast(block)[:1000] + "..."
 
     # In Python, a supplementary character counts as one character.
     def counts_unicode_characters_at_the_error_preview_boundary():

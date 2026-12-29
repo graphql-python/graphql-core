@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from operator import attrgetter
 from sys import maxsize
 from typing import TYPE_CHECKING, Any
 
 from ..pyutils import truncate_string
+from .ast import StringValueNode
 from .block_string import print_block_string
 from .print_string import print_string
 from .reducer import reduce
@@ -52,7 +54,13 @@ def print_for_error(ast: Node) -> str:
 
     :meta private:
     """
-    return render(reduce(ast, print_doc_ast_reducer), 100, MAX_ERROR_LENGTH)
+    buffer = reduce(
+        ast,
+        print_error_ast_reducer,
+        MAX_ERROR_LENGTH + MAX_LINE_LENGTH,
+        attrgetter("length"),
+    )
+    return render(buffer, 100, MAX_ERROR_LENGTH)
 
 
 # The wrapping limit applies to total string length, including newlines.
@@ -230,6 +238,24 @@ def print_string_value(node: Any) -> PrintBuffer:
         if node.block
         else PrintBuffer(print_string(node.value))
     )
+
+
+def print_string_value_for_error(node: Any) -> PrintBuffer:
+    # Escaping never shortens a string, so characters beyond this prefix
+    # cannot appear in the preview.
+    value = str(node.value)  # resolve lazy string proxy object
+    prefix = value[:MAX_ERROR_LENGTH]
+    if (
+        node.block
+        and len(value) > MAX_ERROR_LENGTH
+        and value[0] in " \t"
+        and ("\n" in value or "\r" in value)
+    ):
+        # With a leading space or tab, print_block_string() adds a newline after
+        # the opening quotes only for multi-line values. Preserve that choice
+        # even if the first newline falls outside the preview.
+        prefix += "\n"
+    return print_string_value(StringValueNode(value=prefix, block=node.block))
 
 
 def print_arguments_definition(args: Collection[PrintBuffer] | None) -> PrintBuffer:
@@ -477,6 +503,11 @@ print_doc_ast_reducer: dict[str, Callable[[Any], PrintBuffer]] = {
     "directive_argument_coordinate": lambda node: join(
         ("@", node.name, wrap("(", node.argument_name, ":)"))
     ),
+}
+
+print_error_ast_reducer: dict[str, Callable[[Any], PrintBuffer]] = {
+    **print_doc_ast_reducer,
+    "string_value": print_string_value_for_error,
 }
 
 
