@@ -1,6 +1,6 @@
 """Conversion from GraphQL value AST to Python values."""
 
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, cast
 
 from ..language import (
     ListValueNode,
@@ -12,11 +12,11 @@ from ..language import (
 from ..pyutils import inspect, Undefined
 from ..pyutils.suggestion_budget import NO_SUGGESTIONS, current_suggestion_budget
 from ..type import (
+    GraphQLEnumType,
     GraphQLInputObjectType,
     GraphQLInputType,
     GraphQLList,
     GraphQLNonNull,
-    GraphQLScalarType,
     is_input_object_type,
     is_leaf_type,
     is_list_type,
@@ -110,7 +110,30 @@ def value_from_ast(
         if isinstance(value_node, ListValueNode):
             coerced_values: List[Any] = []
             append_value = coerced_values.append
+            nullable_type = (
+                cast(GraphQLNonNull, item_type).of_type
+                if is_non_null_type(item_type)
+                else item_type
+            )
+            # Look up the method for leaf values only once per list.
+            parse_item = (
+                get_leaf_literal_parser(nullable_type, variables)
+                if is_leaf_type(nullable_type)
+                else None
+            )
             for item_node in value_node.values:
+                if parse_item and not isinstance(
+                    item_node, (NullValueNode, VariableNode)
+                ):
+                    # noinspection PyBroadException
+                    try:
+                        item_value = parse_item(item_node)
+                    except Exception:
+                        return Undefined
+                    if item_value is Undefined:
+                        return Undefined
+                    append_value(item_value)
+                    continue
                 if is_missing_variable(item_node, variables):
                     # If an array contains a missing variable, it is either coerced to
                     # None or if the item type is non-null, it is considered invalid.
@@ -162,23 +185,47 @@ def value_from_ast(
     if is_leaf_type(type_):
         # Scalars fulfill parsing a literal value via `parse_literal()`. Invalid values
         # represent a failure to parse correctly, in which case Undefined is returned.
-        type_ = cast(GraphQLScalarType, type_)
-        # This helper discards coercion errors, including the suggestions of enum types.
-        token = current_suggestion_budget.set(NO_SUGGESTIONS)
         # noinspection PyBroadException
         try:
-            if variables:
-                result = type_.parse_literal(value_node, variables)
-            else:
-                result = type_.parse_literal(value_node)
+            if variables or isinstance(type_, GraphQLEnumType):
+                return get_leaf_literal_parser(type_, variables)(value_node)
+            return type_.parse_literal(value_node)  # type: ignore[union-attr]
         except Exception:
             return Undefined
-        finally:
-            current_suggestion_budget.reset(token)
-        return result
 
     # Not reachable. All possible input types have been considered.
     raise TypeError(f"Unexpected input type: {inspect(type_)}.")
+
+
+def get_leaf_literal_parser(
+    type_: Any, variables: Optional[Dict[str, Any]] = None
+) -> Callable[[ValueNode], Any]:
+    """Get the function that parses literals of a leaf type when errors are discarded.
+
+    The suggestions in the errors of enum types are discarded as well.
+    """
+    parse_literal: Callable[..., Any] = type_.parse_literal
+    if not isinstance(type_, GraphQLEnumType):
+        return (
+            (lambda value_node: parse_literal(value_node, variables))
+            if variables
+            else parse_literal
+        )
+    if getattr(parse_literal, "__func__", None) is GraphQLEnumType.parse_literal:
+        return lambda value_node: parse_literal(value_node, variables, True)
+
+    # Custom enum types may have overridden the method without supporting the parameter
+    # for hiding suggestions, so the original method gets an empty budget instead.
+    def parse_custom_enum_literal(value_node: ValueNode) -> Any:
+        token = current_suggestion_budget.set(NO_SUGGESTIONS)
+        try:
+            if variables:
+                return parse_literal(value_node, variables)
+            return parse_literal(value_node)
+        finally:
+            current_suggestion_budget.reset(token)
+
+    return parse_custom_enum_literal
 
 
 def is_missing_variable(

@@ -18,7 +18,6 @@ from ..type import (
     GraphQLInputObjectType,
     GraphQLInputType,
     GraphQLList,
-    GraphQLScalarType,
     is_leaf_type,
     is_input_object_type,
     is_list_type,
@@ -136,7 +135,29 @@ def coerce_input_value_impl(
         if is_iterable(input_value):
             coerced_list: List[Any] = []
             append_item = coerced_list.append
+            nullable_type = (
+                cast(GraphQLNonNull, item_type).of_type
+                if is_non_null_type(item_type)
+                else item_type
+            )
+            # Look up the method for leaf values only once per list.
+            parse_item = (
+                get_leaf_parser(nullable_type, hide_suggestions, suggestion_budget)
+                if is_leaf_type(nullable_type)
+                else None
+            )
             for index, item_value in enumerate(input_value):
+                if parse_item and not (item_value is None or item_value is Undefined):
+                    append_item(
+                        coerce_leaf_value(
+                            item_value,
+                            nullable_type,
+                            parse_item,
+                            on_error,
+                            Path(path, index, None),
+                        )
+                    )
+                    continue
                 append_item(
                     coerce_input_value_impl(
                         item_value,
@@ -249,36 +270,65 @@ def coerce_input_value_impl(
         return type_.out_type(coerced_dict)
 
     if is_leaf_type(type_):
-        # Scalars determine if a value is valid via `parse_value()`, which can throw to
-        # indicate failure. If it throws, maintain a reference to the original error.
-        type_ = cast(GraphQLScalarType, type_)
-        try:
-            # The functions of scalars are user-provided with a fixed signature.
-            if isinstance(type_, GraphQLEnumType):
-                parse_result = coerce_enum_input(
-                    type_.parse_value, input_value, hide_suggestions, suggestion_budget
-                )
-            else:
-                parse_result = type_.parse_value(input_value)
-        except GraphQLError as error:
-            on_error(path.as_list() if path else [], input_value, error)
-            return Undefined
-        except Exception as error:
-            on_error(
-                path.as_list() if path else [],
-                input_value,
-                GraphQLError(
-                    f"Expected type '{type_.name}'. {error}", original_error=error
-                ),
-            )
-            return Undefined
-        if parse_result is Undefined:
-            on_error(
-                path.as_list() if path else [],
-                input_value,
-                GraphQLError(f"Expected type '{type_.name}'."),
-            )
-        return parse_result
+        return coerce_leaf_value(
+            input_value,
+            type_,
+            (
+                get_leaf_parser(type_, hide_suggestions, suggestion_budget)
+                if isinstance(type_, GraphQLEnumType)
+                else type_.parse_value  # type: ignore[union-attr]
+            ),
+            on_error,
+            path,
+        )
 
     # Not reachable. All possible input types have been considered.
     raise TypeError(f"Unexpected input type: {inspect(type_)}.")
+
+
+def get_leaf_parser(
+    type_: Any, hide_suggestions: bool, suggestion_budget: SuggestionBudget
+) -> Callable[[Any], Any]:
+    """Get the function that parses external values of the given leaf type."""
+    parse_value: Callable[..., Any] = type_.parse_value
+    # The functions of scalars are user-provided with a fixed signature.
+    if not isinstance(type_, GraphQLEnumType):
+        return parse_value
+    return lambda value: coerce_enum_input(
+        parse_value, value, hide_suggestions, suggestion_budget
+    )
+
+
+def coerce_leaf_value(
+    input_value: Any,
+    type_: Any,
+    parse_value: Callable[[Any], Any],
+    on_error: OnErrorCB,
+    path: Optional[Path],
+) -> Any:
+    """Coerce a value of a leaf type.
+
+    Scalars determine if a value is valid via `parse_value()`, which can throw to
+    indicate failure. If it throws, maintain a reference to the original error.
+    """
+    try:
+        parse_result = parse_value(input_value)
+    except GraphQLError as error:
+        on_error(path.as_list() if path else [], input_value, error)
+        return Undefined
+    except Exception as error:
+        on_error(
+            path.as_list() if path else [],
+            input_value,
+            GraphQLError(
+                f"Expected type '{type_.name}'. {error}", original_error=error
+            ),
+        )
+        return Undefined
+    if parse_result is Undefined:
+        on_error(
+            path.as_list() if path else [],
+            input_value,
+            GraphQLError(f"Expected type '{type_.name}'."),
+        )
+    return parse_result

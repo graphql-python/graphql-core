@@ -6,13 +6,14 @@ from graphql import graphql_sync
 from graphql.error import GraphQLError
 from graphql.execution import execute_sync
 from graphql.language import parse, parse_value
-from graphql.pyutils import SuggestionBudget
+from graphql.pyutils import SuggestionBudget, Undefined
 from graphql.pyutils.suggestion_budget import current_suggestion_budget
 from graphql.type import (
     GraphQLArgument,
     GraphQLEnumType,
     GraphQLField,
     GraphQLList,
+    GraphQLNonNull,
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLString,
@@ -123,6 +124,34 @@ def describe_custom_enum_types():
             "Argument 'c' has invalid value REDD."
         ]
 
+    def coerces_values_in_lists_like_single_values(enum_class):
+        def coerce(value, type_):
+            errors: List[str] = []
+            result = coerce_input_value(
+                value, type_, lambda _path, _value, error: errors.append(error.message)
+            )
+            return result, errors
+
+        color = enum_class("Color", {"RED": 1, "NOTHING": None, "BAD": Undefined})
+        for item_type in (color, GraphQLNonNull(color)):
+            for value in ("RED", "NOTHING", "BAD", "REDD", 1, None, Undefined):
+                item, errors = coerce(value, item_type)
+                assert coerce([value], GraphQLList(item_type)) == ([item], errors)
+
+    def parses_literals_in_lists_like_single_literals(enum_class):
+        color = enum_class("Color", {"RED": 1, "NOTHING": None, "BAD": Undefined})
+        variables = {"known": 2, "nothing": None}
+        for item_type in (color, GraphQLNonNull(color)):
+            for source in ("RED", "NOTHING", "BAD", "REDD", "1", "null", "$known"):
+                node = parse_value(source)
+                for values in (None, variables):
+                    if source == "$known" and not values:
+                        continue
+                    item = value_from_ast(node, item_type, values)
+                    assert value_from_ast(
+                        parse_value(f"[{source}]"), GraphQLList(item_type), values
+                    ) == (Undefined if item is Undefined else [item])
+
     def resets_the_current_suggestion_budget_after_errors(enum_class):
         schema = _schema(enum_class)
         assert validate(schema, parse("{ f(c: REDD) }"))
@@ -187,3 +216,4 @@ def describe_custom_enum_types_with_support_for_hiding_suggestions():
         color.parse_literal = lambda node: node.value.lower()  # type: ignore
         assert coerce_input_value("RED", color) == "red"
         assert value_from_ast(parse_value("RED"), color) == "red"
+        assert coerce_input_value(["RED"], GraphQLList(color)) == ["red"]

@@ -103,14 +103,15 @@ def parse_int_literal(value_node: ValueNode, _variables: Any = None) -> int:
         )
     value = value_node.value
     # Longer literals are always out of range. Conversion of very long ones can fail.
-    num = int(value) if len(value) <= MAX_INT_LITERAL_LENGTH else None
-    if num is None or not GRAPHQL_MIN_INT <= num <= GRAPHQL_MAX_INT:
-        raise GraphQLError(
-            "Int cannot represent non 32-bit signed integer value: "
-            + print_for_error(value_node),
-            value_node,
-        )
-    return num
+    if len(value) <= MAX_INT_LITERAL_LENGTH:
+        num = int(value)
+        if GRAPHQL_MIN_INT <= num <= GRAPHQL_MAX_INT:
+            return num
+    raise GraphQLError(
+        "Int cannot represent non 32-bit signed integer value: "
+        + print_for_error(value_node),
+        value_node,
+    )
 
 
 GraphQLInt = GraphQLScalarType(
