@@ -50,12 +50,60 @@ __all__ = [
 ]
 
 
-class DeferUsage(NamedTuple):
-    """An optionally labelled linked list of defer usages."""
+class DeferUsage:
+    """An optionally labelled linked list of defer usages.
+
+    Compared and hashed by identity. For internal use only.
+    """
+
+    __slots__ = "depth", "directive_node", "jump", "label", "parent_defer_usage"
 
     directive_node: DirectiveNode
     label: str | None
     parent_defer_usage: DeferUsage | None
+
+    depth: int
+    """The number of nested defers including this one.
+
+    Only a shallower defer can be an ancestor of another defer on the same field.
+    """
+
+    jump: DeferUsage | None
+    """An ancestor used to skip parents when looking up the one at a given depth."""
+
+    def __init__(
+        self,
+        directive_node: DirectiveNode,
+        label: str | None = None,
+        parent_defer_usage: DeferUsage | None = None,
+    ) -> None:
+        self.directive_node = directive_node
+        self.label = label
+        self.parent_defer_usage = parent = parent_defer_usage
+        if parent is None:
+            self.depth = 1
+            self.jump = None
+            return
+        self.depth = parent.depth + 1
+        # Skew binary gives us binary lifting's logarithmic ancestor lookup with
+        # one jump per defer. If the parent's first two jumps have equal length,
+        # merge them with the new parent edge. Otherwise use the parent edge alone.
+        # Only the shortest length can repeat, so one merge suffices and building
+        # all jumps takes linear time.
+        # https://en.wikipedia.org/wiki/Skew_binary_number_system
+        parent_jump = parent.jump
+        next_jump = parent_jump and parent_jump.jump
+        self.jump = (
+            next_jump
+            if parent_jump
+            and next_jump
+            and parent.depth - parent_jump.depth == parent_jump.depth - next_jump.depth
+            else parent
+        )
+
+    def __repr__(self) -> str:
+        label = "" if self.label is None else f"label={self.label!r}, "
+        return f"{self.__class__.__name__}({label}depth={self.depth})"
 
 
 class FieldDetails(NamedTuple):

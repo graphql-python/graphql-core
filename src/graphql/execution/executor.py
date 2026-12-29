@@ -382,6 +382,7 @@ class SharedExecutionState:
         "deferred_execution_plans",
         "discarded_tasks",
         "field_nodes",
+        "inherited_defer_usages",
         "initial_execution_plans",
         "relevant_sub_fields",
         "stream_usages",
@@ -401,6 +402,8 @@ class SharedExecutionState:
     stream_usages: RefMap[FieldDetailsList, StreamUsage | None]
     # The nodes of fields that have been selected many times.
     field_nodes: RefMap[FieldDetailsList, list[FieldNode]]
+    # The distinct defer usages with which fields have been selected.
+    inherited_defer_usages: RefMap[FieldDetailsList, tuple[DeferUsage, ...]]
     # The execution plans memoized by the original grouped field set.
     initial_execution_plans: RefMap[GroupedFieldSet, ExecutionPlan]
     deferred_execution_plans: RefMap[
@@ -415,6 +418,7 @@ class SharedExecutionState:
         self.relevant_sub_fields = {}
         self.stream_usages = RefMap()
         self.field_nodes = RefMap()
+        self.inherited_defer_usages = RefMap()
         self.initial_execution_plans = RefMap()
         self.deferred_execution_plans = RefMap()
         self.suggestion_budget = SuggestionBudget()
@@ -2829,6 +2833,7 @@ class Executor(Generic[TContext]):
             path,
             grouped_field_set,
             new_defer_usages,
+            field_details_list,
             position_context,
         )
 
@@ -2839,6 +2844,7 @@ class Executor(Generic[TContext]):
         path: Path,
         grouped_field_set: GroupedFieldSet,
         new_defer_usages: Sequence[DeferUsage],
+        field_details_list: FieldDetailsList,
         position_context: TContext | None,
     ) -> AwaitableOrValue[dict[str, Any]]:
         """Execute the collected subfields, ignoring incremental delivery.

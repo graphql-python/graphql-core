@@ -227,6 +227,40 @@ def modified_args(args: dict[str, Any], **modifications: Any) -> dict[str, Any]:
 def describe_execute_defer_directive():
     """Execute: Defer Directive"""
 
+    async def recognizes_a_later_ancestor_and_retains_a_shallower_unrelated_defer():
+        document = parse(
+            """
+            {
+              hero {
+                ... @defer {
+                  ... @defer(label: "outer") {
+                    ... @defer {
+                      ... @defer { name }
+                    }
+                    name
+                  }
+                }
+                ... @defer(label: "sibling") { name }
+              }
+            }
+            """
+        )
+        assert await complete(document) == [
+            {
+                "data": {"hero": {}},
+                "pending": [
+                    {"id": "0", "path": ["hero"], "label": "outer"},
+                    {"id": "1", "path": ["hero"], "label": "sibling"},
+                ],
+                "hasNext": True,
+            },
+            {
+                "incremental": [{"id": "0", "data": {"name": "Luke"}}],
+                "completed": [{"id": "0"}, {"id": "1"}],
+                "hasNext": False,
+            },
+        ]
+
     async def executes_deferred_groups_early_after_a_synchronous_initial_result():
         started = Event()
 

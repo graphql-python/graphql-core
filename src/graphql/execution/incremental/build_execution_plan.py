@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple, TypeAlias
+from typing import NamedTuple, TypeAlias, cast
 
 from ...pyutils import RefSet, SetMap
 from ..collect_fields import DeferUsage, FieldDetailsList, GroupedFieldSet
@@ -54,7 +54,13 @@ def build_execution_plan(
 def get_filtered_defer_usage_set(
     field_details_list: FieldDetailsList,
 ) -> RefSet[DeferUsage]:
-    """Get a filtered set of defer usages."""
+    """Get a filtered set of defer usages.
+
+    Each defer has a single chain of enclosing defers. If an ancestor also selected
+    this field, it can deliver the field with its own patch. Check only ancestors at
+    shallower depths represented in the set. Defers on separate branches can select
+    the same field independently.
+    """
     # Create the set of defer usages for the field group.
     filtered_defer_usage_set: RefSet[DeferUsage] = RefSet()
     for field_details in field_details_list:
@@ -64,14 +70,39 @@ def get_filtered_defer_usage_set(
             return filtered_defer_usage_set
         filtered_defer_usage_set.add(defer_usage)
 
-    # Remove defer usages that have a parent defer usage in the set.
-    # Since we remove in place, we need to iterate over a copy of the set.
-    for defer_usage in tuple(filtered_defer_usage_set):
-        parent_defer_usage: DeferUsage | None = defer_usage.parent_defer_usage
-        while parent_defer_usage is not None:
-            if parent_defer_usage in filtered_defer_usage_set:
-                filtered_defer_usage_set.discard(defer_usage)
-                break
-            parent_defer_usage = parent_defer_usage.parent_defer_usage
+    # A field's only defer cannot be masked by another defer on that field.
+    if len(filtered_defer_usage_set) == 1:
+        return filtered_defer_usage_set
+
+    depths = {defer_usage.depth for defer_usage in filtered_defer_usage_set}
+    if len(depths) > 1:
+        # Since we remove in place, we need to iterate over a copy of the set.
+        for defer_usage in tuple(filtered_defer_usage_set):
+            for depth in depths:
+                if (
+                    depth < defer_usage.depth
+                    and get_ancestor_at_depth(defer_usage, depth)
+                    in filtered_defer_usage_set
+                ):
+                    filtered_defer_usage_set.discard(defer_usage)
+                    break
 
     return filtered_defer_usage_set
+
+
+def get_ancestor_at_depth(defer_usage: DeferUsage, depth: int) -> DeferUsage:
+    """Get the enclosing defer usage at the given depth.
+
+    Take each jump that fits. If it would pass the target, one parent step exposes the
+    two equal jumps it combines. This costs constant work per jump size and a number of
+    steps for the lookup that is logarithmic in the depth.
+    """
+    ancestor = defer_usage
+    while ancestor.depth > depth:
+        jump = cast("DeferUsage", ancestor.jump)
+        ancestor = (
+            jump
+            if jump.depth >= depth
+            else cast("DeferUsage", ancestor.parent_defer_usage)
+        )
+    return ancestor

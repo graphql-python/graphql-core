@@ -63,6 +63,7 @@ class ExecutorThrowingOnIncremental(Executor[None]):
         path: Path,
         grouped_field_set: GroupedFieldSet,
         new_defer_usages: Sequence[DeferUsage],
+        field_details_list: FieldDetailsList,
         position_context: None,
     ) -> AwaitableOrValue[dict[str, Any]]:
         """Execute the collected subfields, raising if something is deferred."""

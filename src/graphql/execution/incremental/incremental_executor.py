@@ -369,7 +369,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             raise GraphQLError(DEFER_NOT_SUPPORTED_ON_SUBSCRIPTIONS)
 
         new_delivery_groups, new_delivery_group_map = self.get_new_delivery_group_map(
-            new_defer_usages, None, None
+            new_defer_usages
         )
 
         execution_plan = self.build_root_execution_plan(grouped_field_set)
@@ -414,6 +414,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         path: Path,
         grouped_field_set: GroupedFieldSet,
         new_defer_usages: Sequence[DeferUsage],
+        field_details_list: FieldDetailsList,
         delivery_group_map: DeliveryGroupMap | None,
     ) -> AwaitableOrValue[dict[str, Any]]:
         """Execute the collected subfields with incremental delivery."""
@@ -430,7 +431,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             )
 
         new_delivery_groups, new_delivery_group_map = self.get_new_delivery_group_map(
-            new_defer_usages, delivery_group_map, path
+            new_defer_usages, field_details_list, delivery_group_map, path
         )
 
         execution_plan = self.build_sub_execution_plan(grouped_field_set)
@@ -633,8 +634,9 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
     def get_new_delivery_group_map(
         self,
         new_defer_usages: Sequence[DeferUsage],
-        delivery_group_map: DeliveryGroupMap | None,
-        path: Path | None,
+        field_details_list: FieldDetailsList | None = None,
+        delivery_group_map: DeliveryGroupMap | None = None,
+        path: Path | None = None,
     ) -> tuple[list[DeliveryGroup], DeliveryGroupMap]:
         """Get the new delivery group map.
 
@@ -647,9 +649,14 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         new_delivery_groups: list[DeliveryGroup] = []
         if delivery_group_map is not None and not new_defer_usages:
             return new_delivery_groups, delivery_group_map
-        new_delivery_group_map: DeliveryGroupMap = RefMap(
-            None if delivery_group_map is None else delivery_group_map.items()
-        )
+        new_delivery_group_map: DeliveryGroupMap = RefMap()
+        # Only defers that selected this field can reach its children. Each list
+        # item extends those bindings with its own delivery groups.
+        if field_details_list is not None and delivery_group_map is not None:
+            for defer_usage in self.get_inherited_defer_usages(field_details_list):
+                new_delivery_group_map[defer_usage] = delivery_group_from_defer_usage(
+                    defer_usage, delivery_group_map
+                )
 
         # For each new DeferUsage object:
         for new_defer_usage in new_defer_usages:
@@ -673,6 +680,23 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
             new_delivery_group_map[new_defer_usage] = delivery_group
 
         return new_delivery_groups, new_delivery_group_map
+
+    def get_inherited_defer_usages(
+        self, field_details_list: FieldDetailsList
+    ) -> tuple[DeferUsage, ...]:
+        """Get the memoized distinct defer usages with which a field was selected."""
+        inherited_defer_usages = self._shared_state.inherited_defer_usages
+        defer_usages = inherited_defer_usages.get(field_details_list)
+        if defer_usages is None:
+            defer_usages = tuple(
+                dict.fromkeys(
+                    field_details.defer_usage
+                    for field_details in field_details_list
+                    if field_details.defer_usage is not None
+                )
+            )
+            inherited_defer_usages[field_details_list] = defer_usages
+        return defer_usages
 
     def handle_stream(
         self,
