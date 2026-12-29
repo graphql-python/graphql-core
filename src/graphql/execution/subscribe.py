@@ -16,6 +16,7 @@ from ..execution.execute import (
     SELECTIONS_NESTED_TOO_DEEPLY,
     assert_valid_execution_arguments,
     execute,
+    to_error_nodes,
     get_field_def,
     ExecutionContext,
     ExecutionResult,
@@ -340,7 +341,8 @@ async def execute_subscription(context: ExecutionContext) -> AsyncIterable[Any]:
     if not field_def:
         field_name = field_nodes[0].name.value
         raise GraphQLError(
-            f"The subscription field '{field_name}' is not defined.", field_nodes
+            f"The subscription field '{field_name}' is not defined.",
+            to_error_nodes(field_nodes),
         )
 
     path = Path(None, response_name, root_type.name)
@@ -366,4 +368,4 @@ async def execute_subscription(context: ExecutionContext) -> AsyncIterable[Any]:
 
         return event_stream
     except Exception as error:
-        raise located_error(error, field_nodes, path.as_list())
+        raise located_error(error, to_error_nodes(field_nodes), path.as_list())

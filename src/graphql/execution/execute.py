@@ -704,7 +704,9 @@ class ExecutionContext:
                             return await completed
                         return completed
                     except Exception as raw_error:
-                        error = located_error(raw_error, field_nodes, path.as_list())
+                        error = located_error(
+                            raw_error, to_error_nodes(field_nodes), path.as_list()
+                        )
                         self.handle_field_error(error, return_type, path)
                         return None
 
@@ -719,7 +721,9 @@ class ExecutionContext:
                     try:
                         return await completed
                     except Exception as raw_error:
-                        error = located_error(raw_error, field_nodes, path.as_list())
+                        error = located_error(
+                            raw_error, to_error_nodes(field_nodes), path.as_list()
+                        )
                         self.handle_field_error(error, return_type, path)
                         return None
 
@@ -727,7 +731,9 @@ class ExecutionContext:
 
             return completed
         except Exception as raw_error:
-            error = located_error(raw_error, field_nodes, path.as_list())
+            error = located_error(
+                raw_error, to_error_nodes(field_nodes), path.as_list()
+            )
             self.handle_field_error(error, return_type, path)
             return None
 
@@ -915,7 +921,9 @@ class ExecutionContext:
                             return completed
                         except Exception as raw_error:
                             error = located_error(
-                                raw_error, field_nodes, item_path.as_list()
+                                raw_error,
+                                to_error_nodes(field_nodes),
+                                item_path.as_list(),
                             )
                             self.handle_field_error(error, item_type, item_path)
                             return None
@@ -935,7 +943,9 @@ class ExecutionContext:
                                     return await item
                                 except Exception as raw_error:
                                     error = located_error(
-                                        raw_error, field_nodes, item_path.as_list()
+                                        raw_error,
+                                        to_error_nodes(field_nodes),
+                                        item_path.as_list(),
                                     )
                                     self.handle_field_error(error, item_type, item_path)
                                     return None
@@ -943,7 +953,7 @@ class ExecutionContext:
                             completed_item = await_completed(completed_item, item_path)
                     except Exception as raw_error:
                         error = located_error(
-                            raw_error, field_nodes, item_path.as_list()
+                            raw_error, to_error_nodes(field_nodes), item_path.as_list()
                         )
                         self.handle_field_error(error, item_type, item_path)
                         completed_item = None
@@ -1098,7 +1108,7 @@ class ExecutionContext:
                 f" Either the '{return_type.name}' type should provide"
                 " a 'resolve_type' function or each possible type should provide"
                 " an 'is_type_of' function.",
-                field_nodes,
+                to_error_nodes(field_nodes),
             )
 
         if is_object_type(runtime_type_name):  # pragma: no cover
@@ -1113,7 +1123,7 @@ class ExecutionContext:
                 " to an Object type at runtime"
                 f" for field '{info.parent_type.name}.{info.field_name}' with value"
                 f" {inspect(result)}, received '{inspect(runtime_type_name)}'.",
-                field_nodes,
+                to_error_nodes(field_nodes),
             )
 
         runtime_type = self.schema.get_type(runtime_type_name)
@@ -1122,14 +1132,14 @@ class ExecutionContext:
             raise GraphQLError(
                 f"Abstract type '{return_type.name}' was resolved to a type"
                 f" '{runtime_type_name}' that does not exist inside the schema.",
-                field_nodes,
+                to_error_nodes(field_nodes),
             )
 
         if not is_object_type(runtime_type):
             raise GraphQLError(
                 f"Abstract type '{return_type.name}' was resolved"
                 f" to a non-object type '{runtime_type_name}'.",
-                field_nodes,
+                to_error_nodes(field_nodes),
             )
 
         runtime_type = cast(GraphQLObjectType, runtime_type)
@@ -1138,7 +1148,7 @@ class ExecutionContext:
             raise GraphQLError(
                 f"Runtime Object type '{runtime_type.name}' is not a possible"
                 f" type for '{return_type.name}'.",
-                field_nodes,
+                to_error_nodes(field_nodes),
             )
 
         return runtime_type
@@ -1614,6 +1624,21 @@ def get_field_def(
     return parent_type.fields.get(field_name)
 
 
+# A field can be repeated many times in a document, and it can fail for many items of a
+# list. Therefore, the errors do not refer to all of the nodes that request the field.
+MAX_ERROR_NODES = 10
+
+
+def to_error_nodes(field_nodes: List[FieldNode]) -> List[FieldNode]:
+    """Get the nodes to be reported in an error for the field with the given nodes.
+
+    For internal use only.
+
+    :meta private:
+    """
+    return field_nodes[:MAX_ERROR_NODES]
+
+
 def invalid_return_type_error(
     return_type: GraphQLObjectType, result: Any, field_nodes: List[FieldNode]
 ) -> GraphQLError:
@@ -1623,7 +1648,7 @@ def invalid_return_type_error(
     """
     return GraphQLError(
         f"Expected value of type '{return_type.name}' but got: {inspect(result)}.",
-        field_nodes,
+        to_error_nodes(field_nodes),
     )
 
 
