@@ -109,6 +109,49 @@ def describe_collect_fields():
             assert field_details_list is not None
             assert len(field_details_list) == 1
 
+        def inlines_new_defers_when_a_fragment_exceeds_its_visit_limit():
+            spreads = " ".join(
+                f'...Fields @defer(label: "group{i}")' for i in range(100)
+            )
+            collected = collect_root_fields(
+                f"""
+                {{
+                  {spreads}
+                  ... @defer {{
+                    sibling: field
+                    ... @defer {{
+                      ...Fields
+                      ...Child @defer(label: "child")
+                      ...Child
+                    }}
+                  }}
+                  ...Fields @defer
+                  ...Other @defer(label: "other")
+                }}
+                fragment Fields on Query {{ field }}
+                fragment Child on Query {{ child: field }}
+                fragment Other on Query {{ other: field }}
+                """
+            )
+
+            grouped_field_set = collected.grouped_field_set
+            fields = grouped_field_set["field"]
+            assert len(fields) == 101
+            assert all(field.defer_usage is None for field in fields)
+            assert len(grouped_field_set["sibling"]) == 1
+            assert len(grouped_field_set["child"]) == 1
+            assert len(grouped_field_set["other"]) == 1
+            assert collected.new_defer_usages == []
+
+        def keeps_defers_when_a_fragment_does_not_exceed_its_visit_limit():
+            spreads = " ".join("...Fields @defer" for _ in range(100))
+            collected = collect_root_fields(
+                f"{{ {spreads} }} fragment Fields on Query {{ field }}"
+            )
+            fields = collected.grouped_field_set["field"]
+            assert len(fields) == 100
+            assert [field.defer_usage for field in fields] == collected.new_defer_usages
+
         def prevents_infinite_loops_from_circular_deferred_fragment_spreads():
             collected = collect_root_fields(
                 """

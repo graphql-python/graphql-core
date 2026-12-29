@@ -227,6 +227,88 @@ def modified_args(args: dict[str, Any], **modifications: Any) -> dict[str, Any]:
 def describe_execute_defer_directive():
     """Execute: Defer Directive"""
 
+    async def delivers_new_defers_inline_above_the_group_limit():
+        """Delivers new defers inline above the limit and keeps defers on list items"""
+        group = "... @defer(if: $deferHere) { id } "
+
+        def get_document(defer_here: bool) -> DocumentNode:
+            return parse(
+                f"""
+                query ($deferHere: Boolean! = {str(defer_here).lower()}) {{
+                  ... @defer(label: "outer") {{
+                    hero {{
+                      {group * 100}
+                      ... @defer(label: "overflow", if: $deferHere) {{
+                        id
+                        ... @defer(label: "nested", if: $deferHere) {{ inner: id }}
+                        friends @stream(initialCount: 1) {{
+                          id
+                          ... @defer(label: "inside") {{ name }}
+                        }}
+                      }}
+                      ... @defer(label: "other", if: $deferHere) {{ other: id }}
+                    }}
+                  }}
+                }}
+                """
+            )
+
+        result = await complete(get_document(True))
+        assert result == await complete(get_document(False))
+        labels = {
+            pending.get("label")
+            for part in result
+            for pending in part.get("pending", ())
+        }
+        assert {"outer", "inside"} <= labels
+        assert "other" not in labels
+
+    async def keeps_the_outer_defer_when_a_fragment_exceeds_its_visit_limit():
+        document = parse(
+            f"""
+            {{
+              hero {{ id }}
+              ... @defer(label: "outer") {{
+                hero {{ ...Details }}
+              }}
+            }}
+            fragment Details on Hero {{
+              {"...Name @defer " * 101}
+            }}
+            fragment Name on Hero {{ name }}
+            """
+        )
+        assert await complete(document) == [
+            {
+                "data": {"hero": {"id": "1"}},
+                "pending": [{"id": "0", "path": [], "label": "outer"}],
+                "hasNext": True,
+            },
+            {
+                "incremental": [
+                    {"id": "0", "data": {"name": "Luke"}, "subPath": ["hero"]}
+                ],
+                "completed": [{"id": "0"}],
+                "hasNext": False,
+            },
+        ]
+
+    async def counts_each_defer_once_per_field_and_preserves_disjoint_defers():
+        groups = [
+            f'... @defer(label: "group{i}")'
+            f" {{ alias{i}: id {'name name' if i < 100 else ''} }}"
+            for i in range(101)
+        ]
+        result = await complete(parse(f"{{ hero {{ {' '.join(groups)} }} }}"))
+        assert result[0] == {
+            "data": {"hero": {}},
+            "pending": [
+                {"id": str(i), "path": ["hero"], "label": f"group{i}"}
+                for i in range(101)
+            ],
+            "hasNext": True,
+        }
+
     async def recognizes_a_later_ancestor_and_retains_a_shallower_unrelated_defer():
         document = parse(
             """
