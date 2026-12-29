@@ -5020,7 +5020,7 @@ def describe_execute_stream_directive_cancellation():
         # a late resolution of the pending item has no effect any more
         # (the item may have already been cancelled together with its executor)
         if not item_future.cancelled():  # pragma: no branch
-            item_future.set_result("value")
+            item_future.set_result("value")  # pragma: no cover
         await sleep(0)
         with pytest.raises(StopAsyncIteration):
             await anext(iterator)

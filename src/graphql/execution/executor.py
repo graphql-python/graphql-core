@@ -1681,35 +1681,36 @@ class Executor(Generic[TContext]):
         Asynchronous list sources are closed without being pulled from, and
         awaitables held by the value are settled in the background, following its
         declared type, so that their errors can be observed before they would
-        otherwise be orphaned.
+        otherwise be orphaned. If the execution has been aborted, coroutines held by
+        the value are closed instead of being started.
 
         :meta private:
         """
         awaitables: list[Awaitable[Any]] = []
-        collect_discarded_value(value, type_, self.is_awaitable, awaitables)
+        collect_discarded_value(value, type_, self.is_discarded_awaitable, awaitables)
         if awaitables:
             self.settle_in_background(awaitables)
 
-    def close_awaitable(
-        self, awaitable: Any, type_: GraphQLOutputType | None = None
-    ) -> None:
-        """Discard an awaitable when the execution was aborted before awaiting it.
+    def is_discarded_awaitable(self, value: Any) -> TypeGuard[Awaitable]:
+        """Check whether a discarded value is an awaitable that needs to be settled.
 
-        A coroutine that has not been started is closed. Everything else is settled in
-        the background after cancelling it if possible, as if it was already awaited,
-        and a value that it still provides is discarded following the given type.
+        If the execution has been aborted, coroutines that have not been started are
+        closed and do not need to be settled, and futures are cancelled.
 
         :meta private:
         """
-        if is_unstarted_coroutine(awaitable):
-            awaitable.close()
-            return
-        if isfuture(awaitable):
-            awaitable.cancel()
-        if type_ is None:
-            self.settle_in_background([awaitable])
-        else:
-            self.discard_value(type_, awaitable)
+        if not self.is_awaitable(value):
+            return False
+        abort_signal = self.abort_signal
+        if self.collected_errors.aborted or (
+            abort_signal is not None and abort_signal.aborted
+        ):
+            if is_unstarted_coroutine(value):
+                value.close()
+                return False
+            if isfuture(value):
+                value.cancel()
+        return True
 
     def track_async_work(self, values: Sequence[Any]) -> None:
         """Track possibly awaitable values as pending asynchronous work.
@@ -1831,7 +1832,7 @@ class Executor(Generic[TContext]):
         """
         try:
             if self.collected_errors.aborted:
-                self.close_awaitable(result, return_type)
+                self.discard_value(return_type, result)
                 raise ExecutionEndedError  # noqa: TRY301
             resolved = await self.with_abort_signal(result, None, return_type)
             if self.collected_errors.ended:
@@ -2262,7 +2263,7 @@ class Executor(Generic[TContext]):
                 collect_iterator_awaitables(
                     iterator,
                     not read_failed and is_materialized(items),
-                    is_awaitable,
+                    self.is_discarded_awaitable,
                     item_type,
                 )
             )
@@ -2368,7 +2369,7 @@ class Executor(Generic[TContext]):
         """
         try:
             if self.collected_errors.aborted:
-                self.close_awaitable(item, item_type)
+                self.discard_value(item_type, item)
                 raise ExecutionEndedError  # noqa: TRY301
             resolved = await self.with_abort_signal(item, None, item_type)
             if self.collected_errors.ended:
@@ -2436,7 +2437,7 @@ class Executor(Generic[TContext]):
 
             async def await_complete_object_value() -> Any:
                 if self.collected_errors.aborted:
-                    self.close_awaitable(runtime_type)
+                    self.discard_value(return_type, runtime_type)
                     raise ExecutionEndedError
                 resolved_type = await self.with_abort_signal(runtime_type)  # type: ignore
                 if self.collected_errors.ended:
@@ -2554,7 +2555,7 @@ class Executor(Generic[TContext]):
 
                 async def execute_subfields_async() -> dict[str, Any]:
                     if self.collected_errors.aborted:
-                        self.close_awaitable(is_type_of)
+                        self.discard_value(return_type, is_type_of)
                         raise ExecutionEndedError
                     is_valid_type = await self.with_abort_signal(is_type_of)
                     if self.collected_errors.ended:

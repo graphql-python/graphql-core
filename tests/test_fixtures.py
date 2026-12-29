@@ -24,14 +24,18 @@ def leave_coroutine(depth=0):
 
 
 async def leave_task():
-    """Leave a pending task behind"""
+    """Leave pending tasks behind
+
+    In PyPy, the last ones may still be referenced by compiled code.
+    """
 
     async def wait_forever():
         event = Event()
         await event.wait()
 
-    ensure_future(wait_forever())  # noqa: RUF006
-    await sleep(0)
+    for _ in range(10):
+        ensure_future(wait_forever())  # noqa: RUF006
+        await sleep(0)
 
 
 async def leave_failed_future():

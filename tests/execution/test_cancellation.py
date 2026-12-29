@@ -17,6 +17,7 @@ from asyncio import (
 )
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import suppress
+from inspect import CORO_CLOSED, getcoroutinestate
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -163,7 +164,8 @@ async def expect_pending_list_cleanup(cause: str) -> None:
         raise RuntimeError("late item")
 
     controller = AbortController()
-    items = LateSource(late_item())
+    coroutine = late_item()
+    items = LateSource(coroutine)
 
     async def required(_info) -> str:
         await items.pulling.wait()
@@ -195,9 +197,11 @@ async def expect_pending_list_cleanup(cause: str) -> None:
                 AbortedGraphQLExecutionError, match="This operation was aborted"
             ):
                 await wait_for(result, 1)
-        await wait_for(observed.wait(), 1)
-        for _ in range(3):
+        for _ in range(5):
             await sleep(0)
+    # after an external abort, the late item is closed without being started
+    assert observed.is_set() is (cause == "sibling failure")
+    assert getcoroutinestate(coroutine) == CORO_CLOSED
     assert items.pulls == 1
     assert items.closed == (0 if cause == "sibling failure" else 1)
 
@@ -304,13 +308,11 @@ async def expect_late_list_tracked(source: str) -> None:
 async def expect_list_discarded_on_abort(source: str) -> None:
     loop = get_running_loop()
     late: Future[Any] = loop.create_future()
-    settled = Event()
 
-    async def item() -> str:
-        try:
-            return "done"
-        finally:
-            settled.set()
+    async def item() -> str:  # pragma: no cover
+        pytest.fail("Should not be started")
+
+    coroutine = item()
 
     controller = AbortController()
     list_type = "[[String]]" if source == "list item" else "[String]"
@@ -323,11 +325,12 @@ async def expect_list_discarded_on_abort(source: str) -> None:
     assert isinstance(result, Awaitable)
     task = ensure_future(result)
     await sleep(0)
-    late.set_result([item()])
+    late.set_result([coroutine])
     controller.abort()
     with pytest.raises(AbortedGraphQLExecutionError):
         await task
-    await wait_for(settled.wait(), 1)
+    await sleep(0)
+    assert getcoroutinestate(coroutine) == CORO_CLOSED
 
 
 def describe_abort_controller():
@@ -1997,43 +2000,76 @@ def describe_execute_cancellation():
                 await wait_for(result, 1)
             await sleep(0)
 
-    async def observes_the_value_yielded_by_a_sync_producer_that_aborts():
-        controller = AbortController()
-        settled: list[str] = []
-        closed: list[str] = []
+    async def discards_the_values_yielded_by_a_sync_producer_that_aborts():
+        """Discards the values yielded by a sync producer that aborts before exhaustion
 
-        async def item() -> str:
-            settled.append("settled")
-            raise RuntimeError("late")
+        In contrast to promises in GraphQL.js, coroutines have not been started yet, so
+        they are closed. The producer is closed and not exhausted.
+        """
+        async def item() -> None:  # pragma: no cover
+            pytest.fail("Should not be started")
 
         class Items:
-            def __init__(self) -> None:
-                self.items = [item()]
+            pulls = closed = 0
+
+            def __init__(self, item: Any, controller: AbortController) -> None:
+                self.item = item
+                self.controller = controller
 
             def __iter__(self):
                 return self
 
             def __next__(self):
-                controller.abort()
-                return self.items.pop()
+                self.controller.abort()
+                self.pulls += 1
+                return self.item
 
             def close(self) -> None:
-                closed.append("closed")
+                self.closed += 1
 
-        with no_leftovers():
+        def execute_with(item: Any) -> None:
+            controller = AbortController()
+            items = Items(item, controller)
             with pytest.raises(
                 AbortedGraphQLExecutionError, match="This operation was aborted"
             ):
                 execute(
                     schema,
                     parse("{ todo { items } }"),
-                    {"todo": {"items": Items()}},
+                    {"todo": {"items": items}},
                     abort_signal=controller.signal,
                 )
-            for _ in range(3):
-                await sleep(0)
-        assert settled == ["settled"]
-        assert closed == ["closed"]
+            assert (items.pulls, items.closed) == (1, 1)
+
+        coroutine = item()
+        with no_leftovers():
+            execute_with(coroutine)
+            assert getcoroutinestate(coroutine) == CORO_CLOSED
+
+    async def does_not_start_coroutines_in_a_list_returned_after_an_abort():
+        controller = AbortController()
+
+        async def item() -> None:  # pragma: no cover
+            pytest.fail("Should not be started")
+
+        coroutines = [item(), item()]
+
+        def items(_info) -> list[Any]:
+            controller.abort()
+            return coroutines
+
+        with no_leftovers():
+            with pytest.raises(AbortedGraphQLExecutionError):
+                execute(
+                    schema,
+                    parse("{ todo { items } }"),
+                    {"todo": {"items": items}},
+                    abort_signal=controller.signal,
+                )
+            await sleep(0)
+        assert {getcoroutinestate(coroutine) for coroutine in coroutines} == {
+            CORO_CLOSED
+        }
 
     def skips_child_fields_of_list_items_after_a_sync_pull_aborts_execution():
         controller = AbortController()
@@ -2588,10 +2624,10 @@ def describe_execute_cancellation():
     async def tracks_a_list_returned_by_a_late_list_item():
         await expect_late_list_tracked("list item")
 
-    async def settles_a_list_returned_by_a_late_field_when_aborted():
+    async def discards_a_list_returned_by_a_late_field_when_aborted():
         await expect_list_discarded_on_abort("field")
 
-    async def settles_a_list_returned_by_a_late_list_item_when_aborted():
+    async def discards_a_list_returned_by_a_late_list_item_when_aborted():
         await expect_list_discarded_on_abort("list item")
 
     async def ignores_async_iterator_return_errors_after_aborting_list_completion():
