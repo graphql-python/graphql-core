@@ -16,6 +16,7 @@ from asyncio import (
     shield,
     wait,
 )
+from enum import Enum
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...pyutils.is_awaitable import is_awaitable
@@ -34,6 +35,15 @@ if TYPE_CHECKING:
 __all__ = ["StreamItemQueue"]
 
 _END: Any = object()  # sentinel marking the normal end of the stream
+
+
+class _State(Enum):
+    """The state of the producer."""
+
+    RUNNING = "running"  # or not yet started
+    FINISHED = "finished"  # all items of the source have been pushed
+    FAILED = "failed"  # the source has failed
+    ABORTED = "aborted"  # nothing shall be delivered any more
 
 
 class _Entry(NamedTuple):
@@ -95,10 +105,8 @@ class StreamItemQueue:
         self._pending_futures: dict[Future[WorkResult], AbortFn | None] = {}
         self._discarded_futures: set[Future[WorkResult]] = set()
         self._discarded_work: list[Awaitable[Any]] = []
+        self._state = _State.RUNNING
         self._failure: BaseException | None = None
-        self._aborted = False
-        self._discarded = False
-        self._finished = False
         self._stopped = False
         if eager:
             try:
@@ -110,7 +118,7 @@ class StreamItemQueue:
 
     def _start(self) -> None:
         """Start the producer task if it has not been started yet."""
-        if self._producer_task is None and not self._aborted:
+        if self._producer_task is None and self._state is _State.RUNNING:
             self._producer_task = ensure_future(self._run())
 
     async def _run(self) -> None:
@@ -121,22 +129,22 @@ class StreamItemQueue:
         try:
             await self._produce(self)
         except (Exception, CancelledError) as error:
-            if self._aborted:
+            if self._state is _State.ABORTED:
                 if isinstance(error, CancelledError):
                     raise
                 return  # the source failed while it was being cancelled
             # settle the pending item futures and clean up the source
             # before delivering the failure
-            self._aborted = True
+            self._state = _State.FAILED
             self._failure = error
             self._discard_pending(error)
             await self._clean_up(error)
             last_entry = _ErrorEntry(error)
         else:
-            if self._aborted:
+            if self._state is _State.ABORTED:
                 return  # the source ignored that it was being cancelled
-            self._finished = True
-        if not self._discarded:
+            self._state = _State.FINISHED
+        if self._state is not _State.ABORTED:
             self._entries.put_nowait(last_entry)
 
     async def push(
@@ -158,7 +166,7 @@ class StreamItemQueue:
         except CancelledError:
             self._discard_entry(entry, None)
             raise
-        if self._discarded:
+        if self._state is _State.ABORTED:
             # the item was completed although it has been cancelled
             self._discard_entry(entry, None)
             return
@@ -241,8 +249,8 @@ class StreamItemQueue:
         return self._stopped
 
     def is_aborted(self) -> bool:
-        """Check whether the stream has been aborted or has failed."""
-        return self._aborted
+        """Check whether the stream has been aborted."""
+        return self._state is _State.ABORTED
 
     def abort(self, reason: BaseException | None = None) -> Awaitable[Any] | None:
         """Abort the stream with an optional reason.
@@ -251,12 +259,11 @@ class StreamItemQueue:
         for the asynchronous part of the cleanup, or None when the whole cleanup
         could be run synchronously or has already been finished.
         """
-        self._discarded = True
+        # If the source finished normally or failed, it must not be cleaned up again.
+        clean_up_source = self._state is _State.RUNNING
+        self._state = _State.ABORTED
         self._discard_entries(reason)
         self._discard_pending(reason)
-        # If the source finished normally or failed, it must not be cleaned up again.
-        clean_up_source = not self._aborted and not self._finished
-        self._aborted = True
         producer_task = self._producer_task
         if producer_task is not None and producer_task.done():
             producer_task = None

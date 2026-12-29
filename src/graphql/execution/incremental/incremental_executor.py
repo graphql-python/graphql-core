@@ -718,25 +718,22 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
                 sub_executor = self.create_sub_executor()
 
-                result = sub_executor.complete_stream_item(
-                    item_path, item, field_details_list, info, item_type
-                )
-                if is_awaitable(result):
-                    if enable_early_execution:
-                        future = ensure_future(result)
-                        # An item can also be cancelled from outside, even before it
-                        # has been started, and then could not abort its own work.
-                        future.add_done_callback(sub_executor.abort_if_failed)
-                        await queue.push(future, sub_executor.abort)
-                    else:
-                        try:
+                try:
+                    result = sub_executor.complete_stream_item(
+                        item_path, item, field_details_list, info, item_type
+                    )
+                    if is_awaitable(result):
+                        if enable_early_execution:
+                            result = ensure_future(result)
+                            result.add_done_callback(sub_executor.abort_if_failed)
+                        else:
                             result = await result
-                        except CancelledError:
-                            sub_executor.abort_in_background()
-                            raise
-                        await queue.push(result, sub_executor.abort)
-                else:
-                    await queue.push(cast("WorkResult", result), sub_executor.abort)
+                except (Exception, CancelledError):
+                    sub_executor.abort_in_background()
+                    raise
+                await queue.push(
+                    cast("WorkResult | Future[WorkResult]", result), sub_executor.abort
+                )
 
                 index += 1
 
@@ -773,64 +770,39 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         info: GraphQLResolveInfo,
         item_type: GraphQLOutputType,
     ) -> AwaitableOrValue[WorkResult]:
-        """Complete a stream item on this sub-executor."""
+        """Complete a stream item on this sub-executor.
+
+        If this fails, the caller must abort the work that was already produced.
+        """
         is_awaitable = self.is_awaitable
         if is_awaitable(item):
 
             async def await_stream_item_result() -> WorkResult:
-                try:
-                    completed = await self.complete_awaitable_value(
-                        item_type,
-                        field_details_list,
-                        info,
-                        item_path,
-                        item,
-                        None,
-                    )
-                except Exception:
-                    abort_result = self.abort()
-                    if is_awaitable(abort_result):
-                        await abort_result
-                    raise
+                completed = await self.complete_awaitable_value(
+                    item_type, field_details_list, info, item_path, item, None
+                )
                 return self.build_stream_item_result(completed)
 
             return await_stream_item_result()
 
         try:
-            try:
-                completed = self.complete_value(
-                    item_type,
-                    field_details_list,
-                    info,
-                    item_path,
-                    item,
-                    None,
-                )
-            except Exception as raw_error:
-                self.handle_field_error(
-                    raw_error, item_type, field_details_list, item_path
-                )
-                return self.build_stream_item_result(None)
-        except Exception:
-            self.abort_in_background()
-            raise
+            completed = self.complete_value(
+                item_type, field_details_list, info, item_path, item, None
+            )
+        except Exception as raw_error:
+            self.handle_field_error(raw_error, item_type, field_details_list, item_path)
+            completed = None
 
         if is_awaitable(completed):
 
             async def await_completed_stream_item_result() -> WorkResult:
                 try:
-                    try:
-                        resolved = await completed
-                    except Exception as raw_error:
-                        self.handle_field_error(
-                            raw_error, item_type, field_details_list, item_path
-                        )
-                        resolved = None
-                except Exception:
-                    abort_result = self.abort()
-                    if is_awaitable(abort_result):
-                        await abort_result
-                    raise
+                    resolved = await completed
+                except Exception as raw_error:
+                    self.handle_field_error(
+                        raw_error, item_type, field_details_list, item_path
+                    )
+                    resolved = None
                 return self.build_stream_item_result(resolved)
 
             return await_completed_stream_item_result()

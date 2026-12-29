@@ -1949,8 +1949,8 @@ def describe_execute_stream_directive():
                 next_task.cancel()
                 await gather(next_task, return_exceptions=True)
             await wait_for(results.aclose(), 1)
-            for _ in range(20 if cleanup == "timer" else 80):
-                await sleep(0.0001 if cleanup == "timer" else 0)
+            for _ in range(1 if cleanup == "timer" else 80):
+                await sleep(0.005 if cleanup == "timer" else 0)
             assert opened - closed == 0
             assert all_tasks() == tasks_before
         cleanup_garbage()
@@ -2013,8 +2013,24 @@ def describe_execute_stream_directive():
             await wait_for(finished.wait(), 1)
         assert cancelled.is_set()
 
-    async def closes_nested_streams_when_an_item_fails():
+    @pytest.mark.parametrize("early_execution", [False, True])
+    @pytest.mark.parametrize("awaitable_item", [False, True])
+    async def closes_nested_streams_when_an_item_fails(awaitable_item, early_execution):
         nested = NestedStreams()
+
+        class Live:
+            def __aiter__(self):
+                nested.opened += 1
+                return self
+
+            async def __anext__(self):
+                await Event().wait()
+
+            async def aclose(self):
+                nested.closed += 1
+
+        async def item():
+            return {"id": failing, "live": Live()}
 
         async def failing(_info):
             await sleep(0)
@@ -2029,7 +2045,8 @@ def describe_execute_stream_directive():
         )
         results = await nested.execute(
             "{ items @stream { id live @stream } }",
-            {"items": [{"id": failing, "live": nested.live}]},
+            {"items": [item() if awaitable_item else await item()]},
+            early_execution,
         )
         result = await wait_for(anext(results), 1)
         assert result.completed[0].errors[0].message == "item failed"
