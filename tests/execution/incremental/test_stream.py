@@ -497,6 +497,126 @@ def describe_execute_stream_directive():
             ],
         }
 
+    @pytest.mark.parametrize("early_execution", [False, True])
+    async def reports_stored_awaitables_failing_before_delivery_at_their_positions(
+        early_execution,
+    ):
+        loop = get_running_loop()
+        row, item = loop.create_future(), loop.create_future()
+
+        async def initial_row():
+            row.set_exception(RuntimeError("stored row"))
+            item.set_exception(RuntimeError("stored item"))
+            await sleep(0)
+            return ["first"]
+
+        async def last_row():
+            return (item for _ in range(1))
+
+        with no_leftovers():
+            result = await complete(
+                parse("{ scalarListList @stream(initialCount: 1) }"),
+                {
+                    "scalarListList": iter(
+                        # fill the eager queue before either awaitable row is pulled
+                        [initial_row(), *[None] * 100, row, last_row()]
+                    )
+                },
+                early_execution,
+            )
+        assert result[0] == {
+            "data": {"scalarListList": [["first"]]},
+            "pending": [{"id": "0", "path": ["scalarListList"]}],
+            "hasNext": True,
+        }
+        incremental = [
+            part for payload in result[1:] for part in payload["incremental"]
+        ]
+        assert [item for part in incremental for item in part["items"]] == [
+            *[None] * 101,
+            [None],
+        ]
+        assert [error for part in incremental for error in part.get("errors", ())] == [
+            {
+                "message": "stored row",
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["scalarListList", 101],
+            },
+            {
+                "message": "stored item",
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["scalarListList", 102, 0],
+            },
+        ]
+        assert result[-1]["completed"] == [{"id": "0"}]
+        assert result[-1]["hasNext"] is False
+
+    async def closes_rows_when_the_synchronous_stream_source_aborts_execution():
+        """Closes rows when the synchronous stream source aborts the execution
+
+        In contrast to GraphQL.js, the source is only read when the items are requested,
+        so the execution is not yet aborted when the initial result is delivered.
+        """
+        controller = AbortController()
+        closed: list[str] = []
+
+        class Row:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):  # pragma: no cover
+                raise AssertionError("must not be pulled")
+
+            async def aclose(self):
+                closed.append("closed")
+
+        def rows(_info):
+            yield ["initial"]
+            controller.abort()
+            yield Row()
+
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ scalarListList @stream(initialCount: 1) }"),
+            {"scalarListList": rows},
+            abort_signal=controller.signal,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        assert result.initial_result.data == {"scalarListList": [["initial"]]}
+        with no_leftovers():
+            with pytest.raises(AbortError):
+                await wait_for(anext(result.subsequent_results), 1)
+            await sleep(0)
+        assert closed == ["closed"]
+
+    async def reads_a_synchronous_source_only_as_far_as_requested():
+        """Reads a synchronous source only as far as requested
+
+        In contrast to GraphQL.js, the source is not read completely in advance, which
+        is only needed there to observe stored promises. The rest is also not read
+        when the stream is cancelled.
+        """
+        pulls = 0
+
+        class Source:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal pulls
+                pulls += 1
+                return "item"
+
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ scalarList @stream(initialCount: 1) }"),
+            {"scalarList": Source()},
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        assert pulls == 1
+        await result.subsequent_results.aclose()
+        assert pulls == 1
+
     def describe_sync_stream_delivery_boundaries():
         def _row_error(message: str) -> list[Any]:
             return [
