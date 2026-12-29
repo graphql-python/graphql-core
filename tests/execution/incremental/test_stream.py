@@ -497,6 +497,43 @@ def describe_execute_stream_directive():
             ],
         }
 
+    async def uses_fragment_variables_in_the_stream_directive_and_its_items():
+        document = parse(
+            """
+            query { ...F(count: 1, upper: true) }
+
+            fragment F($count: Int!, $upper: Boolean!) on Query {
+              items @stream(initialCount: $count) { name(upper: $upper) }
+            }
+            """,
+            experimental_fragment_arguments=True,
+        )
+
+        class Item:
+            def __init__(self, name):
+                self._name = name
+
+            def name(self, _info, upper=False):
+                return self._name.upper() if upper else self._name
+
+        result = experimental_execute_incrementally(
+            build_schema(
+                """
+                type Query { items: [Item] count: Int }
+                type Item { name(upper: Boolean): String }
+                """
+            ),
+            document,
+            {"items": [Item("luke"), Item("leia")]},
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        assert result.initial_result.data == {"items": [{"name": "LUKE"}]}
+        assert (await anext(result.subsequent_results)).formatted == {
+            "incremental": [{"items": [{"name": "LEIA"}], "id": "0"}],
+            "completed": [{"id": "0"}],
+            "hasNext": False,
+        }
+
     @pytest.mark.parametrize("early_execution", [False, True])
     async def reports_stored_awaitables_failing_before_delivery_at_their_positions(
         early_execution,

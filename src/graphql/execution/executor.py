@@ -1889,7 +1889,10 @@ class Executor(Generic[TContext]):
         # validation only allows equivalent streams on multiple fields, so it is
         # safe to only check the first field_node for the stream directive
         stream = get_directive_values(
-            GraphQLStreamDirective, field_details_list[0].node, self.variable_values
+            GraphQLStreamDirective,
+            field_details_list[0].node,
+            self.variable_values,
+            field_details_list[0].fragment_variable_values,
         )
 
         if not stream or stream.get("if") is False:
@@ -1908,7 +1911,9 @@ class Executor(Generic[TContext]):
             raise TypeError(msg)
 
         streamed_field_details_list: FieldDetailsList = [
-            FieldDetails(field_details.node, None)
+            FieldDetails(
+                field_details.node, None, field_details.fragment_variable_values
+            )
             for field_details in field_details_list
         ]
 
