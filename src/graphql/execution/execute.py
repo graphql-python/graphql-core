@@ -370,6 +370,7 @@ class ExecutionContext:
         if is_awaitable:
             self.is_awaitable = is_awaitable  # type: ignore
         self._subfields_cache: Dict[Tuple, Dict[str, List[FieldNode]]] = {}
+        self._subfields_errors: Dict[Tuple, GraphQLError] = {}
         self._background_futures: Set[Future] = set()
 
     @classmethod
@@ -1224,16 +1225,27 @@ class ExecutionContext:
             else tuple((return_type, *map(id, field_nodes)))
         )
         sub_field_nodes = cache.get(key)
-        if sub_field_nodes is None:
-            sub_field_nodes = collect_sub_fields(
-                self.schema,
-                self.fragments,
-                self.variable_values,
-                return_type,
-                field_nodes,
-            )
-            cache[key] = sub_field_nodes
-        return sub_field_nodes
+        if sub_field_nodes is not None:
+            return sub_field_nodes
+
+        # If this fails, do not try it again for every item of a list. The stored error
+        # itself is never raised, so it does not keep any frames alive.
+        errors = self._subfields_errors
+        error = errors.get(key)
+        if error is None:
+            try:
+                sub_field_nodes = cache[key] = collect_sub_fields(
+                    self.schema,
+                    self.fragments,
+                    self.variable_values,
+                    return_type,
+                    field_nodes,
+                )
+                return sub_field_nodes
+            except GraphQLError as raised_error:
+                error = GraphQLError(raised_error.message, raised_error.nodes)
+                errors[key] = error
+        raise GraphQLError(error.message, error.nodes)
 
 
 def execute(

@@ -1,8 +1,10 @@
+from importlib import import_module
 from typing import Any, List
 
 from pytest import mark
 
 from graphql.execution import ExecutionResult, execute, execute_sync, subscribe
+from graphql.execution.collect_fields import collect_sub_fields
 from graphql.language import parse
 from graphql.type import (
     GraphQLField,
@@ -101,6 +103,28 @@ def describe_nodes_of_execution_errors_for_repeated_fields():
             )
             document = _document(" { ... on Item { x } }")
             assert _error_nodes(execute_sync(schema, document, {"f": {}})) == [10]
+
+    def collects_sub_fields_only_once_if_this_fails(monkeypatch):
+        calls: List[Any] = []
+
+        def recording_collect_sub_fields(*args):
+            calls.append(args)
+            return collect_sub_fields(*args)
+
+        module = import_module("graphql.execution.execute")
+        monkeypatch.setattr(module, "collect_sub_fields", recording_collect_sub_fields)
+        schema = _schema(GraphQLField(GraphQLList(Other)))
+        document = parse("query ($v: Boolean = true) { f { x @include(if: $v) } }")
+        result = execute_sync(schema, document, {"f": [{}] * 3}, None, {"v": None})
+        message = "Argument 'if' of non-null type 'Boolean!' must not be null."
+        assert result == (
+            {"f": [None] * 3},
+            [
+                {"message": message, "locations": [(1, 49)], "path": ["f", index]}
+                for index in range(3)
+            ],
+        )
+        assert len(calls) == 1
 
     def passes_all_nodes_to_resolvers():
         def resolve(_root, info):
