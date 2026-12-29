@@ -683,6 +683,18 @@ def describe_type_system_printer():
             }
             """)
 
+    def prints_a_multi_line_description_with_a_non_printable_character():
+        schema = build_single_field_schema(
+            GraphQLField(GraphQLString, description="First line\nSecond\x7fline")
+        )
+
+        assert expect_printed_schema(schema) == dedent("""
+            type Query {
+              "First line\\nSecond\\u007Fline"
+              singleField: String
+            }
+            """)
+
     def one_line_prints_a_short_description():
         schema = build_single_field_schema(
             GraphQLField(GraphQLString, description="This field is awesome")
