@@ -1982,6 +1982,37 @@ def describe_execute_stream_directive():
         shared.set_result("shared")
         assert (await wait_for(next_task, 1)).incremental[0].items == ["shared"] * 2
 
+    @pytest.mark.parametrize("early_execution", [False, True])
+    async def cancels_discarded_fields_when_the_response_is_closed(early_execution):
+        cancelled, finished = Event(), Event()
+
+        async def slow(_info):
+            try:
+                await Event().wait()
+            finally:
+                cancelled.set()
+
+        def bang(_info):
+            raise RuntimeError("bang")
+
+        result = experimental_execute_incrementally(
+            build_schema(
+                "type Item { slow: Int bang: Int! } type Query { items: [Item] }"
+            ),
+            parse("{ items @stream { slow bang } }"),
+            {"items": [{"slow": slow, "bang": bang}]},
+            enable_early_execution=early_execution,
+            hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            await wait_for(anext(result.subsequent_results), 1)
+            await sleep(0)
+            assert not cancelled.is_set()
+            await wait_for(result.subsequent_results.aclose(), 1)
+            await wait_for(finished.wait(), 1)
+        assert cancelled.is_set()
+
     async def closes_nested_streams_when_an_item_fails():
         nested = NestedStreams()
 

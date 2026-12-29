@@ -358,11 +358,15 @@ class SharedExecutionState:
     """
 
     __slots__ = (
+        "discarded_tasks",
         "field_nodes",
         "relevant_sub_fields",
         "stream_usages",
         "suggestion_budget",
     )
+
+    # The tasks of fields and list items that are not needed any more.
+    discarded_tasks: set[Future[Any]]
 
     # The caches are keyed by field details lists.
     relevant_sub_fields: dict[
@@ -376,6 +380,7 @@ class SharedExecutionState:
     suggestion_budget: SuggestionBudget
 
     def __init__(self) -> None:
+        self.discarded_tasks = set()
         self.relevant_sub_fields = {}
         self.stream_usages = RefMap()
         self.field_nodes = RefMap()
@@ -1088,7 +1093,7 @@ class Executor(Generic[TContext]):
                 # Ensure that awaitables created by other fields are settled,
                 # as they may also fail.
                 self.settle_in_background(
-                    [results[field] for field in awaitable_fields]
+                    [results[field] for field in awaitable_fields], cancellable=True
                 )
             raise
 
@@ -1686,6 +1691,8 @@ class Executor(Generic[TContext]):
         abort_result = self.abort(reason)
         if default_is_awaitable(abort_result):
             await abort_result
+        for task in list(self._shared_state.discarded_tasks):
+            cancel_task(task)
         futures = self.pending_incremental_futures
         if futures:
             pending = list(futures)
@@ -1693,7 +1700,9 @@ class Executor(Generic[TContext]):
                 cancel_task(future)
             await settle_all(pending)
 
-    def settle_in_background(self, awaitables: list[Awaitable[Any]]) -> None:
+    def settle_in_background(
+        self, awaitables: list[Awaitable[Any]], cancellable: bool = False
+    ) -> None:
         """Settle the given pending awaitables in the background.
 
         A bubbling synchronous error must not wait for pending sibling awaitables,
@@ -1701,6 +1710,9 @@ class Executor(Generic[TContext]):
         they would be orphaned (the Python analog of silencing JS unhandled
         rejections). Without a running event loop the awaitables can never run;
         pending coroutines are then closed instead to dispose of them.
+
+        If the awaitables are cancellable, the coroutines among them are cancelled
+        when the incremental execution is stopped before they have settled.
 
         :meta private:
         """
@@ -1711,7 +1723,15 @@ class Executor(Generic[TContext]):
                 if iscoroutine(awaitable):  # pragma: no branch
                     awaitable.close()
             return
-        future = gather(*ensure_futures(awaitables), return_exceptions=True)
+        futures = ensure_futures(awaitables)
+        if cancellable:
+            discarded_tasks = self._shared_state.discarded_tasks
+            for task in futures:
+                # do not cancel futures that may also be used by somebody else
+                if task not in awaitables:
+                    discarded_tasks.add(task)
+                    task.add_done_callback(discarded_tasks.discard)
+        future = gather(*futures, return_exceptions=True)
         background_futures = self.background_futures
         background_futures.add(future)
         future.add_done_callback(background_futures.discard)
@@ -2327,7 +2347,7 @@ class Executor(Generic[TContext]):
                 )
             )
             if maybe_awaitables:
-                self.settle_in_background(maybe_awaitables)
+                self.settle_in_background(maybe_awaitables, cancellable=True)
             raise
 
         if not awaitable_indices:
