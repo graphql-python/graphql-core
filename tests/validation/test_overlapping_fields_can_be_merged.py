@@ -339,6 +339,33 @@ def describe_validate_overlapping_fields_can_be_merged():
                 """
             )
 
+        def compares_repeated_argument_names_on_written_spread_calls():
+            assert_errors(
+                """
+                {
+                  ...F(x: 1, x: 1)
+                  ...F(x: 1)
+                }
+                fragment F($x: Int) on Type { a(x: $x) }
+                """,
+                [
+                    {
+                        "message": "Spreads 'F' conflict because"
+                        " F(x: 1, x: 1) and F(x: 1)"
+                        " have different fragment arguments.",
+                        "locations": [(3, 19), (4, 19)],
+                    }
+                ],
+            )
+
+        def does_not_report_a_conflict_for_identical_repeated_arguments():
+            assert_valid(
+                """
+                { ...F(x: 1, x: 2) ...F(x: 1, x: 2) }
+                fragment F($x: Int) on Type { a(x: $x) }
+                """
+            )
+
         def allows_conflicting_spreads_at_different_depths():
             assert_valid(
                 """
@@ -1343,6 +1370,25 @@ def describe_validate_overlapping_fields_can_be_merged():
                     " Use different aliases on the fields"
                     " to fetch both if this was intentional.",
                     "locations": [(4, 17), (7, 17)],
+                }
+            ],
+        )
+
+    def compares_each_occurrence_of_a_repeated_argument():
+        assert_errors(
+            """
+            fragment conflictingArgs on Dog {
+              doesKnowCommand(dogCommand: SIT, dogCommand: SIT)
+              doesKnowCommand(dogCommand: HEEL, dogCommand: SIT)
+            }
+            """,
+            [
+                {
+                    "message": "Fields 'doesKnowCommand' conflict"
+                    " because they have differing arguments."
+                    " Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(3, 15), (4, 15)],
                 }
             ],
         )

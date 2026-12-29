@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, TypeVar
 
 from ...error import GraphQLError
@@ -210,8 +211,8 @@ class FieldInfo:
     def __init__(
         self,
         named_type: GraphQLNamedType | None,
-        arguments: ArgumentInfo | None,
-        stream_arguments: ArgumentInfo | None,
+        arguments: ArgumentNodes | None,
+        stream_arguments: ArgumentNodes | None,
     ) -> None:
         self.comparisons: dict[FieldInfo, FieldComparison] = {}
         self.named_type = named_type
@@ -297,7 +298,7 @@ class FragmentSpread:
         self,
         node: FragmentSpreadNode,
         signature: FragmentSignature | None,
-        arguments: ArgumentInfo | None,
+        arguments: ArgumentNodes | None,
     ) -> None:
         self.node = node
         self.signature = signature
@@ -352,14 +353,7 @@ class CollectFieldsResult:
         self.by_scope = {}
 
 
-ArgumentNodes: TypeAlias = "Sequence[ArgumentNode] | Sequence[FragmentArgumentNode]"
-
-
-class ArgumentInfo(NamedTuple):
-    """Argument nodes together with their values by name."""
-
-    nodes: ArgumentNodes
-    values: dict[str, ValueNode]
+ArgumentNodes: TypeAlias = "Sequence[ArgumentNode | FragmentArgumentNode]"
 
 
 class FragmentSpreadInfo:
@@ -973,29 +967,38 @@ def find_conflict(
 
 
 def get_field_info(field_details: FieldDetails) -> FieldInfo:
-    """Prepare argument and directive lookups only when a field overlaps."""
+    """Prepare field and directive arguments only when a field overlaps."""
     info = field_details.info
     if info is None:
         definition = field_details.definition
         stream_directive = field_details.stream_directive
         info = field_details.info = FieldInfo(
             get_named_type(definition.type if definition else None),
-            get_argument_info(field_details.node.arguments),
-            get_argument_info(stream_directive.arguments) if stream_directive else None,
+            get_sorted_arguments(field_details.node.arguments),
+            get_sorted_arguments(stream_directive.arguments)
+            if stream_directive
+            else None,
         )
     return info
 
 
-def get_argument_info(args: ArgumentNodes | None) -> ArgumentInfo | None:
+get_name = attrgetter("name.value")
+
+
+def get_sorted_arguments(args: ArgumentNodes | None) -> ArgumentNodes | None:
+    """Sort arguments by name.
+
+    Keep repeated arguments in source order so each occurrence is compared.
+    """
     if not args:
         return None
-    return ArgumentInfo(args, {arg.name.value: arg.value for arg in args})
+    return args if len(args) == 1 else sorted(args, key=get_name)
 
 
 def compare_arguments(
     rule_context: RuleContext,
-    argument_info1: ArgumentInfo | None,
-    argument_info2: ArgumentInfo | None,
+    args1: ArgumentNodes | None,
+    args2: ArgumentNodes | None,
 ) -> ArgumentComparison:
     """Compare names and source values once per field pair.
 
@@ -1003,21 +1006,19 @@ def compare_arguments(
     scopes.
     """
     values_with_variables: list[ValueInfo] = []
-    if argument_info1 is None:
-        return ArgumentComparison(argument_info2 is None, values_with_variables)
-    if argument_info2 is None or len(argument_info1.nodes) != len(argument_info2.nodes):
+    if args1 is None:
+        return ArgumentComparison(args2 is None, values_with_variables)
+    if args2 is None or len(args1) != len(args2):
         return ArgumentComparison(False, values_with_variables)
-    values2 = argument_info2.values
-    for arg1 in argument_info1.nodes:
+    for arg1, arg2 in zip(args1, args2, strict=True):
         # A prepared argument list can participate in many field-pair comparisons.
         spend_complexity_budget(rule_context, 1)
-        value2 = values2.get(arg1.name.value)
-        if value2 is None:
+        if arg1.name.value != arg2.name.value:
             return ArgumentComparison(False, values_with_variables)
         value_info1 = get_value_info(rule_context, arg1.value)
         if (
             value_info1.comparison_key
-            != get_value_info(rule_context, value2).comparison_key
+            != get_value_info(rule_context, arg2.value).comparison_key
         ):
             return ArgumentComparison(False, values_with_variables)
         if value_info1.variables:
@@ -1117,7 +1118,7 @@ def get_value_structure(node: ValueNode, variables: list[str]) -> list[Any]:
         variables.append(node.name.value)
         return ["Variable", node.name.value]
     if isinstance(node, ObjectValueNode):
-        fields = sorted(node.fields, key=lambda field: field.name.value)
+        fields = sorted(node.fields, key=get_name)
         return [
             "ObjectValue",
             [
@@ -1267,7 +1268,7 @@ def collect_fields_impl(
                 FragmentSpread(
                     selection,
                     signature,
-                    get_argument_info(selection.arguments) if signature else None,
+                    get_sorted_arguments(selection.arguments) if signature else None,
                 )
             )
         elif isinstance(selection, InlineFragmentNode):  # pragma: no branch
@@ -1332,13 +1333,12 @@ def get_fragment_spread(
         parts: list[str] = []
         values: list[ValueInfo] = []
         if signature and spread.arguments is not None:
-            arg_map = spread.arguments.values
             variable_definitions = signature.variable_definitions
-            # Order only supplied, declared arguments, once per source spread.
-            for name in sorted(
-                name for name in arg_map if name in variable_definitions
-            ):
-                argument = get_value_info(rule_context, arg_map[name])
+            for arg in spread.arguments:
+                name = arg.name.value
+                if name not in variable_definitions:
+                    continue
+                argument = get_value_info(rule_context, arg.value)
                 parts += (name, argument.comparison_key)
                 if argument.variables:
                     values.append(argument)
