@@ -26,8 +26,6 @@ from collections.abc import (
 )
 from contextlib import suppress
 from copy import copy
-from inspect import CORO_CREATED, getcoroutinestate
-from types import CoroutineType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -65,7 +63,12 @@ from ..pyutils.is_awaitable import (
     is_awaitable as default_is_awaitable,
 )
 from ..pyutils.task_cancellation import (
+    CancellingFuture,
+    allow_cancelling_again,
     cancel_task,
+    finish_cleanup,
+    is_unstarted_coroutine,
+    is_unstarted_task,
     observe_future,
     protect_task,
     settle_all,
@@ -276,6 +279,7 @@ class PendingList:
         "error",
         "executor",
         "interrupted",
+        "interrupted_later",
         "iterator",
         "pending_items",
         "task",
@@ -290,6 +294,8 @@ class PendingList:
     """The error with which the list has been stopped, if it has been stopped."""
     interrupted: bool
     """Whether the task has been cancelled in order to stop the list."""
+    interrupted_later: bool
+    """Whether the task will be cancelled as soon as it has finished a cleanup."""
     pending_items: int
     """The number of items that are still being completed."""
     waiter: Future[None] | None
@@ -301,6 +307,7 @@ class PendingList:
         self.task = None
         self.error = None
         self.interrupted = False
+        self.interrupted_later = False
         self.pending_items = 0
         self.waiter = None
 
@@ -322,7 +329,7 @@ class PendingList:
         self.error = error
         task, waiter = self.task, self.waiter
         if task is None:
-            self.executor.settle_in_background([close_async_iterator(self.iterator)])
+            self.executor.clean_up_in_background(close_async_iterator(self.iterator))
         elif waiter is not None:
             if not waiter.done():
                 waiter.set_result(None)
@@ -332,6 +339,10 @@ class PendingList:
             # protected from other cancellations until it has cleaned up.
             self.interrupted = True
             task.cancel()
+        else:
+            # The task is already being cancelled, or something that the source is
+            # waiting for is cleaning up in the same task and must finish this first.
+            self.interrupted_later = cancel_task(task)
 
     def on_item_done(self, item_task: Future[Any]) -> None:
         """Handle that an item has been completed or has failed.
@@ -358,6 +369,7 @@ class SharedExecutionState:
     """
 
     __slots__ = (
+        "cleanups",
         "discarded_tasks",
         "field_nodes",
         "relevant_sub_fields",
@@ -365,6 +377,8 @@ class SharedExecutionState:
         "suggestion_budget",
     )
 
+    # The cleanups that are running in the background.
+    cleanups: set[Future[Any]]
     # The tasks of fields and list items that are not needed any more.
     discarded_tasks: set[Future[Any]]
 
@@ -380,6 +394,7 @@ class SharedExecutionState:
     suggestion_budget: SuggestionBudget
 
     def __init__(self) -> None:
+        self.cleanups = set()
         self.discarded_tasks = set()
         self.relevant_sub_fields = {}
         self.stream_usages = RefMap()
@@ -1511,17 +1526,8 @@ class Executor(Generic[TContext]):
         self.discard_when_done(task, on_discard, discard_type)
         if task.done():
             return
-        # The current task would pass another cancellation on, which would interrupt the
-        # cleanup of the given task.
-        waiting_task = cast("Task[Any]", current_task())
-        protected = protect_task(waiting_task)
-        try:
-            with suppress(BaseException):
-                await task
-        finally:
-            cancelled = protected and unprotect_task(waiting_task)
-        if cancelled:
-            raise CancelledError
+        # If we were cancelled again, this would interrupt the cleanup of the task.
+        await finish_cleanup(settle_all([task]))
 
     def abort_error(self) -> Exception:
         """Return the exception to raise when execution has been aborted.
@@ -1691,18 +1697,18 @@ class Executor(Generic[TContext]):
         abort_result = self.abort(reason)
         if default_is_awaitable(abort_result):
             await abort_result
-        for task in list(self._shared_state.discarded_tasks):
-            cancel_task(task)
-        futures = self.pending_incremental_futures
-        if futures:
-            pending = list(futures)
-            for future in pending:
-                cancel_task(future)
-            await settle_all(pending)
+        futures = [*self._shared_state.discarded_tasks]
+        for future in futures:
+            cancel_aborted(future)
+        for future in self.pending_incremental_futures:
+            cancel_task(future)
+            futures.append(future)
+        await settle_all(futures)
+        await settle_all(self._shared_state.cleanups)
 
     def settle_in_background(
         self, awaitables: list[Awaitable[Any]], cancellable: bool = False
-    ) -> None:
+    ) -> Future[Any] | None:
         """Settle the given pending awaitables in the background.
 
         A bubbling synchronous error must not wait for pending sibling awaitables,
@@ -1714,6 +1720,8 @@ class Executor(Generic[TContext]):
         If the awaitables are cancellable, the coroutines among them are cancelled
         when the incremental execution is stopped before they have settled.
 
+        Returns a future for the outcome if there is a running event loop.
+
         :meta private:
         """
         try:
@@ -1722,19 +1730,43 @@ class Executor(Generic[TContext]):
             for awaitable in awaitables:
                 if iscoroutine(awaitable):  # pragma: no branch
                     awaitable.close()
-            return
+            return None
         futures = ensure_futures(awaitables)
         if cancellable:
-            discarded_tasks = self._shared_state.discarded_tasks
-            for task in futures:
-                # do not cancel futures that may also be used by somebody else
-                if task not in awaitables:
-                    discarded_tasks.add(task)
-                    task.add_done_callback(discarded_tasks.discard)
+            # do not cancel futures that may also be used by somebody else
+            other_futures = {id(awaitable) for awaitable in awaitables}
+            self.add_discarded_tasks(
+                [task for task in futures if id(task) not in other_futures]
+            )
         future = gather(*futures, return_exceptions=True)
         background_futures = self.background_futures
         background_futures.add(future)
         future.add_done_callback(background_futures.discard)
+        return future
+
+    def clean_up_in_background(self, cleanup: Awaitable[Any]) -> None:
+        """Run a cleanup in the background.
+
+        In contrast to other things that are settled in the background, this is waited
+        for when the incremental execution is stopped.
+
+        :meta private:
+        """
+        future = self.settle_in_background([cleanup])
+        if future is not None:  # pragma: no branch
+            cleanups = self._shared_state.cleanups
+            cleanups.add(future)
+            future.add_done_callback(cleanups.discard)
+
+    def add_discarded_tasks(self, tasks: list[Future[Any]]) -> None:
+        """Remember tasks to be cancelled when the incremental execution is stopped.
+
+        :meta private:
+        """
+        discarded_tasks = self._shared_state.discarded_tasks
+        for task in tasks:
+            discarded_tasks.add(task)
+            task.add_done_callback(discarded_tasks.discard)
 
     def discard_value(self, type_: GraphQLOutputType, value: Any) -> None:
         """Discard a value of the given type that will not be completed.
@@ -2028,6 +2060,7 @@ class Executor(Generic[TContext]):
         if pending_list.error is not None:  # stopped before the first step
             raise pending_list.error
         task = pending_list.task = cast("Task[Any]", current_task())
+        allow_cancelling_again(task)
         # Tasks can count their cancellation requests since Python 3.11. A source can
         # increase this number by using timeouts that cancel the task.
         cancelling: Callable[[], int] = getattr(task, "cancelling", int)
@@ -2122,7 +2155,9 @@ class Executor(Generic[TContext]):
                 raise pending_list.error  # noqa: TRY301
 
             if pending_list.pending_items:
-                waiter = pending_list.waiter = get_running_loop().create_future()
+                waiter = pending_list.waiter = CancellingFuture(
+                    [completed_results[index] for index in awaitable_indices]
+                )
                 await waiter
                 if pending_list.error is not None:
                     raise pending_list.error  # noqa: TRY301
@@ -2138,6 +2173,8 @@ class Executor(Generic[TContext]):
                     error = cast("BaseException", pending_list.error)
                 elif not isinstance(raw_error, CancelledError):
                     error = CancelledError()
+            elif pending_list.interrupted_later:
+                error = cast("BaseException", pending_list.error)
             # protect the cleanup, unless this has already been done
             protected = interrupted or protect_task(task)
             try:
@@ -2169,11 +2206,10 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         started: list[Future[Any]] = []
-        unstarted: list[Awaitable[Any]] = []
+        unstarted: list[Future[Any]] = []
         for task in item_tasks:
             if not task.done():
-                get_coro = getattr(task, "get_coro", None)
-                if get_coro is not None and is_unstarted_coroutine(get_coro()):
+                if is_unstarted_task(task):
                     # If this was cancelled, the awaitables held by the coroutine
                     # would never be awaited.
                     unstarted.append(task)
@@ -2181,7 +2217,8 @@ class Executor(Generic[TContext]):
                     cancel_task(task)
                     started.append(task)
         if unstarted:
-            self.settle_in_background(unstarted)
+            self.add_discarded_tasks(unstarted)
+            self.settle_in_background(cast("list[Awaitable[Any]]", unstarted))
         if started:
             await settle_all(started)
 
@@ -2785,11 +2822,6 @@ def invalid_return_type_error(
         f"Expected value of type '{return_type}' but got: {inspect(result)}.",
         to_error_nodes(field_details_list),
     )
-
-
-def is_unstarted_coroutine(value: Any) -> TypeGuard[CoroutineType]:
-    """Check whether the value is a coroutine that has not made its first step."""
-    return isinstance(value, CoroutineType) and getcoroutinestate(value) == CORO_CREATED
 
 
 def cancel_aborted(future: Future[Any]) -> None:

@@ -1949,8 +1949,6 @@ def describe_execute_stream_directive():
                 next_task.cancel()
                 await gather(next_task, return_exceptions=True)
             await wait_for(results.aclose(), 1)
-            for _ in range(1 if cleanup == "timer" else 80):
-                await sleep(0.005 if cleanup == "timer" else 0)
             assert opened - closed == 0
             assert all_tasks() == tasks_before
         cleanup_garbage()
@@ -1981,6 +1979,80 @@ def describe_execute_stream_directive():
             await sleep(0)
         shared.set_result("shared")
         assert (await wait_for(next_task, 1)).incremental[0].items == ["shared"] * 2
+
+    @pytest.mark.parametrize("early", [False, True])
+    async def awaits_all_fields_when_the_client_leaves_while_an_item_starts(early):
+        async def field(_info):
+            await sleep(0)
+            return 1
+
+        async def items(_info):
+            for _ in range(3):
+                await sleep(0)
+                yield {"a": field, "b": field}
+
+        schema = build_schema(
+            "type Query { items: [Item] } type Item { a: Int b: Int }"
+        )
+
+        async def leave(ticks):
+            result = experimental_execute_incrementally(
+                schema,
+                parse("{ items @stream { a b } }"),
+                {"items": items},
+                enable_early_execution=early,
+            )
+            assert isinstance(result, Awaitable)
+            result = await result
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            stream = result.subsequent_results
+            pull = ensure_future(anext(stream))
+            for _ in range(ticks):
+                await sleep(0)
+            pull.cancel()
+            await gather(pull, return_exceptions=True)
+            await stream.aclose()
+
+        with no_leftovers():
+            for ticks in range(12):
+                await leave(ticks)
+
+    @pytest.mark.parametrize("ticks", range(4))
+    async def cancels_discarded_list_items_when_the_response_is_closed(ticks):
+        tasks_before = all_tasks()
+
+        async def slow():
+            await Event().wait()
+
+        async def failing(_info):
+            yield slow()
+            raise RuntimeError("failed")
+
+        def nulled(_info):
+            return [slow(), None]
+
+        result = experimental_execute_incrementally(
+            build_schema(
+                """
+                type Query { failing: [Int!] nulled: [Int!] item: Item }
+                type Item { id: Int slow: Int }
+                """
+            ),
+            parse("{ nulled item { id ... @defer { slow } } ... @defer { failing } }"),
+            {
+                "failing": failing,
+                "nulled": nulled,
+                "item": {"slow": lambda _info: slow()},
+            },
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            for _ in range(ticks):
+                await sleep(0)
+            await wait_for(result.subsequent_results.aclose(), 1)
+            await sleep(0)
+            assert all_tasks() == tasks_before
 
     @pytest.mark.parametrize("early_execution", [False, True])
     async def cancels_discarded_fields_when_the_response_is_closed(early_execution):

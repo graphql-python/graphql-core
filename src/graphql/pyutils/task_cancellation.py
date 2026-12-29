@@ -2,16 +2,33 @@
 
 from __future__ import annotations
 
-from asyncio import ensure_future, wait
-from typing import TYPE_CHECKING, Any
+from asyncio import (
+    CancelledError,
+    Future,
+    current_task,
+    ensure_future,
+    get_running_loop,
+    wait,
+)
+from enum import Enum
+from inspect import CORO_CREATED, getcoroutinestate
+from threading import local
+from types import CoroutineType
+from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
-    from asyncio import Future
-    from collections.abc import Awaitable, Iterable
+    from asyncio import Task
+    from collections.abc import Awaitable, Iterable, Sequence
+    from typing import TypeGuard
 
 __all__ = [
+    "CancellingFuture",
+    "allow_cancelling_again",
     "cancel_task",
+    "finish_cleanup",
+    "is_unstarted_coroutine",
+    "is_unstarted_task",
     "observe_future",
     "protect_task",
     "settle_all",
@@ -20,43 +37,134 @@ __all__ = [
 
 # When a task is cancelled, it runs its cleanup, which may take any time. If the task
 # was cancelled again, this would interrupt the cleanup, and things would stay open.
-# Therefore, we remember all tasks that have already been cancelled or that are cleaning
-# up for another reason, together with whether another cancellation was requested. The
-# methods provided by tasks cannot be used for this, since a cancellation that has been
-# handled by the task (e.g. by using a timeout) does not mean that it is cleaning up.
-_protected_tasks: WeakKeyDictionary[Future[Any], bool] = WeakKeyDictionary()
+# Therefore, we remember the tasks that we have cancelled as long as they exist, and the
+# tasks that are cleaning up for another reason until they have finished this, together
+# with whether they shall be cancelled afterwards. The methods provided by tasks cannot
+# be used for this, since a cancellation that has already been handled by the task (e.g.
+# by using a timeout) does not mean that it is cleaning up.
 
 
-def cancel_task(task: Future[Any]) -> None:
+class _Protection(Enum):
+    """The reason why a task must not be cancelled."""
+
+    CANCELLED = "cancelled"
+    CLEANING_UP = "cleaning up"
+    CANCEL_LATER = "cancel later"
+
+
+_protected_tasks: WeakKeyDictionary[Future[Any], _Protection] = WeakKeyDictionary()
+
+
+def cancel_task(task: Future[Any]) -> bool:
     """Cancel a task, but not more than once and not while it is cleaning up.
 
-    If the task is protected, the cancellation is only remembered.
+    If the task is cleaning up, the cancellation is postponed until this is finished.
+    If the task has not yet been started, the cancellation is postponed until it has
+    made its first step. Otherwise, its coroutine would never run, and the awaitables
+    held by the coroutine would never be awaited.
+
+    Returns whether the task will be cancelled because of this call.
     """
-    if task in _protected_tasks:
-        _protected_tasks[task] = True
-    elif not task.done():
-        _protected_tasks[task] = False
-        task.cancel()
+    protection = _protected_tasks.get(task)
+    if protection is None:
+        if task.done():
+            return False
+        if is_unstarted_task(task):
+            task.get_loop().call_soon(cancel_task, task)
+        else:
+            _protected_tasks[task] = _Protection.CANCELLED
+            task.cancel()
+        return True
+    if protection is _Protection.CLEANING_UP:
+        _protected_tasks[task] = _Protection.CANCEL_LATER
+        return True
+    return False
+
+
+def is_unstarted_task(task: Future[Any]) -> bool:
+    """Check whether the future is a task that has not made its first step."""
+    get_coro = getattr(task, "get_coro", None)
+    return get_coro is not None and is_unstarted_coroutine(get_coro())
+
+
+def is_unstarted_coroutine(value: Any) -> TypeGuard[CoroutineType]:
+    """Check whether the value is a coroutine that has not made its first step."""
+    return isinstance(value, CoroutineType) and getcoroutinestate(value) == CORO_CREATED
 
 
 def protect_task(task: Future[Any]) -> bool:
-    """Protect a task from being cancelled with ``cancel_task()``.
+    """Protect a task that is cleaning up from being cancelled with ``cancel_task()``.
 
     Returns False if the task has already been protected. Otherwise, the caller must
     remove the protection again with ``unprotect_task()``.
     """
     if task in _protected_tasks:
         return False
-    _protected_tasks[task] = False
+    _protected_tasks[task] = _Protection.CLEANING_UP
     return True
 
 
 def unprotect_task(task: Future[Any]) -> bool:
-    """Remove the protection of a task.
+    """Remove the protection of a task that was cleaning up.
 
-    Returns whether a cancellation of the task has been requested meanwhile.
+    Returns whether the task shall be cancelled now.
     """
-    return _protected_tasks.pop(task, False)
+    return _protected_tasks.pop(task, None) is _Protection.CANCEL_LATER
+
+
+def allow_cancelling_again(task: Future[Any]) -> None:
+    """Allow to cancel a task again that has obviously ignored its cancellation."""
+    if _protected_tasks.get(task) is _Protection.CANCELLED:
+        del _protected_tasks[task]
+
+
+async def finish_cleanup(cleanup: Awaitable[Any]) -> None:
+    """Await a cleanup without being interrupted by ``cancel_task()``.
+
+    If the current task shall have been cancelled meanwhile, this is done afterwards.
+    """
+    task = cast("Task[Any]", current_task())
+    protected = protect_task(task)
+    try:
+        await cleanup
+    finally:
+        cancelled = protected and unprotect_task(task)
+    if cancelled:
+        raise CancelledError
+
+
+class _CancelledLevels(local):
+    """The number of levels that are currently being cancelled in this thread."""
+
+    count = 0
+
+
+_cancelled_levels = _CancelledLevels()
+
+
+class CancellingFuture(Future):
+    """A future to wait for the given tasks, which are cancelled together with it.
+
+    The tasks are cancelled immediately and not only when the waiting task continues.
+    Otherwise, something that is awaited by several tasks on different levels would be
+    cancelled repeatedly. If the tasks are nested very deeply, this is only done for a
+    limited number of levels, and then continued by the waiting tasks.
+    """
+
+    def __init__(self, tasks: Sequence[Future[Any]]) -> None:
+        super().__init__(loop=get_running_loop())
+        self._tasks = tasks
+
+    def cancel(self, msg: Any = None) -> bool:
+        """Cancel the future and the tasks."""
+        if _cancelled_levels.count < 100:
+            _cancelled_levels.count += 1
+            try:
+                for task in self._tasks:
+                    cancel_task(task)
+            finally:
+                _cancelled_levels.count -= 1
+        return super().cancel(msg)
 
 
 async def settle_all(awaitables: Iterable[Awaitable[Any]]) -> None:

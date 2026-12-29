@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from asyncio import CancelledError, Future, ensure_future, get_running_loop
+from asyncio import CancelledError, ensure_future
 from typing import TYPE_CHECKING, Any
 
-from .task_cancellation import cancel_task, settle_all
+from .task_cancellation import (
+    CancellingFuture,
+    cancel_task,
+    finish_cleanup,
+    settle_all,
+)
 
 if TYPE_CHECKING:
+    from asyncio import Future
     from collections.abc import Awaitable
 
 __all__ = ["gather_with_cancel"]
@@ -26,25 +32,34 @@ async def gather_with_cancel(*awaitables: Awaitable[Any]) -> list[Any]:
     interrupted, even if they also have been cancelled for another reason.
     """
     futures: list[Future[Any]] = [ensure_future(aw) for aw in awaitables]
-    pending = len(futures)
-    if not pending:
-        return []
-    waiter: Future[Future[Any]] = get_running_loop().create_future()
+    pending = 0
 
     def on_done(future: Future[Any]) -> None:
         nonlocal pending
         pending -= 1
-        failed = future.cancelled() or future.exception() is not None
-        if (failed or not pending) and not waiter.done():
+        if (not pending or has_failed(future)) and not waiter.done():
             waiter.set_result(future)
 
-    for future in futures:
-        future.add_done_callback(on_done)
     try:
-        (await waiter).result()  # raises the first exception
+        for future in futures:
+            if not future.done():
+                pending += 1
+            elif has_failed(future):
+                future.result()  # raises the exception
+        if pending:
+            waiter = CancellingFuture(futures)
+            for future in futures:
+                if not future.done():
+                    future.add_done_callback(on_done)
+            (await waiter).result()  # raises the first exception
         return [future.result() for future in futures]
     except (Exception, CancelledError):
         for future in futures:
             cancel_task(future)
-        await settle_all(futures)
+        await finish_cleanup(settle_all(futures))
         raise
+
+
+def has_failed(future: Future[Any]) -> bool:
+    """Check whether a future that is done was cancelled or has an exception."""
+    return future.cancelled() or future.exception() is not None

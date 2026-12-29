@@ -266,7 +266,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         """
         abort_result = self.abort(reason)
         if self.is_awaitable(abort_result):
-            self.settle_in_background([abort_result])
+            self.clean_up_in_background(abort_result)
 
     def abort_if_failed(self, future: Future[Any]) -> None:
         """Abort the produced incremental work if its future has not succeeded."""
@@ -600,7 +600,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
     def settle_abort_result(self, abort_result: AwaitableOrValue[None]) -> None:
         """Settle the asynchronous part of an abort in the background."""
         if self.is_awaitable(abort_result):
-            self.settle_in_background([abort_result])
+            self.clean_up_in_background(abort_result)
 
     def get_new_delivery_group_map(
         self,

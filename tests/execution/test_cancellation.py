@@ -2235,6 +2235,36 @@ def describe_execute_cancellation():
             await wait_for(finished.wait(), 1)
         assert (items.pulls, items.closed) == (2, 1)
 
+    async def cancels_something_shared_by_several_fields_only_once():
+        async def load():
+            started.set()
+            try:
+                await Event().wait()
+            finally:
+                for _ in range(10):
+                    await sleep(0)
+                events.append("cleaned up")
+
+        started = Event()
+        events: list[str] = []
+        shared = ensure_future(load())
+        level = {"shared": lambda _info: shared, "other": lambda _info: Event().wait()}
+        result = execute(
+            build_schema("type Query { shared: String other: String level: Query }"),
+            parse("{ shared other level { other level { shared other } } }"),
+            {**level, "level": {**level, "level": level}},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            await wait_for(started.wait(), 1)
+            for _ in range(10):
+                await sleep(0)
+            task.cancel()
+            with pytest.raises(CancelledError):
+                await wait_for(task, 1)
+        assert events == ["cleaned up"]
+
     async def closes_async_lists_that_are_cancelled_before_they_are_started():
         first, second = PendingSource(), PendingSource()
         tasks: list[Any] = []
@@ -2601,6 +2631,104 @@ def describe_execute_cancellation():
                         }
                     ],
                 )
+
+        async def finishes_a_cleanup_in_the_source_before_the_list_is_stopped():
+            """Finishes a cleanup in the source before the list is stopped
+
+            The source executes another operation, and a list in this operation is
+            cleaning up when the outer list is stopped. Both run in the same task.
+            """
+            cleaning_up, release, failing = Event(), Event(), Event()
+            events: list[str] = []
+
+            class InnerItems:
+                def __aiter__(self):
+                    return self
+
+                async def __anext__(self):
+                    raise RuntimeError("inner failed")
+
+                async def aclose(self) -> None:
+                    cleaning_up.set()
+                    await release.wait()
+                    events.append("inner closed")
+
+            async def failing_item():
+                await failing.wait()
+                raise RuntimeError("item failed")
+
+            async def items():
+                try:
+                    yield failing_item()
+                    result = execute(
+                        list_schema, parse("{ items }"), {"items": InnerItems()}
+                    )
+                    assert isinstance(result, Awaitable)
+                    await result
+                    pytest.fail("Should not be continued")  # pragma: no cover
+                finally:
+                    events.append("closed")
+
+            result = execute(
+                build_schema("type Query { items: [String!] }"),
+                parse("{ items }"),
+                {"items": items()},
+            )
+            assert isinstance(result, Awaitable)
+            with no_leftovers():
+                task = ensure_future(result)
+                await wait_for(cleaning_up.wait(), 1)
+                failing.set()
+                for _ in range(5):
+                    await sleep(0)
+                assert events == []
+                release.set()
+                assert await wait_for(task, 1) == (
+                    {"items": None},
+                    [
+                        {
+                            "message": "item failed",
+                            "locations": [(1, 3)],
+                            "path": ["items", 0],
+                        }
+                    ],
+                )
+            assert events == ["inner closed", "closed"]
+
+        async def can_stop_a_list_in_a_task_that_has_ignored_its_cancellation():
+            items = PendingSource()
+            started = Event()
+
+            async def late_items(_info):
+                started.set()
+                with suppress(CancelledError):
+                    await Event().wait()
+                return items
+
+            async def failing(_info):
+                await started.wait()
+                raise RuntimeError("failed")
+
+            result = execute(
+                build_schema(
+                    """
+                    type Query { parent: Parent }
+                    type Parent { failing: String! items: [String] }
+                    """
+                ),
+                parse("{ parent { failing items } }"),
+                {"parent": {"failing": failing, "items": late_items}},
+            )
+            assert isinstance(result, Awaitable)
+            with no_leftovers():
+                task = ensure_future(result)
+                await wait_for(items.pulling.wait(), 1)
+                task.cancel()
+                with pytest.raises(CancelledError):
+                    await wait_for(task, 1)
+                for _ in range(5):
+                    await sleep(0)
+            assert (items.pulls, items.closed) == (1, 1)
 
         async def stops_even_if_the_source_ignores_the_cancellation():
             items = LateSource("late")

@@ -16,6 +16,8 @@ import pytest
 from graphql.pyutils import gather_with_cancel, is_awaitable
 from graphql.pyutils.task_cancellation import cancel_task
 
+from ..fixtures import no_leftovers
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -193,3 +195,82 @@ def describe_gather_with_cancel():
         future = get_running_loop().create_future()
         future.set_result(1)
         assert await wait_for(gather_with_cancel(future, future), 1) == [1, 1]
+        # some are already done, others are not
+        assert await wait_for(gather_with_cancel(future, sleep(0, 2)), 1) == [1, 2]
+
+    async def does_not_suspend_if_everything_is_done():
+        futures = [get_running_loop().create_future() for _ in range(2)]
+        futures[0].set_result(1)
+        futures[1].set_result(2)
+        coroutine = gather_with_cancel(*futures)
+        with pytest.raises(StopIteration) as exc_info:
+            coroutine.send(None)
+        assert exc_info.value.value == [1, 2]
+
+    async def raises_an_exception_that_already_exists_and_cancels_the_others():
+        pending, failed = (get_running_loop().create_future() for _ in range(2))
+        failed.set_exception(RuntimeError("Oops"))
+        with pytest.raises(RuntimeError, match="Oops"):
+            await wait_for(gather_with_cancel(pending, failed), 1)
+        assert pending.cancelled()
+
+    async def postpones_a_cancellation_while_waiting_for_the_cleanup():
+        async def work():
+            try:
+                await Event().wait()
+            finally:
+                cleaning_up.set()
+                await release.wait()
+
+        cleaning_up, release = Event(), Event()
+        future = get_running_loop().create_future()
+        task = create_task(gather_with_cancel(work(), future))
+        await sleep(0)
+        await sleep(0)
+        future.set_exception(RuntimeError("Oops"))
+        await wait_for(cleaning_up.wait(), 1)
+        cancel_task(task)
+        for _ in range(3):
+            await sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(CancelledError):
+            await wait_for(task, 1)
+
+    async def awaits_everything_when_cancelled_before_the_tasks_have_started():
+        async def work(level):
+            await (work(level - 1) if level else Event().wait())
+
+        async def gather_nested():
+            await gather_with_cancel(work(1), gather_with_cancel(work(1), work(0)))
+
+        with no_leftovers():
+            for ticks in range(5):
+                task = create_task(gather_nested())
+                for _ in range(ticks):
+                    await sleep(0)
+                cancel_task(task)
+                with pytest.raises(CancelledError):
+                    await wait_for(task, 1)
+                del task
+
+    @pytest.mark.parametrize("depth", [50, 1000])
+    async def cancels_awaitables_on_any_number_of_levels(depth):
+        ended = 0
+
+        async def work(level):
+            nonlocal ended
+            try:
+                await gather_with_cancel(
+                    *([work(level - 1)] if level else []), Event().wait()
+                )
+            finally:
+                ended += 1
+
+        task = create_task(work(depth))
+        for _ in range(2 * depth + 10):
+            await sleep(0)
+        task.cancel()
+        with pytest.raises(CancelledError):
+            await wait_for(task, 10)
+        assert ended == depth + 1
