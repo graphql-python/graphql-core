@@ -619,6 +619,8 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         a DeferUsage object may correspond to many DeliveryGroups.
         """
         new_delivery_groups: list[DeliveryGroup] = []
+        if delivery_group_map is not None and not new_defer_usages:
+            return new_delivery_groups, delivery_group_map
         new_delivery_group_map: DeliveryGroupMap = RefMap(
             None if delivery_group_map is None else delivery_group_map.items()
         )

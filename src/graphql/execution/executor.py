@@ -361,7 +361,7 @@ class SharedExecutionState:
         tuple[GraphQLObjectType, int],
         tuple[FieldDetailsList, CollectedFields | GraphQLError],
     ]
-    stream_usages: RefMap[FieldDetailsList, StreamUsage]
+    stream_usages: RefMap[FieldDetailsList, StreamUsage | None]
     # The nodes of fields that have been selected many times.
     field_nodes: RefMap[FieldDetailsList, list[FieldNode]]
     # The work allowance for error suggestions.
@@ -1844,10 +1844,24 @@ class Executor(Generic[TContext]):
         if isinstance(path.key, int):
             return None
 
-        stream_usage = self._shared_state.stream_usages.get(field_details_list)
-        if stream_usage is not None:
-            return stream_usage  # pragma: no cover
+        # fields without directives cannot be streamed
+        if not field_details_list[0].node.directives:
+            return None
 
+        stream_usages = self._shared_state.stream_usages
+        stream_usage = stream_usages.get(field_details_list, Undefined)
+        if stream_usage is Undefined:
+            stream_usage = self.read_stream_usage(field_details_list)
+            stream_usages[field_details_list] = stream_usage
+        return stream_usage
+
+    def read_stream_usage(
+        self, field_details_list: FieldDetailsList
+    ) -> StreamUsage | None:
+        """Read the stream usage from the directives of the given field.
+
+        :meta private:
+        """
         # validation only allows equivalent streams on multiple fields, so it is
         # safe to only check the first field_node for the stream directive
         stream = get_directive_values(
@@ -1874,13 +1888,9 @@ class Executor(Generic[TContext]):
             for field_details in field_details_list
         ]
 
-        stream_usage = StreamUsage(
+        return StreamUsage(
             stream.get("label"), stream["initialCount"], streamed_field_details_list
         )
-
-        self._shared_state.stream_usages[field_details_list] = stream_usage
-
-        return stream_usage
 
     def handle_stream(
         self,

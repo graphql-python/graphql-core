@@ -19,12 +19,13 @@ from graphql.execution import (
     execute_sync,
     experimental_execute_incrementally,
 )
-from graphql.execution.collect_fields import FieldDetails
+from graphql.execution.collect_fields import FieldDetails, FieldDetailsList
 from graphql.execution.get_variable_signature import GraphQLVariableSignature
 from graphql.execution.incremental.incremental_executor import IncrementalExecutor
 from graphql.execution.values import VariableValues, VariableValueSource
 from graphql.language import FieldNode, OperationDefinitionNode, parse
 from graphql.pyutils import SuggestionBudget, Undefined, inspect, is_awaitable
+from graphql.pyutils.path import Path
 from graphql.pyutils.suggestion_budget import DEFAULT_SUGGESTION_BUDGET
 from graphql.type import (
     GraphQLArgument,
@@ -1529,6 +1530,48 @@ def describe_base_executor_without_incremental_delivery():
         assert isinstance(executor, Executor)
         # the base executor completes the whole list, ignoring @stream
         assert executor.execute_operation() == ({"list": ["a", "b", "c"]}, None)
+
+    def memoizes_the_stream_usage_of_a_field(monkeypatch):
+        executor = Executor.build(
+            build_schema("type Query { items: [Int] }"),
+            parse(
+                """
+                {
+                  plain: items
+                  included: items @include(if: true)
+                  streamed: items @stream(initialCount: 1)
+                }
+                """
+            ),
+        )
+        assert isinstance(executor, Executor)
+        lookups: list[FieldDetailsList] = []
+        read_stream_usage = executor.read_stream_usage
+
+        def spy_on_lookup(field_details_list):
+            lookups.append(field_details_list)
+            return read_stream_usage(field_details_list)
+
+        monkeypatch.setattr(executor, "read_stream_usage", spy_on_lookup)
+        plain, included, streamed = (
+            [FieldDetails(cast("FieldNode", node), None)]
+            for node in executor.operation.selection_set.selections
+        )
+        path = Path(None, "items", "Query")
+
+        assert executor.get_stream_usage(plain, path) is None
+        assert lookups == []
+
+        # also memoizes the absence of @stream on a field with other directives
+        assert executor.get_stream_usage(included, path) is None
+        assert executor.get_stream_usage(included, path) is None
+        assert lookups == [included]
+
+        stream_usage = executor.get_stream_usage(streamed, path)
+        assert stream_usage is not None
+        assert stream_usage.initial_count == 1
+        assert executor.get_stream_usage(streamed, path) is stream_usage
+        assert lookups == [included, streamed]
 
     def ignores_defer_directives_on_subfields():
         obj_type = GraphQLObjectType("Obj", {"echo": GraphQLField(GraphQLString)})
