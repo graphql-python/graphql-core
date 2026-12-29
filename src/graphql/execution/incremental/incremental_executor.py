@@ -217,17 +217,19 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         sub_executor = copy(self)
         sub_executor.defer_usage_set = defer_usage_set
         sub_executor.collected_errors = CollectedErrors()
+        sub_executor.pending_lists = None
         sub_executor.incremental_work = None
         return sub_executor
 
     def abort(self, reason: BaseException | None = None) -> AwaitableOrValue[None]:
-        """Abort the incremental work produced by this executor.
+        """Abort the pending work and the incremental work of this executor.
 
-        Aborts the computations of all execution groups and the queues of all
-        item streams produced by this executor, returning an awaitable for the
-        asynchronous part of the cleanup, or None when the whole cleanup could
-        be run synchronously.
+        Closes the pending lists and aborts the computations of all execution groups
+        and the queues of all item streams produced by this executor, returning an
+        awaitable for the asynchronous part of the cleanup, or None when the whole
+        cleanup could be run synchronously.
         """
+        self.close_pending_lists()
         work = self.incremental_work
         if work is None:
             return None
@@ -272,6 +274,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         if work is None or (not work.tasks and not work.streams):
             return super().build_response(data)
 
+        self.close_pending_lists()
         errors = self.collected_errors.errors
         incremental_publisher = IncrementalPublisher()
         result = incremental_publisher.build_response(
@@ -523,6 +526,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         data: dict[str, Any],
     ) -> WorkResult:
         """Build the result of a completed execution group."""
+        self.close_pending_lists()
         errors = self.collected_errors.errors
         value = ExecutionGroupValue(
             delivery_groups,
@@ -793,6 +797,7 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
 
     def build_stream_item_result(self, item: Any) -> WorkResult:
         """Build the result of a completed stream item."""
+        self.close_pending_lists()
         errors = self.collected_errors.errors
         value = StreamItemValue(item, list(errors) if errors else None)
         return WorkResult(value, self.get_incremental_work())

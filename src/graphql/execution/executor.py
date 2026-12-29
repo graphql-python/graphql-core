@@ -5,6 +5,7 @@ from __future__ import annotations
 from asyncio import (
     FIRST_COMPLETED,
     CancelledError,
+    current_task,
     ensure_future,
     gather,
     get_running_loop,
@@ -106,7 +107,7 @@ from .values import (
 )
 
 if TYPE_CHECKING:
-    from asyncio import Future
+    from asyncio import Future, Task
     from typing import TypeAlias, TypeGuard
 
     from ..pyutils import UndefinedType
@@ -229,6 +230,59 @@ class CollectedErrors:
         return True
 
 
+class PendingList:
+    """An async list that is being completed and can be stopped from outside.
+
+    It is registered as soon as its iterator has been acquired, since the coroutine
+    completing the list may be started late or never, and then could not clean up.
+
+    For internal use only.
+    """
+
+    __slots__ = "closed", "error", "executor", "interrupted", "iterator", "task"
+
+    executor: Executor
+    iterator: AsyncIterator[Any]
+    task: Task[Any] | None
+    """The task completing the list, or None if this has not been started."""
+    closed: bool
+    """Whether the list has ended or has been stopped."""
+    error: BaseException | None
+    """The error with which the list has been stopped."""
+    interrupted: bool
+    """Whether the task has been cancelled in order to stop the list."""
+
+    def __init__(self, executor: Executor, iterator: AsyncIterator[Any]) -> None:
+        self.executor = executor
+        self.iterator = iterator
+        self.task = None
+        self.closed = False
+        self.error = None
+        self.interrupted = False
+
+    def finish(self) -> None:
+        """Unregister the list when it does not need to be stopped any more."""
+        if not self.closed:
+            self.closed = True
+            del self.executor.pending_lists[self]  # type: ignore[union-attr]
+
+    def stop(self, error: BaseException) -> None:
+        """Stop the list with the given error and close its iterator.
+
+        This must not be called by the task completing the list itself.
+        """
+        self.finish()
+        self.error = error
+        task = self.task
+        if task is None:
+            self.executor.settle_in_background([close_async_iterator(self.iterator)])
+        else:
+            # The task is waiting for the next item. As with asyncio.timeout(), it is
+            # cancelled and will convert the cancellation to the given error.
+            self.interrupted = True
+            task.cancel()
+
+
 class Executor(Generic[TContext]):
     """Executor for a validated GraphQL operation.
 
@@ -342,6 +396,9 @@ class Executor(Generic[TContext]):
     collected_errors: CollectedErrors
     """The errors collected during execution."""
 
+    pending_lists: dict[PendingList, None] | None
+    """The async lists being completed (an ordered set, created on demand)."""
+
     pending_incremental_futures: set[Future[Any]]
     """Pending futures belonging to incremental work (shared with sub-executors)."""
 
@@ -415,6 +472,7 @@ class Executor(Generic[TContext]):
         self.is_awaitable = is_awaitable or default_is_awaitable
         self.is_async_iterable = is_async_iterable or default_is_async_iterable
         self.collected_errors = CollectedErrors()
+        self.pending_lists = None
         # Attributes holding shared execution state: these are shared between
         # this executor and all its sub-executors, since sub-executors are
         # created as shallow copies that replace only the per-execution state.
@@ -651,6 +709,7 @@ class Executor(Generic[TContext]):
         executor = copy(self)
         executor.root_value = payload
         executor.collected_errors = CollectedErrors()
+        executor.pending_lists = None
         # The field details lists used as keys are created anew for every event,
         # so sharing these caches would only keep the lists of past events alive.
         executor._relevant_sub_fields = {}  # noqa: SLF001
@@ -767,7 +826,7 @@ class Executor(Generic[TContext]):
                     except GraphQLError as error:
                         self.collected_errors.add(error, None)
                         return self.build_response(None)
-                    except Exception:
+                    except (Exception, CancelledError):
                         # cancel incremental work started early and close the
                         # stream sources before re-raising, e.g. the abort reason
                         await self.cancel_incremental_work()
@@ -840,6 +899,7 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
+        self.close_pending_lists()
         self.run_async_work_finished_hook()
         errors = self.collected_errors.errors
         return ExecutionResult(data, errors or None)
@@ -1356,12 +1416,28 @@ class Executor(Generic[TContext]):
         return AbortedGraphQLExecutionError(reason, result)
 
     def abort(self, reason: BaseException | None = None) -> AwaitableOrValue[None]:
-        """Abort the incremental work produced by this executor.
+        """Abort the pending work of this executor.
 
-        The base executor produces no incremental work, so this is a no-op.
+        The base executor produces no incremental work, so this only closes the
+        async lists that are still being completed.
 
         :meta private:
         """
+        self.close_pending_lists()
+        return None
+
+    def close_pending_lists(self) -> None:
+        """Close all async lists that are still being completed.
+
+        When the execution ends, these can only be lists that have been discarded.
+
+        :meta private:
+        """
+        pending_lists = self.pending_lists
+        if pending_lists:
+            error = RuntimeError("Aborted!")
+            for pending_list in list(pending_lists):
+                pending_list.stop(error)
 
     def track_awaitables(self) -> None:
         """Track the awaitables found during execution.
@@ -1675,6 +1751,7 @@ class Executor(Generic[TContext]):
         path: Path,
         async_iterator: AsyncIterator[Any],
         position_context: TContext | None,
+        pending_list: PendingList,
     ) -> list[Any]:
         """Complete an async iterator.
 
@@ -1683,6 +1760,12 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
+        if pending_list.error is not None:  # stopped before the first step
+            raise pending_list.error
+        task = pending_list.task = cast("Task[Any]", current_task())
+        # Tasks can count their cancellation requests since Python 3.11.
+        cancelling = getattr(task, "cancelling", None)
+        cancelled_before = cancelling() if cancelling is not None else 0
         is_awaitable = self.is_awaitable
         complete_list_item_value = self.complete_list_item_value
         complete_awaitable_list_item_value = self.complete_awaitable_list_item_value
@@ -1711,17 +1794,22 @@ class Executor(Generic[TContext]):
                         item_type,
                     )
                 ):
+                    early_return = None  # the stream owns the iterator now
                     break
 
                 item_path = path.add_key(index, None)
                 try:
                     item = await anext(async_iterator)
                 except StopAsyncIteration:
+                    early_return = None  # exhausted
                     break
                 except Exception as raw_error:
                     raise located_error(
                         raw_error, to_nodes(field_details_list), path.as_list()
                     ) from raw_error
+
+                if pending_list.error is not None:
+                    raise pending_list.error  # noqa: TRY301
 
                 if is_awaitable(item):
                     append_completed(
@@ -1748,17 +1836,30 @@ class Executor(Generic[TContext]):
                     append_awaitable(index)
 
                 index += 1
-        except Exception:
-            if early_return is not None:  # pragma: no branch
-                with suppress_exceptions:
-                    await early_return()
+
+            if pending_list.error is not None:
+                raise pending_list.error  # noqa: TRY301
+        except (Exception, CancelledError) as raw_error:
+            pending_list.finish()
             if awaitable_indices:
                 # Settle any awaitable items already collected in the background,
                 # so that the current error is not delayed.
                 self.settle_in_background(
                     [completed_results[index] for index in awaitable_indices]
                 )
+            if early_return is not None:
+                with suppress_exceptions:
+                    await early_return()
+            if pending_list.interrupted:
+                # Take back our own cancellation of the task. In Python 3.10, it
+                # cannot be told apart from another one requested meanwhile.
+                uncancel = getattr(task, "uncancel", None)
+                if uncancel is None or uncancel() <= cancelled_before:
+                    raise cast("BaseException", pending_list.error) from None
+                if not isinstance(raw_error, CancelledError):
+                    raise CancelledError from None
             raise
+        pending_list.finish()
 
         if not awaitable_indices:
             return completed_results
@@ -1797,6 +1898,13 @@ class Executor(Generic[TContext]):
         if self.is_async_iterable(result):
             async_iterator = self.cancellable_iterable(result).__aiter__()
 
+            pending_list = PendingList(self, async_iterator)
+            pending_lists = self.pending_lists
+            if pending_lists is None:
+                self.pending_lists = {pending_list: None}
+            else:
+                pending_lists[pending_list] = None
+
             return self.complete_async_iterator_value(
                 item_type,
                 field_details_list,
@@ -1804,6 +1912,7 @@ class Executor(Generic[TContext]):
                 path,
                 async_iterator,
                 position_context,
+                pending_list,
             )
 
         if not is_iterable(result):

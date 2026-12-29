@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from asyncio import (
     CancelledError,
     Event,
@@ -32,6 +33,7 @@ from graphql import (
 from graphql.execution import (
     AbortedGraphQLExecutionError,
     ExecutionHooks,
+    Executor,
     ExperimentalIncrementalExecutionResults,
     execute,
     execute_sync,
@@ -105,6 +107,32 @@ def subscribe_to_foo(foo, abort_signal=None):
         root_value={"foo": foo},
         abort_signal=abort_signal,
     )
+
+
+class PendingSource:
+    """An async iterator that yields the given items and then stays pending."""
+
+    def __init__(self, *items: Any) -> None:
+        self.items = list(items)
+        self.pulls = self.closed = 0
+        self.pulling = Event()
+        self.pending: Future[Any] = get_running_loop().create_future()
+
+    def __aiter__(self) -> PendingSource:
+        return self
+
+    async def __anext__(self) -> Any:
+        self.pulls += 1
+        if self.items:
+            return self.items.pop(0)
+        self.pulling.set()
+        return await self.pending
+
+    async def aclose(self) -> None:
+        self.closed += 1
+
+    def exhaust(self) -> None:
+        self.pending.set_exception(StopAsyncIteration())
 
 
 async def expect_late_list_tracked(source: str) -> None:
@@ -1469,6 +1497,313 @@ def describe_execute_cancellation():
 
         with pytest.raises(AbortError, match="This operation was aborted"):
             await anext(subscription)
+
+    async def closes_a_discarded_list_when_its_deferred_group_ends():
+        items = PendingSource()
+        other = get_running_loop().create_future()
+        result = experimental_execute_incrementally(
+            build_schema(
+                "type Query { items: [String] required: String! other: String }"
+            ),
+            parse("{ ... @defer { items required } ... @defer { other } }"),
+            {"items": items, "required": None, "other": other},
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            await wait_for(anext(result.subsequent_results), 1)
+            await sleep(0)
+            assert items.closed == 1
+            other.set_result("ok")
+            await result.subsequent_results.aclose()
+
+    async def closes_a_discarded_async_list_when_the_remaining_execution_finishes():
+        items, other = PendingSource(), PendingSource()
+        with no_leftovers():
+            result = execute(
+                build_schema(
+                    """
+                    type Query { parent: Parent other: [String] }
+                    type Parent { items: [String] required: String! }
+                    """
+                ),
+                parse("{ parent { items required } other }"),
+                {"parent": {"items": items, "required": None}, "other": other},
+            )
+            assert isinstance(result, Awaitable)
+            task = ensure_future(result)
+            await wait_for(gather(items.pulling.wait(), other.pulling.wait()), 1)
+            assert items.closed == 0
+            other.exhaust()
+            assert await wait_for(task, 1) == (
+                {"parent": None, "other": []},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Parent.required.",
+                        "locations": [(1, 18)],
+                        "path": ["parent", "required"],
+                    }
+                ],
+            )
+            await sleep(0)
+            assert (items.pulls, items.closed) == (1, 1)
+            assert (other.pulls, other.closed) == (1, 0)
+
+    async def closes_an_async_list_returned_synchronously_by_a_resolver_that_aborts():
+        controller = AbortController()
+        source = PendingSource()
+        finished = Event()
+
+        def items(_info):
+            controller.abort()
+            return source
+
+        result = execute(
+            schema,
+            parse("{ todo { items } }"),
+            {"todo": {"items": items}},
+            abort_signal=controller.signal,
+            hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            with pytest.raises(
+                AbortedGraphQLExecutionError, match="This operation was aborted"
+            ):
+                await wait_for(result, 1)
+            await wait_for(finished.wait(), 1)
+        assert (source.pulls, source.closed) == (0, 1)
+
+    async def closes_a_pending_async_list_when_a_sibling_fails():
+        items = PendingSource("item")
+
+        async def required(_info):
+            await items.pulling.wait()
+            raise RuntimeError("required")
+
+        result = execute(
+            build_schema("type Query { items: [String!] required: String! }"),
+            parse("{ items required }"),
+            {"items": items, "required": required},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            assert await wait_for(result, 1) == (
+                None,
+                [
+                    {
+                        "message": "required",
+                        "locations": [(1, 9)],
+                        "path": ["required"],
+                    }
+                ],
+            )
+        assert (items.pulls, items.closed) == (2, 1)
+
+    async def closes_a_pending_async_list_when_the_execution_task_is_cancelled():
+        items = PendingSource("item")
+        finished = Event()
+        result = execute(
+            build_schema("type Query { items: [String] other: String }"),
+            parse("{ items other }"),
+            {"items": items, "other": lambda _info: Event().wait()},
+            hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            await wait_for(items.pulling.wait(), 1)
+            task.cancel()
+            with pytest.raises(CancelledError):
+                await task
+            await wait_for(finished.wait(), 1)
+        assert (items.pulls, items.closed) == (2, 1)
+
+    async def closes_async_lists_that_are_cancelled_before_they_are_started():
+        first, second = PendingSource(), PendingSource()
+        tasks: list[Any] = []
+
+        def trigger(_info):
+            get_running_loop().call_soon(tasks[0].cancel)
+            return "triggered"
+
+        async def start():
+            result = execute(
+                build_schema(
+                    "type Query { trigger: String first: [String] second: [String] }"
+                ),
+                parse("{ trigger first second }"),
+                {"trigger": trigger, "first": first, "second": second},
+            )
+            assert isinstance(result, Awaitable)
+            return await result
+
+        tasks.append(ensure_future(start()))
+        with pytest.raises(CancelledError):
+            await wait_for(tasks[0], 1)
+        await sleep(0)
+        await sleep(0)
+        assert (first.pulls, first.closed) == (0, 1)
+        assert (second.pulls, second.closed) == (0, 1)
+
+    async def keeps_async_lists_of_the_initial_result_open_when_a_stream_item_ends():
+        items = PendingSource("item")
+        delivered = Event()
+
+        async def stream():
+            yield {"name": "Luke"}
+            delivered.set()
+
+        result = experimental_execute_incrementally(
+            build_schema(
+                "type Query { items: [String] friends: [Friend] }"
+                " type Friend { name: String }"
+            ),
+            parse("{ items friends @stream { name } }"),
+            {"items": items, "friends": stream()},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            await wait_for(gather(delivered.wait(), items.pulling.wait()), 1)
+            assert items.closed == 0
+            items.exhaust()
+            result = await wait_for(task, 1)
+            assert isinstance(result, ExperimentalIncrementalExecutionResults)
+            assert result.initial_result.data == {"items": ["item"], "friends": []}
+            await result.subsequent_results.aclose()
+        assert (items.pulls, items.closed) == (2, 0)
+
+    async def keeps_async_lists_open_when_another_subscription_event_ends():
+        items = PendingSource("item")
+        executor = Executor.build(
+            build_schema(
+                "type Query { noop: String } type Subscription { items: [String] }"
+            ),
+            parse("subscription { items }"),
+            {"items": items},
+        )
+        assert isinstance(executor, Executor)
+        with no_leftovers():
+            result = executor.execute_operation()
+            assert isinstance(result, Awaitable)
+            task = ensure_future(result)
+            await wait_for(items.pulling.wait(), 1)
+            event_executor = executor.build_per_event_executor({"items": ["event"]})
+            assert event_executor.execute_operation() == ({"items": ["event"]}, None)
+            assert event_executor.abort() is None
+            assert items.closed == 0
+            items.exhaust()
+            assert await wait_for(task, 1) == ({"items": ["item"]}, None)
+        assert (items.pulls, items.closed) == (2, 0)
+
+    def describe_stopping_a_pending_async_list():
+        list_schema = build_schema("type Query { items: [String] }")
+
+        async def _start(items: Any) -> tuple[Executor, Any]:
+            executor = Executor.build(list_schema, parse("{ items }"), {"items": items})
+            assert isinstance(executor, Executor)
+            result = executor.execute_operation()
+            assert isinstance(result, Awaitable)
+            task = ensure_future(result)
+            await wait_for(items.pulling.wait(), 1)
+            return executor, task
+
+        async def leaves_no_cancellation_behind():
+            items = PendingSource()
+            executor = Executor.build(list_schema, parse("{ items }"), {"items": items})
+            assert isinstance(executor, Executor)
+
+            async def execute_and_continue():
+                result = executor.execute_operation()
+                assert isinstance(result, Awaitable)
+                result = await result
+                await sleep(0)  # would raise if the cancellation was still pending
+                return result
+
+            with no_leftovers():
+                task = ensure_future(execute_and_continue())
+                await wait_for(items.pulling.wait(), 1)
+                executor.abort()
+                assert await wait_for(task, 1) == (
+                    {"items": None},
+                    [{"message": "Aborted!", "locations": [(1, 3)], "path": ["items"]}],
+                )
+            assert items.closed == 1
+
+        async def stops_only_once():
+            items = PendingSource()
+            with no_leftovers():
+                executor, task = await _start(items)
+                executor.abort()
+                executor.abort()
+                assert (await wait_for(task, 1)).data == {"items": None}
+                executor.abort()
+            assert (items.pulls, items.closed) == (1, 1)
+
+        @pytest.mark.skipif(
+            sys.version_info < (3, 11),
+            reason="cancellation requests are not counted before Python 3.11",
+        )
+        @pytest.mark.parametrize("stop_first", [False, True])
+        @pytest.mark.parametrize("swallow", [False, True])
+        async def keeps_a_cancellation_from_outside(stop_first, swallow):
+            class Source(PendingSource):
+                async def __anext__(self) -> Any:
+                    try:
+                        return await super().__anext__()
+                    except CancelledError:
+                        if swallow:
+                            raise StopAsyncIteration from None
+                        raise
+
+            items = Source()
+            with no_leftovers():
+                executor, task = await _start(items)
+                if stop_first:
+                    executor.abort()
+                task.cancel()
+                if not stop_first:
+                    executor.abort()
+                with pytest.raises(CancelledError):
+                    await wait_for(task, 1)
+
+        async def stops_even_if_the_source_ignores_the_cancellation():
+            class Source(PendingSource):
+                async def __anext__(self) -> Any:
+                    try:
+                        return await super().__anext__()
+                    except CancelledError:
+                        return "late"
+
+            items = Source()
+            with no_leftovers():
+                executor, task = await _start(items)
+                executor.abort()
+                assert (await wait_for(task, 1)).data == {"items": None}
+            assert (items.pulls, items.closed) == (1, 1)
+
+        async def ignores_a_cancellation_swallowed_before_the_list_was_started():
+            items = PendingSource()
+            executor = Executor.build(list_schema, parse("{ items }"), {"items": items})
+            assert isinstance(executor, Executor)
+
+            async def swallow_and_execute():
+                with suppress(CancelledError):
+                    await Event().wait()
+                result = executor.execute_operation()
+                assert isinstance(result, Awaitable)
+                return await result
+
+            with no_leftovers():
+                task = ensure_future(swallow_and_execute())
+                await sleep(0)
+                task.cancel()
+                await wait_for(items.pulling.wait(), 1)
+                executor.abort()
+                assert (await wait_for(task, 1)).data == {"items": None}
+            assert items.closed == 1
 
     async def tracks_a_list_returned_by_a_late_field():
         await expect_late_list_tracked("field")
