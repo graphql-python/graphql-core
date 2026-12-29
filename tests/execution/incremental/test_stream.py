@@ -7,6 +7,7 @@ from asyncio import (
     Lock,
     ensure_future,
     gather,
+    get_running_loop,
     sleep,
     wait_for,
 )
@@ -161,6 +162,10 @@ async def complete_async(
 
 def modified_args(args: dict[str, Any], **modifications: Any) -> dict[str, Any]:
     return args | modifications
+
+
+def must_not_be_called(*_args, **_kwargs):
+    pytest.fail("Should not be called")  # pragma: no cover
 
 
 async def cancel_stream_during_pull(
@@ -1246,6 +1251,97 @@ def describe_execute_stream_directive():
             await cancel_stream_during_pull(item())
             await wait_for(observed.wait(), 1)
             await sleep(0)
+
+    async def aborts_a_stream_item_when_its_own_resolver_cancels_before_returning():
+        controller = AbortController()
+        started, finished = Event(), Event()
+
+        async def late_child():  # pragma: no cover
+            return {"name": must_not_be_called}
+
+        def child(_info):
+            controller.abort()
+            started.set()
+            return late_child()
+
+        async def blocker(_info):
+            await finished.wait()
+
+        result = experimental_execute_incrementally(
+            build_schema(
+                """
+                type Query { items: [Item] blocker: String }
+                type Item { child: Child }
+                type Child { name: String }
+                """
+            ),
+            parse("{ items @stream { child { name } } blocker }"),
+            {"items": [{"child": child}], "blocker": blocker},
+            enable_early_execution=True,
+            abort_signal=controller.signal,
+            hooks=ExecutionHooks(async_work_finished=lambda _info: finished.set()),
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            with pytest.raises(
+                AbortedGraphQLExecutionError, match="This operation was aborted"
+            ):
+                await wait_for(result, 1)
+            await wait_for(finished.wait(), 1)
+        assert started.is_set()
+
+    async def delivers_ready_eager_items_together_while_a_later_item_is_pending():
+        loop = get_running_loop()
+        first, second, last = (loop.create_future() for _ in range(3))
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ scalarList @stream }"),
+            {"scalarList": [first, second, last]},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        assert result.initial_result.formatted == {
+            "data": {"scalarList": []},
+            "pending": [{"id": "0", "path": ["scalarList"]}],
+            "hasNext": True,
+        }
+        with no_leftovers():
+            next_task = ensure_future(anext(result.subsequent_results))
+            first.set_result("apple")
+            second.set_result("banana")
+            assert (await wait_for(next_task, 1)).formatted == {
+                "incremental": [{"items": ["apple", "banana"], "id": "0"}],
+                "hasNext": True,
+            }
+            last.set_result("coconut")
+            assert (await wait_for(anext(result.subsequent_results), 1)).formatted == {
+                "incremental": [{"items": ["coconut"], "id": "0"}],
+                "completed": [{"id": "0"}],
+                "hasNext": False,
+            }
+
+    async def cancels_pending_items_after_early_execution_exhausts_the_stream_source():
+        cancelled = Event()
+
+        async def item():
+            try:
+                await Event().wait()
+            except CancelledError:
+                cancelled.set()
+            return {"name": must_not_be_called}
+
+        result = experimental_execute_incrementally(
+            schema,
+            parse("{ friendList @stream { name } }"),
+            {"friendList": [item()]},
+            enable_early_execution=True,
+        )
+        assert isinstance(result, ExperimentalIncrementalExecutionResults)
+        with no_leftovers():
+            for _ in range(3):
+                await sleep(0)
+            await wait_for(result.subsequent_results.aclose(), 1)
+            assert cancelled.is_set()
 
     async def ignores_how_the_source_ends_after_stream_cancellation():
         with no_leftovers():
