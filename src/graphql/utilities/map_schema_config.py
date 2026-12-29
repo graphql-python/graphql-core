@@ -161,9 +161,9 @@ def map_schema_config(
         return get_named_type(cast("GraphQLNamedType", type_).name)
 
     def get_named_type(type_name: str) -> GraphQLNamedType:
-        type_ = std_type_map.get(type_name)
+        type_ = mapped_type_map.get(type_name)
         if type_ is None:
-            type_ = mapped_type_map.get(type_name)
+            type_ = std_type_map.get(type_name)
         if type_ is None:  # pragma: no cover
             msg = f"Unknown type: '{type_name}'."
             raise TypeError(msg)
