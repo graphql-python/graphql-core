@@ -120,6 +120,8 @@ def describe_is_printable_as_block_string():
         _assert_non_printable("a\x0bb")
         _assert_non_printable("a\x10b")
         _assert_non_printable("a\x1fb")
+        _assert_non_printable("a\x7fb")
+        _assert_non_printable("a\x9fb")
 
     def rejects_strings_with_only_empty_lines():
         _assert_non_printable("\n")
