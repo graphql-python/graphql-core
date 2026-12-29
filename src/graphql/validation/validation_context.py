@@ -140,7 +140,9 @@ class ASTValidationContext:
     # keyed by the ids of the collections, which are kept alive as the values
     _visited_fragment_collections: Dict[int, Collection]
     _fragments: Optional[Dict[str, FragmentDefinitionNode]]
-    _fragment_spreads: Dict[SelectionSetNode, List[FragmentSpreadNode]]
+    # Keyed by the id of the node, because AST nodes are compared by value and equal
+    # nodes can have different sources. The node is also stored to keep it alive.
+    _fragment_spreads: Dict[int, Tuple[SelectionSetNode, List[FragmentSpreadNode]]]
     # keyed by the ids of the spread lists, which are kept alive with the values
     _direct_fragment_names: Dict[int, Tuple[List[FragmentSpreadNode], KeysView[str]]]
     _recursively_referenced_fragments: Dict[
@@ -236,9 +238,9 @@ class ASTValidationContext:
         >>> [spread.name.value for spread in spreads]
         ['A', 'B']
         """
-        spreads = self._fragment_spreads.get(node)
-        if spreads is None:
-            spreads = []
+        cached = self._fragment_spreads.get(id(node))
+        if cached is None:
+            spreads: List[FragmentSpreadNode] = []
             append_spread = spreads.append
             sets_to_visit = [node]
             append_set = sets_to_visit.append
@@ -254,8 +256,9 @@ class ASTValidationContext:
                         ).selection_set
                         if set_to_visit:
                             append_set(set_to_visit)
-            self._fragment_spreads[node] = spreads
-        return spreads
+            self._fragment_spreads[id(node)] = node, spreads
+            return spreads
+        return cached[1]
 
     # TODO: In the next major version, accept multiple operations here and
     # remove get_recursively_referenced_fragments_for_operations.
@@ -467,8 +470,11 @@ class ValidationContext(ASTValidationContext):
     """The schema being validated against."""
 
     _type_info: TypeInfo
-    _variable_usages: Dict[NodeWithSelectionSet, List[VariableUsage]]
-    _recursive_variable_usages: Dict[OperationDefinitionNode, List[VariableUsage]]
+    # Also keyed by the id of the node and storing the node to keep it alive.
+    _variable_usages: Dict[int, Tuple[NodeWithSelectionSet, List[VariableUsage]]]
+    _recursive_variable_usages: Dict[
+        int, Tuple[OperationDefinitionNode, List[VariableUsage]]
+    ]
     # keyed by the id of the fragment lists cached (and so kept alive) in the context
     _fragment_variable_usages: Dict[int, List[VariableUsage]]
 
@@ -523,13 +529,14 @@ class ValidationContext(ASTValidationContext):
         >>> str(usages[0].type)
         'String'
         """
-        usages = self._variable_usages.get(node)
-        if usages is None:
+        cached = self._variable_usages.get(id(node))
+        if cached is None:
             usage_visitor = VariableUsageVisitor(self._type_info)
             visit(node, TypeInfoVisitor(self._type_info, usage_visitor))
             usages = usage_visitor.usages
-            self._variable_usages[node] = usages
-        return usages
+            self._variable_usages[id(node)] = node, usages
+            return usages
+        return cached[1]
 
     def get_recursive_variable_usages(
         self, operation: OperationDefinitionNode
@@ -556,8 +563,8 @@ class ValidationContext(ASTValidationContext):
         >>> [usage.node.name.value for usage in usages]
         ['prefix']
         """
-        usages = self._recursive_variable_usages.get(operation)
-        if usages is None:
+        cached = self._recursive_variable_usages.get(id(operation))
+        if cached is None:
             get_variable_usages = self.get_variable_usages
             fragments = self.get_recursively_referenced_fragments(operation)
             fragment_usages = self._fragment_variable_usages.get(id(fragments))
@@ -573,8 +580,9 @@ class ValidationContext(ASTValidationContext):
                 self._fragment_variable_usages[id(fragments)] = fragment_usages
             spend_fragment_work(fragment_usages)
             usages = [*get_variable_usages(operation), *fragment_usages]
-            self._recursive_variable_usages[operation] = usages
-        return usages
+            self._recursive_variable_usages[id(operation)] = operation, usages
+            return usages
+        return cached[1]
 
     def get_type(self) -> Optional[GraphQLOutputType]:
         """Get the current output type at this point in traversal.

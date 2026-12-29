@@ -3,22 +3,25 @@ import sys
 import weakref
 from functools import lru_cache
 from math import inf
-from typing import List
+from typing import List, cast
 
 from pytest import mark, raises
 
 from graphql.error import GraphQLError
-from graphql.language import parse
+from graphql.language import DocumentNode, OperationDefinitionNode, Source, parse
 from graphql.language.parser import MAX_NESTING_DEPTH
 from graphql.pyutils.suggestion_budget import DEFAULT_SUGGESTION_BUDGET
-from graphql.utilities import TypeInfo, build_schema
+from graphql.utilities import TypeInfo, build_schema, concat_ast
 from graphql.validation import (
+    ASTValidationContext,
     FieldsOnCorrectTypeRule,
     KnownArgumentNamesRule,
     NoFragmentCyclesRule,
+    NoUndefinedVariablesRule,
     NoUnusedFragmentsRule,
     NoUnusedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
+    ValidationContext,
     ValidationRule,
     specified_rules,
     validate,
@@ -703,3 +706,44 @@ def describe_operation_and_variable_definition_descriptions():
         ast = parse(query)
         errors = validate(schema, ast)
         assert errors == []
+
+
+def describe_nodes_of_equal_operations_from_different_sources():
+    schema = build_schema("type Query { a(x: Int): Int }")
+
+    def _concat(query: str) -> DocumentNode:
+        return concat_ast([parse(Source(query, name)) for name in ("one", "two")])
+
+    def reports_undefined_variables_with_their_own_nodes():
+        document = _concat("query Q { a(x: $v) }")
+        errors = validate(schema, document, [NoUndefinedVariablesRule])
+        assert [error.source.name for error in errors if error.source] == ["one", "two"]
+
+    def gets_own_fragment_spreads():
+        document = _concat("query Q { ...F }")
+        context = ASTValidationContext(document, lambda _error: None)
+        first, second = (
+            cast(OperationDefinitionNode, operation).selection_set
+            for operation in document.definitions
+        )
+        assert first == second
+        for selection_set in first, second, first:
+            spreads = context.get_fragment_spreads(selection_set)
+            assert len(spreads) == 1
+            assert spreads[0] is selection_set.selections[0]
+
+    def gets_own_variable_usages():
+        document = _concat("query Q { a(x: $v) }")
+        context = ValidationContext(
+            schema, document, TypeInfo(schema), lambda _error: None
+        )
+        first, second = cast(List[OperationDefinitionNode], document.definitions)
+        assert first == second
+        for get_usages in (
+            context.get_variable_usages,
+            context.get_recursive_variable_usages,
+        ):
+            first_usages, second_usages = get_usages(first), get_usages(second)
+            assert first_usages[0].node == second_usages[0].node
+            assert first_usages[0].node is not second_usages[0].node
+            assert get_usages(first) is first_usages
