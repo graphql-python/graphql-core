@@ -1900,6 +1900,28 @@ second line\"\"\"
             [(4, 49), (10, 23), (10, 15), (9, 15)]
         ]
 
+    def reports_conflicts_once_when_a_fragment_with_arguments_is_defined_twice():
+        schema = build_schema("type Query { a: Int b: Int value(arg: Int): Int }")
+        definition = "fragment F($x: Int) on Query { ...G(x: $x) ...H }"
+        assert_errors(
+            f"""
+            {{ a }}
+            {definition}
+            {definition}
+            fragment G($x: Int) on Query {{ value(arg: $x) k: a }}
+            fragment H on Query {{ k: b }}
+            """,
+            [
+                {
+                    "message": "Fields 'k' conflict because 'a' and 'b'"
+                    " are different fields. Use different aliases on the fields"
+                    " to fetch both if this was intentional.",
+                    "locations": [(5, 59), (6, 35)],
+                }
+            ],
+            schema=schema,
+        )
+
     def keeps_variable_scopes_separate_when_fields_share_their_argument_nodes():
         schema = build_schema("type Query { value(arg: Int): Int }")
         document = parse(

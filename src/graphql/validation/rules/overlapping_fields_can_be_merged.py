@@ -114,7 +114,11 @@ class OverlappingFieldsCanBeMergedRule(ValidationRule):
         fragment_signature = self.context.get_fragment_signature_by_name()(
             fragment_name
         )
-        self.fragment_scope = get_variable_scope(fragment_signature)
+        self.fragment_scope = (
+            get_fragment_scope(self.rule_context, fragment_signature)
+            if fragment_signature and fragment_signature.variable_definitions
+            else None
+        )
 
     def leave_fragment_definition(self, *_args: Any) -> None:
         """Called when leaving a fragment definition node.
@@ -353,9 +357,8 @@ class FragmentSpreadInfo:
     def __init__(self, values: list[ValueInfo]) -> None:
         self.values = values
         # Cache the resulting fragment scope by the arguments' enclosing scope.
-        # A None key means no local references; a None value means the target fragment
-        # declares no variables.
-        self.by_scope: dict[VariableScope | None, VariableScope | None] = {}
+        # The None key represents arguments without local references.
+        self.by_scope: dict[VariableScope | None, VariableScope] = {}
 
 
 class RuleContext:
@@ -370,7 +373,7 @@ class RuleContext:
         "is_group_of_simple_spreads",
         "remaining_complexity_budget",
         "reported_spread_pairs",
-        "shared_scope_by_fragment_name",
+        "scope_by_fragment_name",
         "value_info_by_node",
     )
 
@@ -404,8 +407,9 @@ class RuleContext:
         )
         self.is_group_of_simple_spreads: RefMap[list[FragmentSpread], bool] = RefMap()
 
-        # Share one scope between all spreads of a fragment without parameters.
-        self.shared_scope_by_fragment_name: dict[str, VariableScope] = {}
+        # One scope per fragment for the definition of a fragment with parameters,
+        # or for all spreads of a fragment without parameters.
+        self.scope_by_fragment_name: dict[str, VariableScope] = {}
 
         self.remaining_complexity_budget = get_complexity_budget()
 
@@ -1447,6 +1451,9 @@ def get_scoped_fragment(
 ) -> VariableScope:
     """Resolve the fragment of a spread in the enclosing variable scope."""
     signature = spread.signature
+    # All spreads of a fragment without parameters share one scope.
+    if not signature.variable_definitions:
+        return get_fragment_scope(rule_context, signature)
     fragment_spread_info = spread.info
     if fragment_spread_info is None:
         parts: list[str] = []
@@ -1482,26 +1489,17 @@ def get_scoped_fragment(
             variable_scope = scope
             break
     by_scope = fragment_spread_info.by_scope
-    if variable_scope in by_scope:
-        fragment_scope = by_scope[variable_scope]
-    else:
-        fragment_scope = by_scope[variable_scope] = get_variable_scope(signature)
-    return fragment_scope or get_shared_scope(rule_context, signature)
+    fragment_scope = by_scope.get(variable_scope)
+    if fragment_scope is None:
+        fragment_scope = by_scope[variable_scope] = VariableScope(signature)
+    return fragment_scope
 
 
-def get_variable_scope(
-    fragment_signature: FragmentSignature | None,
-) -> VariableScope | None:
-    if not fragment_signature or not fragment_signature.variable_definitions:
-        return None
-    return VariableScope(fragment_signature)
-
-
-def get_shared_scope(
+def get_fragment_scope(
     rule_context: RuleContext, signature: FragmentSignature
 ) -> VariableScope:
-    """Get the scope for all spreads of a fragment without parameters."""
-    scopes = rule_context.shared_scope_by_fragment_name
+    """Get the scope of a fragment that does not depend on a particular spread."""
+    scopes = rule_context.scope_by_fragment_name
     fragment_name = signature.definition.name.value
     scope = scopes.get(fragment_name)
     if scope is None:
