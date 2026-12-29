@@ -19,8 +19,10 @@ from graphql.validation import (
     KnownTypeNamesRule,
     NoFragmentCyclesRule,
     NoUndefinedVariablesRule,
+    NoUnusedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
     ValidationRule,
+    VariablesInAllowedPositionRule,
     specified_rules,
     validate,
 )
@@ -389,6 +391,22 @@ def describe_validate_limits_fragment_work():
             """
         )
         rules = [with_remaining_fragment_work(0), *specified_rules]
+        assert validate(test_schema, doc, rules) == []
+
+    def skips_variable_usage_checks_that_require_a_definition():
+        doc = parse(
+            """
+            query First { ...Card }
+            query Second { ...Card ...Name }
+            fragment Card on QueryRoot { ...Name }
+            fragment Name on QueryRoot { __typename }
+            """
+        )
+        rules = [
+            with_remaining_fragment_work(0),
+            NoUnusedVariablesRule,
+            VariablesInAllowedPositionRule,
+        ]
         assert validate(test_schema, doc, rules) == []
 
     def charges_shared_variable_usages_across_different_fragment_groups():

@@ -511,6 +511,27 @@ def describe_validate_variables_are_in_allowed_positions():
                 """
             )
 
+        def checks_fragment_variables_when_the_operation_declares_none():
+            assert_errors(
+                """
+                query Query {
+                  complicatedArgs {
+                    ...A
+                  }
+                }
+                fragment A($intVar: Int) on ComplicatedArgs {
+                  nonNullIntArgField(nonNullIntArg: $intVar)
+                }
+                """,
+                [
+                    {
+                        "message": "Variable '$intVar' of type 'Int'"
+                        " used in position expecting type 'Int!'.",
+                        "locations": [(7, 28), (8, 53)],
+                    }
+                ],
+            )
+
         def validates_fragment_variables_defined_before_the_operation():
             assert_errors(
                 """

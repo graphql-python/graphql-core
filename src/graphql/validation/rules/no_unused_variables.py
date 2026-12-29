@@ -43,9 +43,13 @@ class NoUnusedVariablesRule(ValidationRule):
 
         :meta private:
         """
+        variable_definitions = fragment.variable_definitions
+        if not variable_definitions:
+            return
+
         usages = self.context.get_variable_usages(fragment)
         argument_name_used = {usage.node.name.value for usage in usages}
-        for var_def in fragment.variable_definitions or ():
+        for var_def in variable_definitions:
             arg_name = var_def.variable.name.value
             if arg_name not in argument_name_used:
                 self.report_error(
@@ -63,14 +67,18 @@ class NoUnusedVariablesRule(ValidationRule):
 
         :meta private:
         """
-        operation_variable_name_used: set[str] = set()
+        variable_definitions = operation.variable_definitions
+        if not variable_definitions:
+            return
+
         usages = self.context.get_recursive_variable_usages(operation)
+        operation_variable_name_used = {
+            usage.node.name.value
+            for usage in usages
+            if not usage.fragment_variable_definition
+        }
 
-        for usage in usages:
-            if not usage.fragment_variable_definition:
-                operation_variable_name_used.add(usage.node.name.value)
-
-        for variable_def in operation.variable_definitions or ():
+        for variable_def in variable_definitions:
             variable_name = variable_def.variable.name.value
             if variable_name not in operation_variable_name_used:
                 printed_name = truncate_string(variable_name)

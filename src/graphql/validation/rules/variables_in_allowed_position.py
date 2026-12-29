@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...error import GraphQLError
 from ...language import (
+    FragmentDefinitionNode,
     NullValueNode,
     OperationDefinitionNode,
     ValueNode,
@@ -51,19 +52,22 @@ class VariablesInAllowedPositionRule(ValidationRule):
 
     def __init__(self, context: ValidationContext) -> None:
         super().__init__(context)
-        self.var_def_map: dict[str, Any] = {}
+        # Determined once per document, but only if it is needed.
+        self._has_fragment_variables: bool | None = None
 
-    def enter_operation_definition(
-        self, operation: OperationDefinitionNode, *_args: Any
-    ) -> None:
-        """Called when entering an operation definition node.
+    def has_fragment_variables(self) -> bool:
+        """Check whether any fragment in the document declares variables.
 
         :meta private:
         """
-        var_def_map = self.var_def_map
-        var_def_map.clear()
-        for var_def in operation.variable_definitions or ():
-            var_def_map[var_def.variable.name.value] = var_def
+        result = self._has_fragment_variables
+        if result is None:
+            result = self._has_fragment_variables = any(
+                isinstance(definition, FragmentDefinitionNode)
+                and definition.variable_definitions
+                for definition in self.context.document.definitions
+            )
+        return result
 
     def leave_operation_definition(
         self, operation: OperationDefinitionNode, *_args: Any
@@ -72,15 +76,19 @@ class VariablesInAllowedPositionRule(ValidationRule):
 
         :meta private:
         """
-        var_def_map = self.var_def_map
+        variable_definitions = operation.variable_definitions or ()
+        if not variable_definitions and not self.has_fragment_variables():
+            return
+
+        var_def_map = {
+            var_def.variable.name.value: var_def for var_def in variable_definitions
+        }
         usages = self.context.get_recursive_variable_usages(operation)
 
         for usage in usages:
             node, type_ = usage.node, usage.type
             var_name = node.name.value
-            var_def = usage.fragment_variable_definition
-            if not var_def:
-                var_def = var_def_map.get(var_name)
+            var_def = usage.fragment_variable_definition or var_def_map.get(var_name)
             if var_def and type_:
                 # A var type is allowed if it is the same or more strict (e.g. is a
                 # subtype of) than the expected type. It can be more strict if the

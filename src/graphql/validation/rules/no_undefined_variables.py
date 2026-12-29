@@ -43,16 +43,21 @@ class NoUndefinedVariablesRule(ValidationRule):
 
         :meta private:
         """
-        variable_name_defined = {
-            node.variable.name.value for node in operation.variable_definitions or ()
-        }
         usages = self.context.get_recursive_variable_usages(operation)
+        if not usages:
+            return
+
+        defined_names = {
+            var_def.variable.name.value
+            for var_def in operation.variable_definitions or ()
+        }
+
         for usage in usages:
             if usage.fragment_variable_definition:
                 continue
             node = usage.node
             var_name = node.name.value
-            if var_name not in variable_name_defined:
+            if var_name not in defined_names:
                 printed_name = truncate_string(var_name)
                 self.report_error(
                     GraphQLError(
