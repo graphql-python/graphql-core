@@ -48,7 +48,9 @@ class MaxFragmentReuseRule(ValidationRule):
     # All of these are keyed by the ids of nodes and lists kept alive by the context.
     _weights: Dict[int, int]
     _first_use_weights: Dict[int, int]
-    _expanded_weights: Optional[Dict[int, int]]
+    # The expanded weights can grow exponentially, so they must be floats, since very
+    # large integers would need a lot of memory. They become infinite on overflow.
+    _expanded_weights: Optional[Dict[int, float]]
 
     def __init__(self, context: ValidationContext) -> None:
         super().__init__(context)
@@ -100,10 +102,10 @@ class MaxFragmentReuseRule(ValidationRule):
             self._first_use_weights[id(fragments)] = weight
         return weight
 
-    def _get_expanded_weights(self) -> Dict[int, int]:
+    def _get_expanded_weights(self) -> Dict[int, float]:
         """Get the weights of all acyclic fragments including their nested spreads."""
         context = self.context
-        weights: Dict[int, int] = {}
+        weights: Dict[int, float] = {}
         for fragment in get_fragment_graph(context).dependency_order:
             spreads = context.get_fragment_spreads(fragment.selection_set)
             nested = self._sum_spread_weights(spreads, weights)
@@ -112,11 +114,11 @@ class MaxFragmentReuseRule(ValidationRule):
         return weights
 
     def _sum_spread_weights(
-        self, spreads: List[FragmentSpreadNode], weights: Dict[int, int]
-    ) -> Optional[int]:
+        self, spreads: List[FragmentSpreadNode], weights: Dict[int, float]
+    ) -> Optional[float]:
         """Get the total weight of the given spreads, or None if they reach a cycle."""
         get_fragment = self.context.get_fragment
-        total = 0
+        total = 0.0
         for spread in spreads:
             fragment = get_fragment(spread.name.value)
             if fragment:

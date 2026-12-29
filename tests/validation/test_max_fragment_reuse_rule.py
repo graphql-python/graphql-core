@@ -1,12 +1,15 @@
 from math import inf
+from typing import List
 
+from graphql.error import GraphQLError
 from graphql.language import DocumentNode, parse
 from graphql.type import GraphQLSchema
-from graphql.utilities import build_schema
+from graphql.utilities import TypeInfo, build_schema
 from graphql.validation import (
     MaxFragmentReuseRule,
     NoUndefinedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
+    ValidationContext,
     specified_rules,
     validate,
 )
@@ -301,4 +304,26 @@ def describe_validate_max_fragment_reuse():
                 "message": "Cannot spread fragment 'A' within itself via 'B'.",
                 "locations": [(2, 23), (3, 23)],
             }
+        ]
+
+    def limits_the_size_of_the_expanded_weights():
+        # Every fragment doubles the weight, so exact integers would get very large.
+        n = 1100
+        doc = parse(
+            "{ ...F0 }"
+            + "".join(
+                f" fragment F{i} on QueryRoot {{ ...F{i + 1} ...F{i + 1} }}"
+                for i in range(n)
+            )
+            + f" fragment F{n} on QueryRoot {{ __typename }}"
+        )
+        errors: List[GraphQLError] = []
+        context = ValidationContext(
+            test_schema, doc, TypeInfo(test_schema), errors.append
+        )
+        rule = MaxFragmentReuseRule(context)
+        assert set(map(type, rule._get_expanded_weights().values())) == {float}
+        rule.enter_operation_definition(doc.definitions[0])  # type: ignore
+        assert [error.message for error in errors] == [
+            "Maximum fragment reuse exceeded"
         ]
