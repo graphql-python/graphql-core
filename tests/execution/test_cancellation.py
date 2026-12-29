@@ -1537,6 +1537,89 @@ def describe_execute_cancellation():
             )
         assert calls == ["is_type_of"]
 
+    async def closes_active_lists_below_nulled_parents_and_leaves_sibling_lists_open():
+        keep = PendingSource()
+        sources = [PendingSource(), PendingSource()]
+        result = execute(
+            build_schema(
+                "type Query { keep: [String] branches: [Branch] }"
+                " type Branch { items: [String] required: String! }"
+            ),
+            parse("{ keep branches { items required } }"),
+            {"keep": keep, "branches": [{"items": source} for source in sources]},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            await wait_for(keep.pulling.wait(), 1)
+            await sleep(0)
+            assert [(source.pulls, source.closed) for source in sources] == [(0, 1)] * 2
+            assert keep.closed == 0
+            keep.exhaust()
+            assert await wait_for(task, 1) == (
+                {"keep": [], "branches": [None, None]},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Branch.required.",
+                        "locations": [(1, 25)],
+                        "path": ["branches", index, "required"],
+                    }
+                    for index in range(2)
+                ],
+            )
+        assert [(source.pulls, source.closed) for source in sources] == [(0, 1)] * 2
+        assert (keep.pulls, keep.closed) == (1, 0)
+
+    async def closes_a_list_that_is_already_pulling_when_its_grandparent_is_nulled():
+        keep, items = PendingSource(), PendingSource()
+        late_item = PendingSource()
+        items.items.append(late_item)
+
+        async def inner(_info):
+            return {"items": items, "required": None}
+
+        async def other(_info):
+            try:
+                await Event().wait()
+            finally:
+                # the parent is not nulled before this has been cleaned up
+                await wait_for(late_item.pulling.wait(), 1)
+                assert (items.closed, late_item.closed) == (0, 0)
+
+        result = execute(
+            build_schema(
+                """
+                type Query { keep: [String] outer: Outer }
+                type Outer { inner: Inner! other: String }
+                type Inner { items: [[String]] required: String! }
+                """
+            ),
+            parse("{ keep outer { inner { items required } other } }"),
+            {"keep": keep, "outer": {"inner": inner, "other": other}},
+        )
+        assert isinstance(result, Awaitable)
+        with no_leftovers():
+            task = ensure_future(result)
+            await wait_for(late_item.pulling.wait(), 1)
+            for _ in range(10):
+                await sleep(0)
+            assert (items.closed, late_item.closed) == (1, 1)
+            assert keep.closed == 0
+            keep.exhaust()
+            assert await wait_for(task, 1) == (
+                {"keep": [], "outer": None},
+                [
+                    {
+                        "message": "Cannot return null"
+                        " for non-nullable field Inner.required.",
+                        "locations": [(1, 30)],
+                        "path": ["outer", "inner", "required"],
+                    }
+                ],
+            )
+        assert (items.closed, late_item.closed, keep.closed) == (1, 1, 0)
+
     async def stops_late_sibling_object_completion_after_non_null_bubbling():
         boom_future: Future[str] = Future()
         side_event = Event()
@@ -2004,39 +2087,6 @@ def describe_execute_cancellation():
             assert items.closed == 1
             other.set_result("ok")
             await result.subsequent_results.aclose()
-
-    async def closes_a_discarded_async_list_when_the_remaining_execution_finishes():
-        items, other = PendingSource(), PendingSource()
-        with no_leftovers():
-            result = execute(
-                build_schema(
-                    """
-                    type Query { parent: Parent other: [String] }
-                    type Parent { items: [String] required: String! }
-                    """
-                ),
-                parse("{ parent { items required } other }"),
-                {"parent": {"items": items, "required": None}, "other": other},
-            )
-            assert isinstance(result, Awaitable)
-            task = ensure_future(result)
-            await wait_for(gather(items.pulling.wait(), other.pulling.wait()), 1)
-            assert items.closed == 0
-            other.exhaust()
-            assert await wait_for(task, 1) == (
-                {"parent": None, "other": []},
-                [
-                    {
-                        "message": "Cannot return null"
-                        " for non-nullable field Parent.required.",
-                        "locations": [(1, 18)],
-                        "path": ["parent", "required"],
-                    }
-                ],
-            )
-            await sleep(0)
-            assert (items.pulls, items.closed) == (1, 1)
-            assert (other.pulls, other.closed) == (1, 0)
 
     async def closes_an_async_list_returned_synchronously_by_a_resolver_that_aborts():
         controller = AbortController()

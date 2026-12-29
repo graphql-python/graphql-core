@@ -110,6 +110,7 @@ from .collect_fields import (
 )
 from .get_variable_signature import get_variable_signature
 from .middleware import MiddlewareManager
+from .pending_work import PendingWork
 from .types import ExecutionResult, ExperimentalIncrementalExecutionResults
 from .values import (
     VariableValues,
@@ -281,12 +282,14 @@ class PendingList:
         "interrupted",
         "interrupted_later",
         "iterator",
+        "path",
         "pending_items",
         "task",
         "waiter",
     )
 
     executor: Executor
+    path: Path
     iterator: AsyncIterator[Any]
     task: Task[Any] | None
     """The task completing the list, or None if this has not been started."""
@@ -301,8 +304,11 @@ class PendingList:
     waiter: Future[None] | None
     """The future on which the task waits for these items after the last pull."""
 
-    def __init__(self, executor: Executor, iterator: AsyncIterator[Any]) -> None:
+    def __init__(
+        self, executor: Executor, path: Path, iterator: AsyncIterator[Any]
+    ) -> None:
         self.executor = executor
+        self.path = path
         self.iterator = iterator
         self.task = None
         self.error = None
@@ -314,10 +320,7 @@ class PendingList:
     def finish(self) -> bool:
         """Unregister the list, return whether it was still registered."""
         pending_lists = self.executor.pending_lists
-        if not pending_lists or self not in pending_lists:
-            return False
-        del pending_lists[self]
-        return True
+        return pending_lists is not None and pending_lists.delete(self.path, self)
 
     def stop(self, error: BaseException) -> None:
         """Stop the list with the given error and close its iterator.
@@ -519,7 +522,7 @@ class Executor(Generic[TContext]):
     collected_errors: CollectedErrors
     """The errors collected during execution."""
 
-    pending_lists: dict[PendingList, None] | None
+    pending_lists: PendingWork[PendingList] | None
     """The async lists being completed (an ordered set, created on demand)."""
 
     pending_incremental_futures: set[Future[Any]]
@@ -952,7 +955,7 @@ class Executor(Generic[TContext]):
                     try:
                         data = await result
                     except GraphQLError as error:
-                        self.collected_errors.add(error, None)
+                        self.add_error(error, None)
                         return self.build_response(None)
                     except (Exception, CancelledError):
                         # cancel incremental work started early and close the
@@ -972,7 +975,7 @@ class Executor(Generic[TContext]):
             data = cast("dict[str, Any]", result)
 
         except GraphQLError as error:
-            self.collected_errors.add(error, None)
+            self.add_error(error, None)
             return self.finish(self.build_response(None))
 
         return self.finish(self.build_response(data))
@@ -1346,7 +1349,7 @@ class Executor(Generic[TContext]):
 
         # Otherwise, error protection is applied, logging the error and resolving a
         # null value for this field if one is encountered.
-        self.collected_errors.add(error, path)
+        self.add_error(error, path, return_type)
 
     def complete_value(
         self,
@@ -1666,11 +1669,37 @@ class Executor(Generic[TContext]):
         :meta private:
         """
         self.collected_errors.ended = True
+        self.close_pending_lists(None, ExecutionEndedError())
+
+    def add_error(
+        self,
+        error: GraphQLError,
+        path: Path | None,
+        return_type: GraphQLOutputType | None = None,
+    ) -> None:
+        """Record an error nulling the given position and cancel the work below it.
+
+        :meta private:
+        """
+        self.collected_errors.add(error, path)
+        if return_type is None or not is_leaf_type(get_nullable_type(return_type)):
+            self.cancel_work_at(path, error)
+
+    def cancel_work_at(self, path: Path | None, error: GraphQLError) -> None:
+        """Cancel the work at or below the given position, which has been nulled.
+
+        :meta private:
+        """
+        self.close_pending_lists(path, error)
+
+    def close_pending_lists(self, path: Path | None, error: BaseException) -> None:
+        """Close all lists still being completed at or below the given position.
+
+        :meta private:
+        """
         pending_lists = self.pending_lists
-        if pending_lists:
-            error = ExecutionEndedError()
-            for pending_list in list(pending_lists):
-                pending_list.stop(error)
+        if pending_lists is not None:
+            pending_lists.for_each_at(path, lambda pending: pending.stop(error))
 
     def track_awaitables(self) -> None:
         """Track the awaitables found during execution.
@@ -2274,12 +2303,11 @@ class Executor(Generic[TContext]):
         if self.is_async_iterable(result):
             async_iterator = self.cancellable_iterable(result, item_type).__aiter__()
 
-            pending_list = PendingList(self, async_iterator)
+            pending_list = PendingList(self, path, async_iterator)
             pending_lists = self.pending_lists
             if pending_lists is None:
-                self.pending_lists = {pending_list: None}
-            else:
-                pending_lists[pending_list] = None
+                pending_lists = self.pending_lists = PendingWork()
+            pending_lists.add(path, pending_list)
 
             return self.complete_async_iterator_value(
                 item_type,
