@@ -369,40 +369,42 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
         assert error.__context__ is None
         assert error.__cause__ is None
 
-    @mark.parametrize("shape", selections)
     @mark.usefixtures("without_nesting_limit")
-    def keeps_previous_errors_with_the_default_rules(shape: str):
-        errors = validate(schema, _document(shape))
+    def keeps_previous_errors_with_the_default_rules():
+        errors = validate(schema, _document("chain with fields"))
         assert len(errors) > 1
         assert errors[0].message == "Cannot query field 'missing' on type 'Query'."
         _assert_aborted(errors[-1])
 
-    @mark.parametrize(
-        "shape,rule",
-        [
-            ("fragment chain", NoFragmentCyclesRule),
-            ("chain with fields", NoFragmentCyclesRule),
-            ("chain with fields", OverlappingFieldsCanBeMergedRule),
-            ("chain through fields", NoFragmentCyclesRule),
-        ],
-    )
     @mark.usefixtures("without_nesting_limit")
-    def aborts_with_the_failing_rule_alone(shape: str, rule):
-        errors = validate(schema, _document(shape), [rule])
+    def aborts_with_the_failing_rule_alone():
+        errors = validate(
+            schema, _document("chain with fields"), [OverlappingFieldsCanBeMergedRule]
+        )
         assert len(errors) == 1
         _assert_aborted(errors[0])
 
-    @mark.parametrize("shape", selections)
     @mark.usefixtures("without_nesting_limit")
-    def keeps_previous_errors_with_the_failing_rule(shape: str):
+    def keeps_previous_errors_with_the_failing_rule():
         errors = validate(
-            schema, _document(shape), [FieldsOnCorrectTypeRule, NoFragmentCyclesRule]
+            schema,
+            _document("chain with fields"),
+            [FieldsOnCorrectTypeRule, OverlappingFieldsCanBeMergedRule],
         )
         assert [error.message for error in errors] == [
             "Cannot query field 'missing' on type 'Query'.",
             "Validation aborted.",
         ]
         _assert_aborted(errors[-1])
+
+    @mark.skipif(
+        sys.implementation.name == "pypy",
+        reason="The nesting limit stays in place on PyPy.",
+    )
+    @mark.parametrize("shape", selections)
+    @mark.usefixtures("without_nesting_limit")
+    def finds_fragment_cycles_without_recursion(shape: str):
+        assert validate(schema, _document(shape), [NoFragmentCyclesRule]) == []
 
     def _chain(length: int, selection: str = "...F{next}", head: str = "{ ...F0 }"):
         chain = " ".join(
@@ -529,13 +531,13 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
         document = parse(
             "{ ...F0 } "
             + " ".join(
-                f"fragment F{i} on Query {{ ...F{i + 1} }}" for i in range(depth)
+                f"fragment F{i} on Query {{ name ...F{i + 1} }}" for i in range(depth)
             )
             + f" fragment F{depth} on Query {{ name }}",
             no_location=True,
         )
         ref = weakref.ref(document)
-        errors = validate(schema, document, [NoFragmentCyclesRule])
+        errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
         del document
         gc.collect()
         assert ref() is None

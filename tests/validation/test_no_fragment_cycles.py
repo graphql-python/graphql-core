@@ -61,6 +61,46 @@ def describe_validate_no_circular_fragment_spreads():
             ],
         )
 
+    def limits_the_cycle_path_and_keeps_the_closing_spread_location():
+        assert_errors(
+            """
+            fragment A on Dog { ...B }
+            fragment B on Dog { ...C }
+            fragment C on Dog { ...D }
+            fragment D on Dog { ...E }
+            fragment E on Dog { ...F }
+            fragment F on Dog { ...G }
+            fragment G on Dog { ...H }
+            fragment H on Dog { ...I }
+            fragment I on Dog { ...J }
+            fragment J on Dog { ...K }
+            fragment K on Dog { ...A }
+            """,
+            [
+                {
+                    "message": "Cannot spread fragment 'A' within itself"
+                    " via 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', ...",
+                    "locations": [
+                        (line, 33) for line in (2, 3, 4, 5, 6, 7, 8, 9, 10, 12)
+                    ],
+                }
+            ],
+        )
+
+    def checks_the_fragment_definition_a_spread_resolves_to_when_names_are_duplicated():
+        assert_errors(
+            """
+            fragment PetFields on Pet { name }
+            fragment PetFields on Pet { ...PetFields }
+            """,
+            [
+                {
+                    "message": "Cannot spread fragment 'PetFields' within itself.",
+                    "locations": [(3, 41)],
+                }
+            ],
+        )
+
     def no_spreading_itself_directly():
         assert_errors(
             """

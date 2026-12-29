@@ -1,6 +1,7 @@
 """Validation context"""
 
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Collection,
@@ -36,6 +37,9 @@ from ..type import (
     GraphQLSchema,
 )
 from ..utilities import TypeInfo, TypeInfoVisitor
+
+if TYPE_CHECKING:
+    from .get_fragment_graph import FragmentGraph
 
 __all__ = [
     "MAX_FRAGMENT_WORK",
@@ -121,6 +125,7 @@ class ASTValidationContext:
     _recursively_referenced_fragments: Dict[
         FrozenSet[str], List[FragmentDefinitionNode]
     ]
+    _fragment_graph: Optional["FragmentGraph"]
 
     def __init__(
         self, ast: DocumentNode, on_error: Callable[[GraphQLError], None]
@@ -131,6 +136,7 @@ class ASTValidationContext:
         self._fragments = None
         self._fragment_spreads = {}
         self._recursively_referenced_fragments = {}
+        self._fragment_graph = None
 
     def on_error(self, error: GraphQLError) -> None:
         """Handle a validation error.
