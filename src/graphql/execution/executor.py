@@ -128,6 +128,7 @@ if TYPE_CHECKING:
 
     from ..pyutils import UndefinedType
     from .get_variable_signature import GraphQLVariableSignature
+    from .incremental.build_execution_plan import DeferUsageSet, ExecutionPlan
 
 __all__ = [
     "AsyncWorkFinishedInfo",
@@ -378,8 +379,10 @@ class SharedExecutionState:
 
     __slots__ = (
         "cleanups",
+        "deferred_execution_plans",
         "discarded_tasks",
         "field_nodes",
+        "initial_execution_plans",
         "relevant_sub_fields",
         "stream_usages",
         "suggestion_budget",
@@ -398,6 +401,11 @@ class SharedExecutionState:
     stream_usages: RefMap[FieldDetailsList, StreamUsage | None]
     # The nodes of fields that have been selected many times.
     field_nodes: RefMap[FieldDetailsList, list[FieldNode]]
+    # The execution plans memoized by the original grouped field set.
+    initial_execution_plans: RefMap[GroupedFieldSet, ExecutionPlan]
+    deferred_execution_plans: RefMap[
+        GroupedFieldSet, list[tuple[DeferUsageSet, ExecutionPlan]]
+    ]
     # The work allowance for error suggestions.
     suggestion_budget: SuggestionBudget
 
@@ -407,6 +415,8 @@ class SharedExecutionState:
         self.relevant_sub_fields = {}
         self.stream_usages = RefMap()
         self.field_nodes = RefMap()
+        self.initial_execution_plans = RefMap()
+        self.deferred_execution_plans = RefMap()
         self.suggestion_budget = SuggestionBudget()
 
 
