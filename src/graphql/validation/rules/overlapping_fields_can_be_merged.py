@@ -43,6 +43,7 @@ from ...type import (
     is_object_type,
 )
 from ...utilities import type_from_ast
+from ..get_fragment_graph import get_fragment_graph
 from . import ValidationContext, ValidationRule
 
 if TYPE_CHECKING:
@@ -1396,6 +1397,12 @@ def collect_fields_impl(
                 ),
             )
         elif isinstance(selection, FragmentSpreadNode):
+            # Leave cycles with fragment arguments to NoFragmentCyclesRule.
+            if (
+                selection.arguments
+                and selection in get_fragment_graph(validation_context).closing_spreads
+            ):
+                continue
             name = selection.name.value
             signature = validation_context.get_fragment_signature_by_name()(name)
             if signature:

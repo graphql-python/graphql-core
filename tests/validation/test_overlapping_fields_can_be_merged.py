@@ -447,6 +447,62 @@ def describe_validate_overlapping_fields_can_be_merged():
                 """
             )
 
+        def leaves_a_cycle_with_fragment_arguments_to_no_fragment_cycles_rule():
+            schema = build_schema("type Query { name(id: Int): String }")
+            document = parse(
+                """
+                {
+                  name
+                  ...A(x: 1)
+                }
+                fragment A($x: Int) on Query {
+                  name
+                  ...A(x: $x)
+                }
+                """,
+                experimental_fragment_arguments=True,
+            )
+            assert validate(schema, document, [OverlappingFieldsCanBeMergedRule]) == []
+            assert validate(schema, document) == [
+                {
+                    "message": "Cannot spread fragment 'A' within itself.",
+                    "locations": [(8, 19)],
+                }
+            ]
+
+        def only_ignores_the_spread_closing_a_cycle_and_not_an_equal_one():
+            # AST nodes without locations are equal if they have the same content.
+            schema = build_schema("type Query { a: Int b: Int }")
+            document = parse(
+                """
+                { k: b ...A(x: 1) }
+                fragment A($x: Int) on Query { k: a ...A(x: 1) }
+                """,
+                no_location=True,
+                experimental_fragment_arguments=True,
+            )
+            errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
+            assert len(errors) == 1
+            assert "'b' and 'a' are different fields" in errors[0].message
+
+        def terminates_when_two_fragments_forward_variables_to_each_other():
+            assert_valid(
+                """
+                {
+                  name
+                  ...A(x: 1)
+                }
+                fragment A($x: Int) on T {
+                  name
+                  ...B(y: $x)
+                }
+                fragment B($y: Int) on T {
+                  name
+                  ...A(x: $y)
+                }
+                """
+            )
+
         def encounters_conflict_in_fragments():
             assert_errors(
                 """
@@ -1859,6 +1915,24 @@ second line\"\"\"
         assert len(errors) == 2
         for error in errors:
             assert "they have differing arguments" in error.message
+
+    def reuses_spread_comparisons_in_different_variable_scopes():
+        assert_errors(
+            """
+            query First { ...A(x: 1) ...B }
+            query Second { ...A(x: 2) ...B }
+            fragment A($x: Int) on Type { ...F(x: $x) }
+            fragment B on Type { ...F(x: 3) }
+            fragment F($x: Int) on Type { a(x: $x) }
+            """,
+            [
+                {
+                    "message": "Spreads 'F' conflict because F(x: $x) and F(x: 3)"
+                    " have different fragment arguments.",
+                    "locations": [(4, 43), (5, 34)],
+                }
+            ],
+        )
 
     def reuses_stream_argument_comparisons_across_fragment_uses():
         schema = build_schema("type Query { child: Query, list: [Int] }")

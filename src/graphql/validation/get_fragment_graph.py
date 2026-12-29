@@ -30,6 +30,7 @@ class FragmentGraph(NamedTuple):
 
     dependency_order: RefSet[FragmentDefinitionNode]
     """Each acyclic fragment follows its dependencies."""
+    closing_spreads: RefSet[FragmentSpreadNode]
     cycles_by_root: RefMap[FragmentDefinitionNode, list[FragmentCycle]]
 
 
@@ -54,6 +55,7 @@ def build_fragment_graph(context: ASTValidationContext) -> FragmentGraph:
     get_fragment_spreads = context.get_fragment_spreads
     # AST nodes are matched by identity, because they are compared by value.
     finished: RefSet[FragmentDefinitionNode] = RefSet()
+    closing_spreads: RefSet[FragmentSpreadNode] = RefSet()
     cycles_by_root: RefMap[FragmentDefinitionNode, list[FragmentCycle]] = RefMap()
     # The fragments on the current path with the position after their spread.
     active: RefMap[FragmentDefinitionNode, int] = RefMap()
@@ -87,6 +89,7 @@ def build_fragment_graph(context: ASTValidationContext) -> FragmentGraph:
                 enter(target)
                 continue
 
+            closing_spreads.add(spread)
             # Reserve the last location for the spread that closes the cycle.
             end = start + MAX_CYCLE_NODES - 1
             cycle = FragmentCycle(
@@ -97,4 +100,4 @@ def build_fragment_graph(context: ASTValidationContext) -> FragmentGraph:
                 cycles_by_root[root] = [cycle]
             else:
                 cycles.append(cycle)
-    return FragmentGraph(finished, cycles_by_root)
+    return FragmentGraph(finished, closing_spreads, cycles_by_root)

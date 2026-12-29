@@ -17,6 +17,7 @@ from graphql.validation import (
     ASTValidationRule,
     FieldsOnCorrectTypeRule,
     KnownTypeNamesRule,
+    NoFragmentCyclesRule,
     NoUndefinedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
     ValidationRule,
@@ -556,42 +557,21 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
         )
         assert validate(schema, document) == []
 
-    def aborts_on_a_fragment_spreading_itself_with_an_argument():
-        document = parse(
-            "{ name ...A(x: 1) } fragment A($x: Int) on Query { name ...A(x: $x) }",
-            experimental_fragment_arguments=True,
-        )
-        for rules in (None, [OverlappingFieldsCanBeMergedRule]):
-            errors = validate(schema, document, rules)
-            assert [error.message for error in errors] == [
-                (
-                    "Spreads 'A' conflict because A(x: 1) and A(x: $x)"
-                    " have different fragment arguments."
-                ),
-                "Validation aborted.",
-            ]
-            _assert_aborted(errors[-1])
-
-    def keeps_previous_errors_on_a_fragment_spreading_itself_with_an_argument():
+    def does_not_abort_on_a_fragment_spreading_itself_with_an_argument():
         document = parse(
             "query First { missing } query Second { name ...A(x: 1) }"
             " fragment A($x: Int) on Query { name ...A(x: $x) }",
             experimental_fragment_arguments=True,
         )
-        errors = validate(
-            schema,
-            document,
-            [FieldsOnCorrectTypeRule, OverlappingFieldsCanBeMergedRule],
-        )
-        assert [error.message for error in errors] == [
-            "Cannot query field 'missing' on type 'Query'.",
-            (
-                "Spreads 'A' conflict because A(x: 1) and A(x: $x)"
-                " have different fragment arguments."
-            ),
-            "Validation aborted.",
+        rules = [
+            FieldsOnCorrectTypeRule,
+            NoFragmentCyclesRule,
+            OverlappingFieldsCanBeMergedRule,
         ]
-        _assert_aborted(errors[-1])
+        assert [error.message for error in validate(schema, document, rules)] == [
+            "Cannot query field 'missing' on type 'Query'.",
+            "Cannot spread fragment 'A' within itself.",
+        ]
 
     def does_not_keep_the_frames_of_the_recursion_alive():
         refs: list[weakref.ref] = []
