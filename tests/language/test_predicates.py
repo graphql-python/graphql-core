@@ -198,9 +198,14 @@ def describe_ast_node_predicates():
 
         assert is_const_value_node(parse_value('{ field: "value" }')) is True
         assert is_const_value_node(parse_value("{ field: $var }")) is False
+        assert is_const_value_node(parse_value("{}")) is True
+        assert is_const_value_node(parse_value("{ a: 1, b: $var }")) is False
 
         assert is_const_value_node(parse_value('[ "value" ]')) is True
         assert is_const_value_node(parse_value("[ $var ]")) is False
+        assert is_const_value_node(parse_value("[]")) is True
+        assert is_const_value_node(parse_value("[ 1, $var ]")) is False
+        assert is_const_value_node(parse_value("[ { a: [ 1, $var ] } ]")) is False
 
     def check_type_node():
         assert filter_nodes(is_type_node) == [
