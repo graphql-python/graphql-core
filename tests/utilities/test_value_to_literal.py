@@ -72,6 +72,7 @@ def describe_value_to_literal():
             GraphQLID,
             "123456789123456789123456789123456789",
         )
+        _test("123\n", GraphQLID, r'"123\n"')
         _test(123.5, GraphQLID, None)
         _test(True, GraphQLID, None)
 

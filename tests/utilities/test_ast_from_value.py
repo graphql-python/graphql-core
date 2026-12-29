@@ -195,6 +195,9 @@ def describe_ast_from_value():
         msg = str(exc_info.value)
         assert msg == "Cannot convert value to AST: <SomeClass instance>."
 
+    def converts_numbers_followed_by_a_newline_to_string_asts():
+        assert ast_from_value("123\n", GraphQLID) == StringValueNode(value="123\n")
+
     def does_not_convert_non_null_values_to_null_value():
         non_null_boolean = GraphQLNonNull(GraphQLBoolean)
         assert ast_from_value(None, non_null_boolean) is None

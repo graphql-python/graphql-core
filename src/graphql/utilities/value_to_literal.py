@@ -36,7 +36,7 @@ from ..type.definition import (
 
 __all__ = ["default_scalar_value_to_literal", "value_to_literal"]
 
-_re_integer_string = re.compile("^-?(?:0|[1-9][0-9]*)$")
+_re_integer_string = re.compile("-?(?:0|[1-9][0-9]*)")
 
 
 def value_to_literal(value: Any, type_: GraphQLInputType) -> ConstValueNode | None:
@@ -175,7 +175,7 @@ def default_scalar_value_to_literal(value: Any) -> ConstValueNode:
         # Will parse as an IntValue if it has no fractional or exponent part.
         return (
             IntValueNode(value=string_value)
-            if _re_integer_string.match(string_value)
+            if _re_integer_string.fullmatch(string_value)
             else FloatValueNode(value=string_value)
         )
 

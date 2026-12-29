@@ -24,7 +24,7 @@ from .definition import GraphQLNamedType, GraphQLScalarType
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-_re_integer_string = re.compile("^-?(?:0|[1-9][0-9]*)$")
+_re_integer_string = re.compile("-?(?:0|[1-9][0-9]*)")
 
 __all__ = [
     "GRAPHQL_MAX_INT",
@@ -352,7 +352,7 @@ def id_value_to_literal(value: Any) -> ConstValueNode | None:
         # Will parse as an IntValue if it consists only of integer digits.
         return (
             IntValueNode(value=value)
-            if _re_integer_string.match(value)
+            if _re_integer_string.fullmatch(value)
             else StringValueNode(value=value, block=False)
         )
     if isinstance(value, (int, float)) and not isinstance(value, bool):

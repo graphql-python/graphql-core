@@ -33,7 +33,7 @@ from ..type import (
 
 __all__ = ["ast_from_value"]
 
-_re_integer_string = re.compile("^-?(?:0|[1-9][0-9]*)$")
+_re_integer_string = re.compile("-?(?:0|[1-9][0-9]*)")
 
 
 def ast_from_value(value: Any, type_: GraphQLInputType) -> ConstValueNode | None:
@@ -148,7 +148,7 @@ def ast_from_value(value: Any, type_: GraphQLInputType) -> ConstValueNode | None
                 return EnumValueNode(value=coerced)
 
             # ID types can use Int literals.
-            if type_ is GraphQLID and _re_integer_string.match(coerced):
+            if type_ is GraphQLID and _re_integer_string.fullmatch(coerced):
                 return IntValueNode(value=coerced)
 
             return StringValueNode(value=coerced)
