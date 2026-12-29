@@ -3130,23 +3130,14 @@ second line\"\"\"
             assert errors == [{"message": "Validation aborted."}]
             assert errors[0].locations is None
 
-        def spends_the_budget_linearly_for_spreads_of_undefined_fragments():
+        def spends_nothing_for_spreads_of_undefined_fragments():
             schema = build_schema("type Query { name: String }")
-            rules = [OverlappingFieldsCanBeMergedRule]
-
-            def document(count):
-                spreads = " ".join(f"...missing{i}" for i in range(count))
-                return parse(f"{{ node {{ {spreads} }} }}")
-
-            assert validate(schema, document(8192), rules) == []
-            # one unit per resolved spread and one for the only remaining fragment
-            for count in (1024, 8192):
-                with budget_of(count + 1):
-                    assert validate(schema, document(count), rules) == []
-                with budget_of(count):
-                    assert validate(schema, document(count), rules) == [
-                        {"message": "Validation aborted."}
-                    ]
+            spreads = " ".join(f"...missing{i}" for i in range(8192))
+            document = parse(f"{{ node {{ {spreads} }} }}")
+            with budget_of(0):
+                assert (
+                    validate(schema, document, [OverlappingFieldsCanBeMergedRule]) == []
+                )
 
         def spends_one_unit_per_wrapper_level_of_compared_return_types():
             rules = [OverlappingFieldsCanBeMergedRule]
