@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..error import GraphQLError
@@ -274,13 +275,7 @@ def validate_input_value_impl(
         if result is Undefined:
             report_invalid_value(
                 on_error,
-                f"Expected value of type '{type_}'"
-                + (
-                    f", but encountered error '{caught_error}'; found"
-                    if caught_error is not None
-                    else ", found"
-                )
-                + f": {inspect(input_value)}.",
+                get_invalid_scalar_message(type_, inspect(input_value), caught_error),
                 path,
                 caught_error,
             )
@@ -635,13 +630,9 @@ def validate_input_literal_impl(
         if result is Undefined:
             report_invalid_literal(
                 context.on_error,
-                f"Expected value of type '{type_}'"
-                + (
-                    f", but encountered error '{caught_error}'; found"
-                    if caught_error is not None
-                    else ", found"
-                )
-                + f": {print_for_error(value_node)}.",
+                get_invalid_scalar_message(
+                    type_, print_for_error(value_node), caught_error
+                ),
                 value_node,
                 path,
                 caught_error,
@@ -672,6 +663,25 @@ def report_invalid_literal(
     on_error(
         GraphQLError(message, value_node, original_error=original_error),
         path.as_list() if path else [],
+    )
+
+
+def get_invalid_scalar_message(
+    type_: GraphQLInputType, value: str, caught_error: Exception | None
+) -> str:
+    message: str | None = None
+    if caught_error is not None:
+        # A scalar can raise an exception that cannot be converted to a string.
+        with suppress(Exception):
+            message = str(caught_error)
+    return (
+        f"Expected value of type '{type_}'"
+        + (
+            ", found"
+            if message is None
+            else f", but encountered error '{message}'; found"
+        )
+        + f": {value}."
     )
 
 

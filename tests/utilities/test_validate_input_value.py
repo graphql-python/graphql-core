@@ -134,7 +134,29 @@ def describe_validate_input_value():
                 ],
             )
 
-        def returns_an_error_for_undefined_result_with_error_message():
+        def reports_an_exception_that_cannot_be_converted_to_a_string():
+            class FaultyError(Exception):
+                def __str__(self) -> str:
+                    raise RuntimeError("Cannot format")
+
+            def coerce_input_value(_value: Any) -> Any:
+                raise FaultyError
+
+            scalar = GraphQLScalarType(
+                "TestScalar", coerce_input_value=coerce_input_value
+            )
+            _test(
+                1,
+                scalar,
+                [
+                    {
+                        "error": "Expected value of type 'TestScalar', found: 1.",
+                        "path": [],
+                    }
+                ],
+            )
+
+        def reports_an_error_raised_by_a_scalar():
             input_value = {"error": "Some error message."}
             _test(
                 input_value,
@@ -914,7 +936,27 @@ def describe_validate_input_literal():
                 ],
             )
 
-        def returns_an_error_for_undefined_result_with_error_message():
+        def reports_an_exception_that_cannot_be_converted_to_a_string():
+            class FaultyError(Exception):
+                def __str__(self) -> str:
+                    raise RuntimeError("Cannot format")
+
+            def parse_value(_value: Any) -> Any:
+                raise FaultyError
+
+            scalar = GraphQLScalarType("TestScalar", parse_value=parse_value)
+            _test(
+                "1",
+                scalar,
+                [
+                    {
+                        "error": "Expected value of type 'TestScalar', found: 1.",
+                        "path": [],
+                    }
+                ],
+            )
+
+        def reports_an_error_raised_by_a_scalar():
             input_value = '{ error: "Some error message." }'
             _test(
                 input_value,
