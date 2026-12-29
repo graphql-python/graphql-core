@@ -827,6 +827,8 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
         If this fails, the caller must abort the work that was already produced.
         """
         is_awaitable = self.is_awaitable
+        if self.hooks is not None:
+            item = self.observe_list_item(item, item_type, item_path, info)
         if is_awaitable(item):
 
             async def await_stream_item_result() -> WorkResult:

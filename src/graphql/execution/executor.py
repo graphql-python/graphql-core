@@ -187,10 +187,21 @@ class ExecutionHooks(NamedTuple):
     running even after the result has been delivered; this hook allows
     interested execution harnesses to track when this asynchronous work
     completes. Errors raised by the hook are ignored.
+
+    The ``before_complete_list_item`` hook is run synchronously before each item of a
+    list is completed, including awaitable items, nested lists and streamed items. It
+    gets the response path of the item and the resolver info of the field that returned
+    the list. This allows interested execution harnesses to count the list items of a
+    request, and to abort the execution via the abort signal if there are too many.
+    If the hook raises an error or returns an awaitable, the item is not completed and
+    an error is reported at the path of the item.
     """
 
     async_work_finished: Callable[[AsyncWorkFinishedInfo], None] | None = None
     """Called after all tracked asynchronous execution work has settled."""
+
+    before_complete_list_item: Callable[[Path, GraphQLResolveInfo], None] | None = None
+    """Called synchronously before completing each list item."""
 
 
 class CollectedErrors:
@@ -2181,6 +2192,7 @@ class Executor(Generic[TContext]):
         append_completed = completed_results.append
         awaitable_indices: list[int] = []
         append_awaitable = awaitable_indices.append
+        hooks = self.hooks
         try:
             early_return = async_iterator.aclose  # type: ignore[attr-defined]
         except AttributeError:
@@ -2221,6 +2233,9 @@ class Executor(Generic[TContext]):
                     # the source has yielded although the pull has been cancelled
                     self.discard_value(item_type, item)
                     raise pending_list.error  # noqa: TRY301
+
+                if hooks is not None:
+                    item = self.observe_list_item(item, item_type, item_path, info)
 
                 item_task: Future[Any]
                 if is_awaitable(item):
@@ -2411,6 +2426,7 @@ class Executor(Generic[TContext]):
             raise
         iterator = iter(items)
         abort_signal = self.abort_signal
+        hooks = self.hooks
         index = 0
         read_failed = False
         try:
@@ -2450,6 +2466,9 @@ class Executor(Generic[TContext]):
                 # No need to modify the info object containing the path,
                 # since from here on it is not ever accessed by resolver functions.
                 item_path = path.add_key(index, None)
+
+                if hooks is not None:
+                    item = self.observe_list_item(item, item_type, item_path, info)
 
                 if is_awaitable(item):
                     append_completed(
@@ -2518,6 +2537,42 @@ class Executor(Generic[TContext]):
             return completed_results
 
         return get_completed_results()
+
+    def observe_list_item(
+        self,
+        item: Any,
+        item_type: GraphQLOutputType,
+        item_path: Path,
+        info: GraphQLResolveInfo,
+    ) -> Any:
+        """Run the hook that is called before completing a list item.
+
+        Returns the item to be completed. If the hook fails or aborts the execution, the
+        item is discarded and the error is returned instead.
+
+        :meta private:
+        """
+        try:
+            hook = self.hooks.before_complete_list_item  # type: ignore[union-attr]
+            if hook is None:
+                return item
+            result: Any = hook(item_path, info)
+            if result is not None and default_is_awaitable(result):
+                if is_unstarted_coroutine(result):
+                    result.close()
+                else:
+                    self.settle_in_background([result])
+                msg = "The before_complete_list_item hook must complete synchronously."
+                raise TypeError(msg)  # noqa: TRY301
+            abort_signal = self.abort_signal
+            if abort_signal is not None and abort_signal.aborted:
+                raise self.abort_error()  # noqa: TRY301
+        except BaseException as error:
+            self.discard_value(item_type, item)
+            if not isinstance(error, Exception):
+                raise
+            return error
+        return item
 
     def complete_list_item_value(
         self,
