@@ -9,18 +9,23 @@ import pytest
 from graphql.error import GraphQLError
 from graphql.language import OperationDefinitionNode, Source, parse
 from graphql.language.parser import MAX_NESTING_DEPTH
+from graphql.pyutils.suggestion_budget import DEFAULT_SUGGESTION_BUDGET
+from graphql.type import GraphQLEnumType
 from graphql.utilities import build_schema, concat_ast
 from graphql.validation import (
     ASTValidationContext,
+    ASTValidationRule,
     FieldsOnCorrectTypeRule,
+    KnownTypeNamesRule,
     NoFragmentCyclesRule,
     NoUndefinedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
     ValidationRule,
+    specified_rules,
     validate,
 )
 from graphql.validation import validation_context as validation_context_module
-from graphql.validation.validate import ValidationAbortedError
+from graphql.validation.validate import ValidationAbortedError, validate_sdl
 
 from .harness import test_schema
 
@@ -243,6 +248,96 @@ def describe_validate_limit_maximum_number_of_validation_errors():
 
         with pytest.raises(RuntimeError, match=r"^Error from custom rule!$"):
             validate(test_schema, doc, [CustomRule], max_errors=1)
+
+
+def describe_validate_suggestion_budget():
+    schema = build_schema("type Query { color: String }")
+    doc = parse("{ colors colors }", no_location=True)
+    message = "Cannot query field 'colors' on type 'Query'."
+    with_hint = message + " Did you mean 'color'?"
+
+    def _spending_rule(units: int) -> type[ValidationRule]:
+        class SpendingRule(ASTValidationRule):
+            def enter_document(self, *_args):
+                self.context.suggestion_budget.spend(units)
+
+        return SpendingRule  # type: ignore[return-value]
+
+    def shares_the_budget_across_validation_errors():
+        # Leave enough work to suggest "color" once.
+        errors = validate(
+            schema,
+            doc,
+            [_spending_rule(DEFAULT_SUGGESTION_BUDGET - 55), FieldsOnCorrectTypeRule],
+        )
+
+        assert errors == [{"message": with_hint}, {"message": message}]
+
+    def gives_a_nested_validation_its_own_budget():
+        class NestedValidationRule(ValidationRule):
+            def enter_document(self, *_args):
+                self.context.suggestion_budget.spend(DEFAULT_SUGGESTION_BUDGET)
+                nested = validate(schema, doc, [FieldsOnCorrectTypeRule])
+                assert nested == [{"message": with_hint}, {"message": with_hint}]
+
+        errors = validate(schema, doc, [NestedValidationRule, FieldsOnCorrectTypeRule])
+
+        assert errors == [{"message": message}, {"message": message}]
+
+    def preserves_standalone_enum_suggestions_when_validation_hides_suggestions():
+        color = GraphQLEnumType("Color", {"RED": None})
+
+        class CoercingRule(ValidationRule):
+            def enter_document(self, *_args):
+                color.coerce_input_value("REDD")
+
+        with pytest.raises(GraphQLError, match="Did you mean the enum value 'RED'"):
+            validate(schema, doc, [CoercingRule], hide_suggestions=True)
+
+    def starts_each_sdl_validation_with_a_fresh_budget():
+        sdl = parse("type Color { value: Colors }", no_location=True)
+        errors = validate_sdl(
+            sdl, None, [_spending_rule(DEFAULT_SUGGESTION_BUDGET), KnownTypeNamesRule]
+        )
+
+        assert errors == [{"message": "Unknown type 'Colors'."}]
+        assert validate_sdl(sdl) == [
+            {"message": "Unknown type 'Colors'. Did you mean 'Color'?"}
+        ]
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "{ find(name: 1) }",
+            "{ found @tag(name: 1) }",
+            "{ found(nane: 1) }",
+            "{ ...F(nane: 1) } fragment F($name: Int) on Query { found(name: $name) }",
+            "query ($var: Querz) { found }",
+            "{ found(color: REDD) }",
+            "{ found(input: {nane: 1}) }",
+        ],
+    )
+    def is_used_by_all_rules_with_suggestions(query):
+        schema = build_schema(
+            """
+            directive @tag(nane: Int) on FIELD
+            enum Color { RED }
+            input Input { name: Int }
+            type Query { found(name: Int, color: Color, input: Input): String }
+            """
+        )
+        doc = parse(query, experimental_fragment_arguments=True)
+        rules = [
+            rule for rule in specified_rules if rule is not NoUndefinedVariablesRule
+        ]
+
+        def has_hint(units: int) -> bool:
+            errors = validate(schema, doc, [_spending_rule(units), *rules])
+            assert errors
+            return any("Did you mean" in error.message for error in errors)
+
+        assert has_hint(0)
+        assert not has_hint(DEFAULT_SUGGESTION_BUDGET)
 
 
 def describe_validate_limits_fragment_work():

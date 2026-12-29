@@ -111,6 +111,7 @@ class SingleFieldSubscriptionsRule(ValidationRule):
                     self.context.hide_suggestions,
                     True,
                     self.spend_selection_set_work,
+                    self.context.suggestion_budget,
                 )
             )
             if forbidden_directive_instances:

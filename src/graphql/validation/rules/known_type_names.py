@@ -97,6 +97,7 @@ class KnownTypeNamesRule(ASTValidationRule):
                             self.existing_types_map,
                             defined_type_names,
                         ),
+                        self.context.suggestion_budget,
                     )
                 )
             self.report_error(

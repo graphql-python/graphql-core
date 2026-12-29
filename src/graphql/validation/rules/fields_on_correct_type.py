@@ -7,7 +7,13 @@ from functools import cmp_to_key
 from typing import TYPE_CHECKING, Any
 
 from ...error import GraphQLError
-from ...pyutils import did_you_mean, natural_comparison_key, suggestion_list
+from ...pyutils import (
+    SuggestionBudget,
+    did_you_mean,
+    natural_comparison_key,
+    suggestion_list,
+    with_suggestion_budget,
+)
 from ...type import (
     GraphQLInterfaceType,
     GraphQLObjectType,
@@ -65,7 +71,9 @@ class FieldsOnCorrectTypeRule(ValidationRule):
         suggestion = (
             ""
             if self.context.hide_suggestions
-            else get_field_suggestion(schema, type_, field_name)
+            else get_field_suggestion(
+                schema, type_, field_name, self.context.suggestion_budget
+            )
         )
 
         # Report an error, including helpful suggestions.
@@ -78,17 +86,27 @@ class FieldsOnCorrectTypeRule(ValidationRule):
 
 
 def get_field_suggestion(
-    schema: GraphQLSchema, type_: GraphQLOutputType, field_name: str
+    schema: GraphQLSchema,
+    type_: GraphQLOutputType,
+    field_name: str,
+    budget: SuggestionBudget,
 ) -> str:
     """Suggest types to condition on or, if there are none, similar field names."""
-    suggested_types = get_suggested_type_names(schema, type_, field_name)
+    suggested_types = with_suggestion_budget(
+        budget, lambda: get_suggested_type_names(schema, type_, field_name, budget)
+    )
     if suggested_types:
         return did_you_mean(suggested_types, "to use an inline fragment on")
-    return did_you_mean(get_suggested_field_names(type_, field_name))
+    if budget.exhausted:
+        return ""
+    return did_you_mean(get_suggested_field_names(type_, field_name, budget))
 
 
 def get_suggested_type_names(
-    schema: GraphQLSchema, type_: GraphQLOutputType, field_name: str
+    schema: GraphQLSchema,
+    type_: GraphQLOutputType,
+    field_name: str,
+    budget: SuggestionBudget,
 ) -> list[str]:
     """Get a list of suggested type names.
 
@@ -103,7 +121,9 @@ def get_suggested_type_names(
     # Use a dict instead of a set for stable sorting when usage counts are the same
     suggested_types: dict[GraphQLObjectType | GraphQLInterfaceType, None] = {}
     usage_count: dict[str, int] = defaultdict(int)
+    budget.spend(1 + len(field_name))
     for possible_type in schema.get_possible_types(type_):
+        budget.spend(1 + len(possible_type.name))
         if field_name not in possible_type.fields:
             continue
 
@@ -112,6 +132,7 @@ def get_suggested_type_names(
         usage_count[possible_type.name] = 1
 
         for possible_interface in possible_type.interfaces:
+            budget.spend(1 + len(possible_interface.name))
             if field_name not in possible_interface.fields:
                 continue
 
@@ -123,6 +144,7 @@ def get_suggested_type_names(
         type_a: GraphQLObjectType | GraphQLInterfaceType,
         type_b: GraphQLObjectType | GraphQLInterfaceType,
     ) -> int:  # pragma: no cover
+        budget.spend(1 + len(type_a.name) + len(type_b.name))
         # Suggest both interface and object types based on how common they are.
         usage_count_diff = usage_count[type_b.name] - usage_count[type_a.name]
         if usage_count_diff:
@@ -145,13 +167,15 @@ def get_suggested_type_names(
     return [type_.name for type_ in sorted(suggested_types, key=cmp_to_key(cmp))]
 
 
-def get_suggested_field_names(type_: GraphQLOutputType, field_name: str) -> list[str]:
+def get_suggested_field_names(
+    type_: GraphQLOutputType, field_name: str, budget: SuggestionBudget
+) -> list[str]:
     """Get a list of suggested field names.
 
     For the field name provided, determine if there are any similar field names that may
     be the result of a typo.
     """
     if is_object_type(type_) or is_interface_type(type_):
-        return suggestion_list(field_name, type_.fields)
+        return suggestion_list(field_name, type_.fields, budget)
     # Otherwise, must be a Union type, which does not define fields.
     return []

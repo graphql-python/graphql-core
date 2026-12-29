@@ -1,9 +1,10 @@
 from functools import partial
 
 from graphql.language import parse
+from graphql.pyutils.suggestion_budget import DEFAULT_SUGGESTION_BUDGET
 from graphql.type import GraphQLSchema
 from graphql.utilities import build_schema
-from graphql.validation import FieldsOnCorrectTypeRule, validate
+from graphql.validation import FieldsOnCorrectTypeRule, ValidationRule, validate
 
 from .harness import assert_validation_errors
 
@@ -453,6 +454,33 @@ def describe_fields_on_correct_type_error_message():
             " Did you mean to use an inline fragment"
             " on 'Animal', 'Mammal', 'Canine', 'Dog', or 'Feline'?"
         )
+
+    def _validate_with_budget(query: str, limit: int) -> list[str]:
+        class SpendingRule(ValidationRule):
+            def enter_document(self, *_args):
+                self.context.suggestion_budget.spend(DEFAULT_SUGGESTION_BUDGET - limit)
+
+        errors = validate(
+            test_schema, parse(query), [SpendingRule, FieldsOnCorrectTypeRule]
+        )
+        return [error.message for error in errors]
+
+    def omits_type_suggestions_when_scanning_possible_types_exhausts_the_budget():
+        # Cover the field name but leave no budget for possible types.
+        assert _validate_with_budget("{ human { pets { meowVolume } } }", 11) == [
+            "Cannot query field 'meowVolume' on type 'Pet'."
+        ]
+
+    def omits_a_partial_list_of_inline_fragment_suggestions():
+        query = "{ human { pets { nickname } } }"
+        message = "Cannot query field 'nickname' on type 'Pet'."
+
+        # Scanning both implementations costs 25 units and sorting them costs 7.
+        for limit in range(32):
+            assert _validate_with_budget(query, limit) == [message]
+        assert _validate_with_budget(query, 32) == [
+            message + " Did you mean to use an inline fragment on 'Cat' or 'Dog'?"
+        ]
 
     def limits_lots_of_type_suggestions():
         schema = build_schema(

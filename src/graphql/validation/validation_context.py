@@ -22,7 +22,7 @@ from ..language import (
     VisitorAction,
     visit,
 )
-from ..pyutils import RefMap
+from ..pyutils import RefMap, SuggestionBudget
 from ..utilities import TypeInfo, TypeInfoVisitor
 
 if TYPE_CHECKING:
@@ -147,6 +147,7 @@ class ASTValidationContext:
     """The document AST being validated."""
 
     _remaining_fragment_work: int
+    _suggestion_budget: SuggestionBudget
     _fragments: dict[str, FragmentDefinitionNode] | None
     _fragment_spreads: RefMap[SelectionSetNode, list[FragmentSpreadNode]]
     _recursively_referenced_fragments: dict[
@@ -157,11 +158,20 @@ class ASTValidationContext:
         self, ast: DocumentNode, on_error: Callable[[GraphQLError], None]
     ) -> None:
         self._remaining_fragment_work = MAX_FRAGMENT_WORK
+        self._suggestion_budget = SuggestionBudget()
         self.document = ast
         self.on_error = on_error  # type: ignore
         self._fragments = None
         self._fragment_spreads = RefMap()
         self._recursively_referenced_fragments = {}
+
+    @property
+    def suggestion_budget(self) -> SuggestionBudget:
+        """Shared work allowance for computing error suggestions.
+
+        :meta private:
+        """
+        return self._suggestion_budget
 
     def on_error(self, error: GraphQLError) -> None:
         """Handle a validation error.

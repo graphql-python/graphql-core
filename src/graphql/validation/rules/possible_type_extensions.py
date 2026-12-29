@@ -93,6 +93,7 @@ class PossibleTypeExtensionsRule(SDLValidationRule):
                     suggestion_list(
                         type_name,
                         chain(self.defined_types, schema.type_map if schema else ()),
+                        self.context.suggestion_budget,
                     )
                 )
             self.report_error(
