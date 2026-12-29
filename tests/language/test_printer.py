@@ -11,6 +11,7 @@ from graphql.language import (
     NamedTypeNode,
     NameNode,
     SelectionSetNode,
+    ValueNode,
     Visitor,
     parse,
     parse_schema_coordinate,
@@ -25,6 +26,12 @@ from ..fixtures import kitchen_sink_query  # noqa: F401
 from ..utils import dedent
 
 
+class UnreadableNode(ValueNode):
+    @property
+    def kind(self) -> str:  # type: ignore[override]  # pragma: no cover
+        raise RuntimeError("Unexpected read")
+
+
 def describe_printer_query_document():
     def limits_indentation_only_when_requested():
         ast = parse("{ a { b { c } } }")
@@ -36,7 +43,7 @@ def describe_printer_query_document():
         ast = parse_value('"""first\nsecond"""')
         assert print_ast(ast, max_indent_depth=0) == print_ast(ast)
 
-    def caps_error_indentation_at_100_levels():
+    def caps_indentation_at_100_levels_when_requested():
         selection_set = SelectionSetNode(selections=())
         for _level in range(300):
             selection_set = SelectionSetNode(
@@ -45,11 +52,59 @@ def describe_printer_query_document():
                 )
             )
         full = print_ast(selection_set)
-        bounded = print_for_error(selection_set)
+        bounded = print_ast(selection_set, max_indent_depth=100)
         assert "\n" + " " * 201 in full
         assert "\n" + " " * 200 in bounded
         assert "\n" + " " * 201 not in bounded
         assert "".join(bounded.split()) == "".join(full.split())
+
+    def truncates_error_previews_only_when_they_exceed_1000_characters():
+        exact = parse_value('"' + "a" * 998 + '"')
+        assert print_for_error(exact) == print_ast(exact)
+
+        longer = parse_value('"' + "a" * 999 + '"')
+        assert print_for_error(longer) == print_ast(longer)[:1000] + "..."
+
+    def skips_later_items_when_one_escaped_string_fills_the_preview():
+        value = parse_value('"' + "\\n" * 600 + '"')
+        printed = print_ast(ListValueNode(values=(value, parse_value("1"))))
+        assert print_for_error(ListValueNode(values=(value, UnreadableNode()))) == (
+            printed[:1000] + "..."
+        )
+
+    def counts_nested_values_once_and_skips_items_beyond_the_preview():
+        item = parse_value('["' + "a" * 400 + '"]')
+        items = [item, item, item]
+        printed = print_ast(ListValueNode(values=(*items, parse_value("1"))))
+        assert print_for_error(ListValueNode(values=(*items, UnreadableNode()))) == (
+            printed[:1000] + "..."
+        )
+
+    def keeps_line_wrapping_for_a_list_starting_near_the_preview_cutoff():
+        prefix = '"' + "a" * 980 + '"'
+        value = parse_value(f"[{prefix} [123456789012345678 {prefix}]]")
+        assert print_for_error(value) == print_ast(value)[:1000] + "..."
+
+    def preserves_the_opening_of_a_long_block_string_in_a_preview():
+        text = "a" * 1001
+        for value in (text, " " + text, " " + text + "\nb", text + "\\"):
+            block = parse_value(f'"""{value}\n"""')
+            assert print_for_error(block) == print_ast(block)[:1000] + "..."
+
+    # In Python, a supplementary character counts as one character.
+    def counts_unicode_characters_at_the_error_preview_boundary():
+        prefix = '"' + "a" * 998
+        emoji = "\U0001f600"
+        assert print_for_error(parse_value(f'{prefix}{emoji}x"')) == (
+            f"{prefix}{emoji}..."
+        )
+        assert print_for_error(parse_value(f'{prefix}a{emoji}x"')) == f"{prefix}a..."
+
+    def truncates_multiline_lists_and_block_strings_in_error_previews():
+        list_ = parse_value("[" + "1 " * 2100 + "]")
+        block_string = parse_value('[["""' + "a\n" * 750 + '"""]]')
+        for value in (list_, block_string):
+            assert print_for_error(value) == print_ast(value)[:1000] + "..."
 
     def prints_deeply_nested_types_without_recursion():
         type_: Any = NamedTypeNode(name=NameNode(value="T"))

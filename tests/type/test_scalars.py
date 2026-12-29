@@ -78,6 +78,19 @@ def describe_type_system_specified_scalar_types():
                 "-9876504321",
                 "Int cannot represent non 32-bit signed integer value: -9876504321",
             )
+            prefix = "9" * 1000
+            for suffix in ("9", "9" * 4000):
+                _parse_literal_raises(
+                    prefix + suffix,
+                    "Int cannot represent non 32-bit signed integer value:"
+                    f" {prefix}...",
+                )
+            assert _parse_literal("2147483647") == 2147483647
+            assert _parse_literal("-2147483648") == -2147483648
+            _parse_literal_raises(
+                "-2147483649",
+                "Int cannot represent non 32-bit signed integer value: -2147483649",
+            )
             _parse_literal_raises("1.0", "Int cannot represent non-integer value: 1.0")
             _parse_literal_raises(
                 "null", "Int cannot represent non-integer value: null"

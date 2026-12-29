@@ -2483,7 +2483,7 @@ class GraphQLEnumType(GraphQLNamedType):
                 raise GraphQLError(
                     f"Value '{value_str}' does not exist in '{self.name}' enum."
                     + did_you_mean_enum_value(
-                        self, value_str, hide_suggestions, suggestion_budget
+                        self, value_node.value, hide_suggestions, suggestion_budget
                     ),
                     value_node,
                 )
@@ -2492,7 +2492,10 @@ class GraphQLEnumType(GraphQLNamedType):
         raise GraphQLError(
             f"Enum '{self.name}' cannot represent non-enum value: {value_str}."
             + did_you_mean_enum_value(
-                self, value_str, hide_suggestions, suggestion_budget
+                self,
+                value_str,
+                hide_suggestions or value_str.endswith("..."),
+                suggestion_budget,
             ),
             value_node,
         )

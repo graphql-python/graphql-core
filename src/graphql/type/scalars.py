@@ -41,6 +41,8 @@ GRAPHQL_MAX_INT = 2_147_483_647
 GRAPHQL_MIN_INT = -2_147_483_648
 """Minimum possible Int value as per GraphQL Spec (32-bit signed integer)"""
 
+MAX_INT_LITERAL_LENGTH = len(str(GRAPHQL_MIN_INT))
+
 
 def serialize_int(output_value: Any) -> int:
     if isinstance(output_value, bool):
@@ -99,8 +101,10 @@ def parse_int_literal(value_node: ValueNode, _variables: Any = None) -> int:
             "Int cannot represent non-integer value: " + print_for_error(value_node),
             value_node,
         )
-    num = int(value_node.value)
-    if not GRAPHQL_MIN_INT <= num <= GRAPHQL_MAX_INT:
+    value = value_node.value
+    # Longer literals are always out of range. Conversion of very long ones can fail.
+    num = int(value) if len(value) <= MAX_INT_LITERAL_LENGTH else None
+    if num is None or not GRAPHQL_MIN_INT <= num <= GRAPHQL_MAX_INT:
         raise GraphQLError(
             "Int cannot represent non 32-bit signed integer value: "
             + print_for_error(value_node),

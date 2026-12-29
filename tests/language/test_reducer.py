@@ -15,6 +15,18 @@ from graphql.language.visitor import BREAK
 
 
 def describe_reduce():
+    def finishes_the_current_field_and_skips_later_list_entries_at_the_node_limit():
+        visited: List[str] = []
+        reduce(
+            parse_value("[{ a: 1, b: 2 }, 3]"),
+            {
+                "name": lambda node: visited.append(node.value),
+                "int_value": lambda node: visited.append(node.value),
+            },
+            3,
+        )
+        assert visited == ["a", "1"]
+
     def rejects_invalid_nodes():
         with raises(TypeError) as exc_info:
             reduce({}, {})  # type: ignore[arg-type]
