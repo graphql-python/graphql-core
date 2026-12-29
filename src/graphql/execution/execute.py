@@ -1,6 +1,7 @@
 """GraphQL execution"""
 
 from asyncio import Future, ensure_future, gather, get_running_loop
+from collections import OrderedDict, deque
 from collections.abc import Mapping
 from contextlib import suppress
 from inspect import isawaitable, iscoroutine
@@ -17,6 +18,7 @@ from typing import (
     NoReturn,
     Optional,
     Set,
+    Sized,
     Tuple,
     Type,
     Union,
@@ -967,10 +969,11 @@ class ExecutionContext:
                 reading = True
         except Exception:
             # Settle the awaitable items in the background before they would be
-            # orphaned. Close the iterator if pulling from it failed, otherwise
-            # drain it so that the awaitable items it still holds are settled, too.
+            # orphaned, including the remaining items of a collection. Unlike in
+            # GraphQL.js, other iterators are closed without reading them to the end,
+            # because they usually create their items only when these are requested.
             awaitables = [completed_results[index] for index in awaitable_indices]
-            if reading:
+            if reading or not is_materialized(result, iterator):
                 close_iterator(iterator)
             else:
                 awaitables.extend(
@@ -1660,9 +1663,9 @@ def collect_iterator_awaitables(
     is_awaitable: Callable[[Any], bool],
     item_type: GraphQLOutputType,
 ) -> List[Awaitable[Any]]:
-    """Drain a synchronous iterator after an abrupt completion.
+    """Drain the iterator of a collection after an abrupt completion.
 
-    Collects any awaitable values the iterator still holds so that their errors can be
+    Collects any awaitable values the collection still holds so that their errors can be
     observed before they would otherwise be left orphaned. Items of list types are
     followed according to the given item type, without running field resolvers. If
     pulling from the iterator fails, the iterator is closed without pulling from it
@@ -1675,6 +1678,34 @@ def collect_iterator_awaitables(
     except Exception:
         close_iterator(iterator)
     return awaitables
+
+
+def is_materialized(items: Any, iterator: Any) -> bool:
+    """Check whether all items of a list exist before they are pulled.
+
+    This holds for collections with a known size, but not for generators and other
+    iterators, which can create their items on demand and can even be endless, and not
+    for ranges. The iterators of the builtin collections are supported as well.
+    """
+    return type(iterator) in _collection_iterators or (
+        iterator is not items
+        and isinstance(items, Sized)
+        and not isinstance(items, range)
+    )
+
+
+_collections: List[Iterable[Any]] = [
+    [],
+    (),
+    set(),
+    deque(),
+    {},
+    {}.values(),
+    {}.items(),
+    OrderedDict(),
+    reversed([]),
+]
+_collection_iterators = frozenset(type(iter(items)) for items in _collections)
 
 
 def collect_discarded_value(
@@ -1704,11 +1735,15 @@ def discard_list(
     is_awaitable: Callable[[Any], bool],
     awaitables: List[Awaitable[Any]],
 ) -> None:
-    """Drain a discarded list value or close it without pulling async items."""
+    """Collect the awaitables of a discarded collection or close other iterators."""
     if is_iterable(items):
-        awaitables.extend(
-            collect_iterator_awaitables(iter(items), is_awaitable, item_type)
-        )
+        iterator = iter(items)
+        if is_materialized(items, iterator):
+            awaitables.extend(
+                collect_iterator_awaitables(iterator, is_awaitable, item_type)
+            )
+        else:
+            close_iterator(iterator)
     elif isinstance(items, AsyncIterable):
         awaitables.append(close_async_iterator(items.__aiter__()))
 

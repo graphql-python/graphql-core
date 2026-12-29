@@ -1,4 +1,5 @@
 from asyncio import new_event_loop, sleep
+from collections import deque
 from typing import cast, Any, Awaitable, List
 
 from pytest import mark
@@ -186,7 +187,7 @@ def describe_execute_discarded_list_items():
         assert observer.observed == ["a"]
 
     @mark.asyncio
-    @mark.parametrize("make_list", [list, tuple, iter, dict.fromkeys])
+    @mark.parametrize("make_list", [list, tuple, deque, iter, dict.fromkeys])
     async def observes_remaining_items_after_a_non_null_item_fails(make_list):
         observer = Observer()
         items = make_list([observer.item("a"), None, observer.item("b"), 1])
@@ -196,23 +197,43 @@ def describe_execute_discarded_list_items():
         await _settle()
         assert observer.observed == ["a", "b"]
 
-    @mark.asyncio
-    async def drains_a_generator_after_a_non_null_item_fails():
-        observer = Observer()
+    def closes_a_generator_after_a_non_null_item_fails():
         calls: List[str] = []
 
         def items():
             try:
-                yield None
-                calls.append("next")
-                yield observer.item("a")
+                while True:
+                    calls.append("next")
+                    yield None
             finally:
                 calls.append("finally")
 
         _expect_list_item_error(items(), 0)
         assert calls == ["next", "finally"]
-        await _settle()
-        assert observer.observed == ["a"]
+
+    def does_not_read_ranges_to_the_end():
+        huge = range(10**15)
+        _expect_list_item_error([None, huge], 0, "[[Int]!]")
+        result = execute_sync(
+            build_schema("enum Color { RED } type Query { listField: [Color!] }"),
+            parse("{ listField }"),
+            {"listField": huge},
+        )
+        assert result == (
+            {"listField": None},
+            [
+                {
+                    "message": "Enum 'Color' cannot represent value: 0",
+                    "locations": [(1, 3)],
+                    "path": ["listField", 0],
+                }
+            ],
+        )
+
+    def closes_an_iterator_after_a_non_null_item_fails():
+        list_field = ListField(None, 1, close_error=True)
+        _expect_list_item_error(list_field, 0)
+        assert list_field.calls == ["next", "close"]
 
     def closes_a_list_after_a_failed_pull_and_preserves_the_original_error():
         list_field = ListField(close_error=True)
@@ -229,16 +250,29 @@ def describe_execute_discarded_list_items():
             {"message": "Cannot read", "locations": [(1, 3)], "path": ["listField"]}
         ]
 
-    def closes_an_interrupted_list_when_draining_it_fails():
-        list_field = ListField(None, close_error=True)
-        _expect_list_item_error(list_field, 0)
-        assert list_field.calls == ["next", "next", "close"]
+    def closes_the_iterator_of_a_collection_when_draining_it_fails():
+        class Collection:
+            def __init__(self, iterator):
+                self.iterator = iterator
+
+            def __len__(self):  # pragma: no cover
+                return 2
+
+            def __iter__(self):
+                return self.iterator
+
+        iterator = ListField(None, close_error=True)
+        _expect_list_item_error(Collection(iterator), 0)
+        assert iterator.calls == ["next", "next", "close"]
 
     @mark.asyncio
     async def continues_past_a_discarded_list_that_cannot_create_an_iterator():
         observer = Observer()
 
         class InvalidList:
+            def __len__(self):  # pragma: no cover
+                return 1
+
             def __iter__(self):
                 raise RuntimeError("Cannot create iterator")
 
@@ -252,8 +286,9 @@ def describe_execute_discarded_list_items():
     async def observes_items_inside_discarded_lists_and_awaited_lists():
         observer = Observer()
 
-        def nested_items():
-            yield observer.item("generator")
+        def nested_items():  # pragma: no cover
+            observer.observed.append("generator")
+            yield 1
 
         async def awaited(items):
             return items
@@ -269,17 +304,19 @@ def describe_execute_discarded_list_items():
                 awaited(nested_items()),
                 failing_row(),
                 "no list",
+                1,
             ],
             0,
             "[[Int]!]",
         )
         await _settle()
-        assert observer.observed == ["list", "set", "generator"]
+        assert observer.observed == ["list", "set"]
 
-    def closes_a_discarded_nested_iterator_when_its_pull_fails():
-        nested = ListField()
-        _expect_list_item_error([None, nested], 0, "[[Int]!]")
-        assert nested.calls == ["next", "close"]
+    def closes_discarded_nested_iterators_without_pulling_from_them():
+        nested = ListField(1)
+        rows = [None, nested, UnclosableListField(), iter([1])]
+        _expect_list_item_error(rows, 0, "[[Int]!]")
+        assert nested.calls == ["close"]
 
     @mark.asyncio
     async def closes_discarded_async_iterables_without_pulling_from_them():
