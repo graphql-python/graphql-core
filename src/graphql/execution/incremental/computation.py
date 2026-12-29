@@ -33,17 +33,26 @@ class Computation(Generic[T]):
     early and can be cancelled on abort.
 
     Aborting an unprimed computation poisons it so that the function never
-    runs. Aborting a computation with a still pending future cancels the
-    future, invokes the optional abort callback and returns its result.
+    runs. Aborting a computation that has been started, but has not yet settled,
+    cancels its future, invokes the optional abort callback and returns its result.
     Aborting a settled computation has no effect. Requesting the result of a
     computation that was aborted without a reason raises a CancelledError.
 
     For internal use only.
     """
 
-    __slots__ = "_fn", "_future", "_on_abort", "_status", "_traceback", "_value"
+    __slots__ = (
+        "_fn",
+        "_future",
+        "_on_abort",
+        "_started",
+        "_status",
+        "_traceback",
+        "_value",
+    )
 
     _future: Future[T] | None
+    _started: bool
     _status: str | None
     _traceback: TracebackType | None
     _value: Any
@@ -58,6 +67,7 @@ class Computation(Generic[T]):
         self._fn = fn
         self._on_abort = on_abort
         self._future = None
+        self._started = False
         self._status = None
         self._traceback = None
         self._value = None
@@ -66,6 +76,7 @@ class Computation(Generic[T]):
         """Run the computation if it has not been started or aborted yet."""
         if self._status is not None:
             return
+        self._started = True
         try:
             result = self._fn()
         except Exception as reason:
@@ -114,17 +125,17 @@ class Computation(Generic[T]):
     def abort(self, reason: BaseException | None = None) -> AwaitableOrValue[None]:
         """Abort the computation with an optional reason.
 
-        Returns the result of the abort callback when the computation was
-        still pending, None otherwise.
+        Returns the result of the abort callback when the computation had been
+        started and had not yet settled, None otherwise.
         """
         status = self._status
-        if status is None:
+        if status is None or status is _PENDING:
             self._reject(reason)
-        elif status is _PENDING:
-            self._reject(reason)
-            cast("Future[T]", self._future).cancel()
+            future = self._future
+            if future is not None:
+                future.cancel()
             on_abort = self._on_abort
-            if on_abort is not None:
+            if self._started and on_abort is not None:
                 return on_abort(reason)
         return None
 

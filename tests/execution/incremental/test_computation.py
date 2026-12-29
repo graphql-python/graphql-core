@@ -258,6 +258,18 @@ def describe_computation():
             computation.result()
         assert exc_info.value is reason
 
+    def runs_the_abort_callback_when_aborted_by_the_function_itself():
+        def run() -> int:
+            computation.abort(reason)
+            computation.abort(RuntimeError("ignored"))
+            return 1
+
+        reason = RuntimeError("cancelled")
+        recorded_reasons: list[BaseException | None] = []
+        computation = Computation(run, recorded_reasons.append)
+        computation.prime()
+        assert recorded_reasons == [reason]
+
     async def keeps_the_abort_reason_when_the_aborted_function_returns_an_awaitable():
         async def finish() -> int:
             raise RuntimeError("late failure")

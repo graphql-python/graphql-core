@@ -455,14 +455,13 @@ class IncrementalExecutor(Executor[DeliveryGroupMap]):
                 )
 
             computation = Computation(execute_group, sub_executor.abort)
+            append_task(ExecutionGroup(delivery_groups, computation, path))
 
             if enable_early_execution:
                 if should_defer(parent_defer_usages, defer_usage_set):
                     self.prime_soon(computation)
                 else:
                     self.prime_now(computation)
-
-            append_task(ExecutionGroup(delivery_groups, computation, path))
 
     def prime_now(self, computation: Computation[WorkResult]) -> None:
         """Prime the computation immediately, tracking its pending future."""
