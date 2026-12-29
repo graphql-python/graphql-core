@@ -99,6 +99,13 @@ def describe_inspect():
         with increased_str_size():
             assert inspect(n) == r
 
+    def inspect_int_with_too_many_digits_for_a_string_conversion():
+        for sign in (1, -1):
+            n = sign * 10**639
+            assert inspect(n) == repr(n)[:118] + "..." + repr(n)[-119:]
+            assert inspect(n * 10) == "<very large int>"
+            assert inspect([1, n**100, 2]) == "[1, <very large int>, 2]"
+
     def inspect_function():
         assert inspect(lambda: 0) == "<function>"  # pragma: no cover
 
@@ -433,3 +440,11 @@ def describe_inspect():
         assert inspect(frozenset([item])) == "frozenset({<RaisingEq instance>})"
         assert inspect([AlwaysEqualWithInspect()]) == "[<custom>]"
         assert inspect(AlwaysEqualWithInspect(AlwaysEqualWithInspect())) == "<custom>"
+
+    def falls_back_when_a_custom_inspect_method_raises():
+        class TestClass:
+            def __inspect__(self):
+                raise RuntimeError("Cannot inspect")
+
+        assert inspect(TestClass()) == "<unavailable>"
+        assert inspect([TestClass()]) == "<unavailable>"

@@ -21,6 +21,10 @@ max_recursive_depth = 2
 max_str_size = 240
 max_list_size = 10
 
+# Integers of this size have at most 640 digits, which can always be converted to a
+# string. For larger ones, this can be slow or forbidden by the Python interpreter.
+max_int_bits = 2126
+
 
 def inspect(value: Any) -> str:
     """Inspect value and a return string representation for error messages.
@@ -33,12 +37,18 @@ def inspect(value: Any) -> str:
     We also restrict the size of the representation by truncating strings and
     collections and allowing only a maximum recursion depth.
     """
-    return inspect_recursive(value, [])
+    try:
+        return inspect_recursive(value, [])
+    except Exception:
+        # A custom formatter can raise while another error is being reported.
+        return "<unavailable>"
 
 
 def inspect_recursive(value: Any, seen_values: List) -> str:
     if value is None or value is Undefined or isinstance(value, (bool, float, complex)):
         return repr(value)
+    if isinstance(value, int) and value.bit_length() > max_int_bits:
+        return "<very large int>"
     if isinstance(value, (int, str, bytes, bytearray)):
         return trunc_str(repr(value))
     if len(seen_values) < max_recursive_depth and not any(
