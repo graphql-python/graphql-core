@@ -110,6 +110,22 @@ def describe_validate_no_circular_fragment_spreads():
             ],
         )
 
+    def checks_the_definition_a_spread_resolves_to_when_names_are_duplicated():
+        # checks the fragment definition a spread resolves to when names are
+        # duplicated
+        assert_errors(
+            """
+            fragment PetFields on Pet { name }
+            fragment PetFields on Pet { ...PetFields }
+            """,
+            [
+                {
+                    "message": "Cannot spread fragment 'PetFields' within itself.",
+                    "locations": [(3, 41)],
+                }
+            ],
+        )
+
     def no_spreading_itself_directly_within_inline_fragment():
         assert_errors(
             """

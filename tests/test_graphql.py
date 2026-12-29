@@ -322,9 +322,9 @@ def describe_too_deeply_nested_documents():
         # Far beyond the recursion limit on all interpreters.
         count = 10_000
         chain = " ".join(
-            f"fragment F{i} on Query {{ ...F{i + 1} }}" for i in range(count)
+            f"fragment F{i} on Query {{ a ...F{i + 1} }}" for i in range(count)
         )
-        return f"{{ ...F0 }} {chain} fragment F{count} on Query {{ a }}"
+        return f"{{ a ...F0 }} {chain} fragment F{count} on Query {{ a }}"
 
     def _assert_validation_aborted(result):
         assert result.data is None

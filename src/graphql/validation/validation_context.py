@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         GraphQLSchema,
     )
     from ..utilities.type_info import FragmentSignature, FragmentSignatureByNameFn
+    from .get_fragment_graph import FragmentGraph
 
 from typing import TypeAlias
 
@@ -149,6 +150,7 @@ class ASTValidationContext:
     _remaining_fragment_work: int
     _suggestion_budget: SuggestionBudget
     _fragments: dict[str, FragmentDefinitionNode] | None
+    _fragment_graph: FragmentGraph | None
     _fragment_spreads: RefMap[SelectionSetNode, list[FragmentSpreadNode]]
     _recursively_referenced_fragments: dict[
         frozenset[str], list[FragmentDefinitionNode]
@@ -162,6 +164,7 @@ class ASTValidationContext:
         self.document = ast
         self.on_error = on_error  # type: ignore
         self._fragments = None
+        self._fragment_graph = None
         self._fragment_spreads = RefMap()
         self._recursively_referenced_fragments = {}
 

@@ -17,7 +17,6 @@ from graphql.validation import (
     ASTValidationRule,
     FieldsOnCorrectTypeRule,
     KnownTypeNamesRule,
-    NoFragmentCyclesRule,
     NoUndefinedVariablesRule,
     OverlappingFieldsCanBeMergedRule,
     ValidationRule,
@@ -25,6 +24,7 @@ from graphql.validation import (
     validate,
 )
 from graphql.validation import validation_context as validation_context_module
+from graphql.validation.get_fragment_graph import get_fragment_graph
 from graphql.validation.rules.possible_type_extensions import PossibleTypeExtensionsRule
 from graphql.validation.validate import ValidationAbortedError, validate_sdl
 
@@ -423,40 +423,44 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
         assert error.__context__ is None
         assert error.__cause__ is None
 
-    @pytest.mark.parametrize("shape", selections)
     @pytest.mark.usefixtures("without_nesting_limit")
-    def keeps_previous_errors_with_the_default_rules(shape: str):
-        errors = validate(schema, _document(shape))
+    def keeps_previous_errors_with_the_default_rules():
+        errors = validate(schema, _document("chain with fields"))
         assert len(errors) > 1
         assert errors[0].message == "Cannot query field 'missing' on type 'Query'."
         _assert_aborted(errors[-1])
 
-    @pytest.mark.parametrize(
-        ("shape", "rule"),
-        [
-            ("fragment chain", NoFragmentCyclesRule),
-            ("chain with fields", NoFragmentCyclesRule),
-            ("chain with fields", OverlappingFieldsCanBeMergedRule),
-            ("chain through fields", NoFragmentCyclesRule),
-        ],
-    )
     @pytest.mark.usefixtures("without_nesting_limit")
-    def aborts_with_the_failing_rule_alone(shape: str, rule):
-        errors = validate(schema, _document(shape), [rule])
+    def aborts_with_the_failing_rule_alone():
+        errors = validate(
+            schema, _document("chain with fields"), [OverlappingFieldsCanBeMergedRule]
+        )
         assert len(errors) == 1
         _assert_aborted(errors[0])
 
-    @pytest.mark.parametrize("shape", selections)
     @pytest.mark.usefixtures("without_nesting_limit")
-    def keeps_previous_errors_with_the_failing_rule(shape: str):
+    def keeps_previous_errors_with_the_failing_rule():
         errors = validate(
-            schema, _document(shape), [FieldsOnCorrectTypeRule, NoFragmentCyclesRule]
+            schema,
+            _document("chain with fields"),
+            [FieldsOnCorrectTypeRule, OverlappingFieldsCanBeMergedRule],
         )
         assert [error.message for error in errors] == [
             "Cannot query field 'missing' on type 'Query'.",
             "Validation aborted.",
         ]
         _assert_aborted(errors[-1])
+
+    @pytest.mark.parametrize("shape", selections)
+    def looks_for_fragment_cycles_without_recursion(shape: str):
+        errors: list[GraphQLError] = []
+        context = ASTValidationContext(_document(shape), errors.append)
+        graph = get_fragment_graph(context)
+        assert not errors
+        assert not graph.cycles_by_root
+        assert [fragment.name.value for fragment in graph.dependency_order] == [
+            f"F{i}" for i in range(depth, -1, -1)
+        ]
 
     def _chain(length: int, selection: str = "...F{next}", head: str = "{ ...F0 }"):
         chain = " ".join(
@@ -618,15 +622,15 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
     @pytest.mark.usefixtures("without_nesting_limit")
     def does_not_keep_the_document_alive():
         document = parse(
-            "{ ...F0 } "
+            "{ name ...F0 } "
             + " ".join(
-                f"fragment F{i} on Query {{ ...F{i + 1} }}" for i in range(depth)
+                f"fragment F{i} on Query {{ name ...F{i + 1} }}" for i in range(depth)
             )
             + f" fragment F{depth} on Query {{ name }}",
             no_location=True,
         )
         ref = weakref.ref(document)
-        errors = validate(schema, document, [NoFragmentCyclesRule])
+        errors = validate(schema, document, [OverlappingFieldsCanBeMergedRule])
         del document
         gc.collect()
         assert ref() is None
