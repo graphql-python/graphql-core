@@ -137,6 +137,25 @@ def describe_validate_variables_are_in_allowed_positions():
             }
             """)
 
+    def shortens_the_variable_name_in_a_position_error():
+        prefix = "v" * 100
+        assert_errors(
+            f"""
+            query Query(${prefix}X: Int) {{
+              complicatedArgs {{
+                nonNullIntArgField(nonNullIntArg: ${prefix}X)
+              }}
+            }}
+            """,
+            [
+                {
+                    "message": f"Variable '${prefix}...' of type 'Int'"
+                    " used in position expecting type 'Int!'.",
+                    "locations": [(2, 25), (4, 51)],
+                }
+            ],
+        )
+
     def int_to_non_null_int():
         assert_errors(
             """

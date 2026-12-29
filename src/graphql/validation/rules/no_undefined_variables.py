@@ -4,6 +4,7 @@ from typing import Any, Set
 
 from ...error import GraphQLError
 from ...language import OperationDefinitionNode, VariableDefinitionNode
+from ...pyutils import truncate_string
 from . import ValidationContext, ValidationRule
 
 __all__ = ["NoUndefinedVariablesRule"]
@@ -55,13 +56,14 @@ class NoUndefinedVariablesRule(ValidationRule):
             node = usage.node
             var_name = node.name.value
             if var_name not in defined_variables:
+                printed_name = truncate_string(var_name)
                 self.report_error(
                     GraphQLError(
                         (
-                            f"Variable '${var_name}' is not defined"
-                            f" by operation '{operation.name.value}'."
+                            f"Variable '${printed_name}' is not defined"
+                            f" by operation '{truncate_string(operation.name.value)}'."
                             if operation.name
-                            else f"Variable '${var_name}' is not defined."
+                            else f"Variable '${printed_name}' is not defined."
                         ),
                         [node, operation],
                     )

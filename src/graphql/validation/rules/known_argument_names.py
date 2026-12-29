@@ -10,7 +10,7 @@ from ...language import (
     SKIP,
     VisitorAction,
 )
-from ...pyutils import did_you_mean, suggestion_list
+from ...pyutils import did_you_mean, suggestion_list, truncate_string
 from ...type import specified_directives
 from . import ASTValidationRule, SDLValidationContext, ValidationContext
 
@@ -64,13 +64,9 @@ class KnownArgumentNamesOnDirectivesRule(ASTValidationRule):
                     )
                     self.report_error(
                         GraphQLError(
-                            f"Unknown argument '{arg_name}'"
-                            f" on directive '@{directive_name}'."
-                            + (
-                                ""
-                                if self.context.hide_suggestions
-                                else did_you_mean(suggestions)
-                            ),
+                            f"Unknown argument '{truncate_string(arg_name)}'"
+                            f" on directive '@{truncate_string(directive_name)}'."
+                            + did_you_mean(suggestions),
                             arg_node,
                         )
                     )
@@ -126,7 +122,7 @@ class KnownArgumentNamesRule(KnownArgumentNamesOnDirectivesRule):
             )
             context.report_error(
                 GraphQLError(
-                    f"Unknown argument '{arg_name}'"
+                    f"Unknown argument '{truncate_string(arg_name)}'"
                     f" on field '{parent_type.name}.{field_name}'."
                     + did_you_mean(suggestions),
                     arg_node,

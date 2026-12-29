@@ -4,6 +4,7 @@ from typing import Any, List, Set
 
 from ...error import GraphQLError
 from ...language import OperationDefinitionNode, VariableDefinitionNode
+from ...pyutils import truncate_string
 from . import ValidationContext, ValidationRule
 
 __all__ = ["NoUnusedVariablesRule"]
@@ -58,13 +59,14 @@ class NoUnusedVariablesRule(ValidationRule):
         for variable_def in self.variable_defs:
             variable_name = variable_def.variable.name.value
             if variable_name not in variable_name_used:
+                printed_name = truncate_string(variable_name)
                 self.report_error(
                     GraphQLError(
                         (
-                            f"Variable '${variable_name}' is never used"
-                            f" in operation '{operation.name.value}'."
+                            f"Variable '${printed_name}' is never used"
+                            f" in operation '{truncate_string(operation.name.value)}'."
                             if operation.name
-                            else f"Variable '${variable_name}' is never used."
+                            else f"Variable '${printed_name}' is never used."
                         ),
                         variable_def,
                     )

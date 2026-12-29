@@ -1129,6 +1129,29 @@ def describe_validate_values_of_correct_type():
                 ],
             )
 
+        def shortens_an_unknown_field_name_in_both_one_of_errors():
+            prefix = "f" * 100
+            assert_errors(
+                f"""
+                {{
+                  complicatedArgs {{
+                    oneOfArgField(oneOfArg: {{ {prefix}X: null }})
+                  }}
+                }}
+                """,
+                [
+                    {
+                        "message": f"Field 'OneOfInput.{prefix}...' must be non-null.",
+                        "locations": [(4, 45)],
+                    },
+                    {
+                        "message": f"Field '{prefix}...'"
+                        " is not defined by type 'OneOfInput'.",
+                        "locations": [(4, 47)],
+                    },
+                ],
+            )
+
         def exactly_one_null_field():
             assert_errors(
                 """

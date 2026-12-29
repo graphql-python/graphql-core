@@ -4,6 +4,7 @@ from typing import Any
 
 from ...error import GraphQLError
 from ...language import FragmentDefinitionNode, VisitorAction, SKIP
+from ...pyutils import truncate_string
 from ..get_fragment_graph import get_fragment_graph
 from . import ASTValidationRule
 
@@ -48,10 +49,11 @@ class NoFragmentCyclesRule(ASTValidationRule):
         """
         cycles = get_fragment_graph(self.context).cycles_by_root.get(id(node), ())
         for spread, via, truncated in cycles:
-            via_path = ", ".join(f"'{s.name.value}'" for s in via)
+            spread_name = truncate_string(spread.name.value)
+            via_path = ", ".join(f"'{truncate_string(s.name.value)}'" for s in via)
             self.report_error(
                 GraphQLError(
-                    f"Cannot spread fragment '{spread.name.value}' within itself"
+                    f"Cannot spread fragment '{spread_name}' within itself"
                     + (f" via {via_path}" if via_path else "")
                     + (", ..." if truncated else "."),
                     [*via, spread],

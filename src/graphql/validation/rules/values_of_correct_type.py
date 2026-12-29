@@ -18,7 +18,7 @@ from ...language import (
     SKIP,
 )
 from ...language.printer import print_for_error
-from ...pyutils import Undefined
+from ...pyutils import Undefined, truncate_string
 from ...type import (
     GraphQLInputObjectType,
     GraphQLScalarType,
@@ -117,7 +117,7 @@ class ValuesOfCorrectTypeRule(ValidationRule):
             )
             self.report_error(
                 GraphQLError(
-                    f"Field '{node.name.value}'"
+                    f"Field '{truncate_string(node.name.value)}'"
                     f" is not defined by type '{parent_type.name}'." + suggestion,
                     node,
                 )
@@ -269,7 +269,7 @@ def validate_one_of_input_object(
     if is_null_literal:
         context.report_error(
             GraphQLError(
-                f"Field '{type_.name}.{keys[0]}' must be non-null.",
+                f"Field '{type_.name}.{truncate_string(keys[0])}' must be non-null.",
                 node,
             )
         )

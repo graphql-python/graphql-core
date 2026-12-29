@@ -11,6 +11,7 @@ from ...language import (
     OperationType,
     SelectionSetNode,
 )
+from ...pyutils import truncate_string
 from . import ValidationContext, ValidationRule
 
 __all__ = ["SingleFieldSubscriptionsRule"]
@@ -71,7 +72,7 @@ class SingleFieldSubscriptionsRule(ValidationRule):
         schema = self.context.schema
         subscription_type = schema.subscription_type
         if subscription_type:
-            operation_name = node.name.value if node.name else None
+            operation_name = truncate_string(node.name.value) if node.name else None
             variable_values: Dict[str, Any] = {}
             fragments = self._fragments
             if fragments is None:

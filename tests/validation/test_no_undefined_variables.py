@@ -104,6 +104,23 @@ def describe_validate_no_undefined_variables():
             }
             """)
 
+    def shortens_the_operation_and_variable_names_in_the_error():
+        op, variable = "O" * 100, "v" * 100
+        assert_errors(
+            f"""
+            query {op}X {{
+              field(a: ${variable}Y)
+            }}
+            """,
+            [
+                {
+                    "message": f"Variable '${variable}...'"
+                    f" is not defined by operation '{op}...'.",
+                    "locations": [(3, 24), (2, 13)],
+                },
+            ],
+        )
+
     def variable_not_defined():
         assert_errors(
             """

@@ -91,6 +91,23 @@ def describe_validate_no_unused_variables():
             }
             """)
 
+    def shortens_the_operation_and_variable_names_in_the_error():
+        op, variable = "O" * 100, "v" * 100
+        assert_errors(
+            f"""
+            query {op}X(
+              ${variable}Y: String
+            ) {{ field }}
+            """,
+            [
+                {
+                    "message": f"Variable '${variable}...'"
+                    f" is never used in operation '{op}...'.",
+                    "locations": [(3, 15)],
+                },
+            ],
+        )
+
     def variable_not_used():
         assert_errors(
             """

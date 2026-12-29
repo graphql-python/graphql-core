@@ -12,8 +12,9 @@ from ...language import (
     TypeNode,
     VisitorAction,
     SKIP,
-    print_ast,
 )
+from ...language.printer import print_for_error
+from ...pyutils import truncate_string
 from ...type import GraphQLArgument, is_required_argument, is_type, specified_directives
 from . import ASTValidationRule, SDLValidationContext, ValidationContext
 
@@ -71,11 +72,12 @@ class ProvidedRequiredArgumentsOnDirectivesRule(ASTValidationRule):
                     arg_type_str = (
                         str(arg_type)
                         if is_type(arg_type)
-                        else print_ast(cast(TypeNode, arg_type))
+                        else print_for_error(cast(TypeNode, arg_type))
                     )
                     self.report_error(
                         GraphQLError(
-                            f"Directive '@{directive_name}' argument '{arg_name}'"
+                            f"Directive '@{truncate_string(directive_name)}'"
+                            f" argument '{truncate_string(arg_name)}'"
                             f" of type '{arg_type_str}' is required,"
                             " but it was not provided.",
                             directive_node,

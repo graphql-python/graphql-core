@@ -256,6 +256,25 @@ def describe_validate_provided_required_arguments():
                 ],
             )
 
+        def shortens_names_and_the_type_in_a_missing_directive_argument_error():
+            name, type_ = "a" * 100, "T" * 1000
+            assert_sdl_errors(
+                f"""
+                type Query {{
+                  foo: String @{name}X
+                }}
+                directive @{name}X({name}Y: {type_}Z!) on FIELD_DEFINITION
+                """,
+                [
+                    {
+                        "message": f"Directive '@{name}...' argument '{name}...'"
+                        f" of type '{type_}...' is required,"
+                        " but it was not provided.",
+                        "locations": [(3, 31)],
+                    },
+                ],
+            )
+
         def missing_arg_on_standard_directive():
             assert_sdl_errors(
                 """

@@ -78,7 +78,7 @@ def describe_validate_known_argument_names():
             }
             """)
 
-    def field_args_are_invalid():
+    def directive_args_are_invalid():
         assert_errors(
             """
             {
@@ -155,6 +155,19 @@ def describe_validate_known_argument_names():
                     "message": "Unknown argument 'unknown'"
                     " on field 'Dog.doesKnowCommand'.",
                     "locations": [(3, 31)],
+                },
+            ],
+        )
+
+    def shortens_an_unknown_field_argument_name():
+        prefix = "a" * 100
+        assert_errors(
+            f"{{ dog {{ doesKnowCommand({prefix}x: SIT) }} }}",
+            [
+                {
+                    "message": f"Unknown argument '{prefix}...'"
+                    " on field 'Dog.doesKnowCommand'.",
+                    "locations": [(1, 25)],
                 },
             ],
         )
@@ -267,6 +280,32 @@ def describe_validate_known_argument_names():
                     {
                         "message": "Unknown argument 'unknown' on directive '@test'.",
                         "locations": [(3, 37)],
+                    },
+                ],
+            )
+
+        def shortens_the_names_in_each_unknown_directive_argument_error():
+            directive, arg = "d" * 100, "a" * 100
+            assert_sdl_errors(
+                f"""
+                type Query {{
+                  foo: String @{directive}X(
+                    {arg}Y: 1
+                    agr: 2
+                  )
+                }}
+                directive @{directive}X(arg: Int) on FIELD_DEFINITION
+                """,
+                [
+                    {
+                        "message": f"Unknown argument '{arg}...'"
+                        f" on directive '@{directive}...'.",
+                        "locations": [(4, 21)],
+                    },
+                    {
+                        "message": "Unknown argument 'agr'"
+                        f" on directive '@{directive}...'. Did you mean 'arg'?",
+                        "locations": [(5, 21)],
                     },
                 ],
             )
