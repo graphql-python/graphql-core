@@ -16,8 +16,8 @@ from ...language import (
     TypeNode,
     VariableDefinitionNode,
     VisitorAction,
-    print_ast,
 )
+from ...language.printer import print_for_error
 from ...pyutils import RefMap, truncate_string
 from ...type import (
     GraphQLArgument,
@@ -85,7 +85,7 @@ class ProvidedRequiredArgumentsOnDirectivesRule(ASTValidationRule):
                     arg_type_str = (
                         str(arg_type)
                         if is_type(arg_type)
-                        else print_ast(cast("TypeNode", arg_type))
+                        else print_for_error(cast("TypeNode", arg_type))
                     )
                     self.report_error(
                         GraphQLError(
@@ -186,7 +186,7 @@ class ProvidedRequiredArgumentsRule(ProvidedRequiredArgumentsOnDirectivesRule):
         provided_args = {arg.name.value for arg in spread_node.arguments or ()}
         for var_name, variable_definition in required_args:
             if var_name not in provided_args:
-                arg_type_str = print_ast(variable_definition.type)
+                arg_type_str = print_for_error(variable_definition.type)
                 self.report_error(
                     GraphQLError(
                         f"Fragment '{truncate_string(spread_node.name.value)}' argument"
