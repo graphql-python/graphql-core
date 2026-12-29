@@ -5,7 +5,6 @@ from asyncio import get_running_loop
 from contextlib import contextmanager, suppress
 from gc import collect
 from pathlib import Path
-from platform import python_implementation
 from warnings import catch_warnings, simplefilter
 
 import pytest
@@ -44,19 +43,28 @@ def no_leftovers():
         loop.set_exception_handler(
             lambda _loop, context: messages.append(context["message"])
         )
-    # Do not report what other tests have left behind. In PyPy, coroutines held by other
-    # coroutines are only collected in the next round.
-    cleanup(6 if python_implementation() == "PyPy" else 2)
-    messages.clear()
-    try:
-        with catch_warnings(record=True) as caught:
-            simplefilter("always")
+    with catch_warnings(record=True) as caught:
+        simplefilter("always")
+
+        def collect_leftovers():
+            # In PyPy, objects held by objects with finalizers are not collected in
+            # the same round, so go on until two rounds have found nothing.
+            quiet_rounds = 0
+            while quiet_rounds < 2:
+                found = len(messages)
+                collect()
+                messages.extend(str(warning.message) for warning in caught)
+                caught.clear()  # the warnings keep the coroutines alive
+                quiet_rounds = quiet_rounds + 1 if len(messages) == found else 0
+
+        collect_leftovers()  # do not report what other tests have left behind
+        messages.clear()
+        try:
             yield
-            cleanup()
-    finally:
-        if loop is not None:
-            loop.set_exception_handler(None)
-    messages.extend(str(warning.message) for warning in caught)
+            collect_leftovers()
+        finally:
+            if loop is not None:
+                loop.set_exception_handler(None)
     assert not messages, messages
 
 
