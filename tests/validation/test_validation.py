@@ -559,8 +559,14 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
         )
         for rules in (None, [OverlappingFieldsCanBeMergedRule]):
             errors = validate(schema, document, rules)
-            assert len(errors) == 1
-            _assert_aborted(errors[0])
+            assert [error.message for error in errors] == [
+                (
+                    "Spreads 'A' conflict because A(x: 1) and A(x: $x)"
+                    " have different fragment arguments."
+                ),
+                "Validation aborted.",
+            ]
+            _assert_aborted(errors[-1])
 
     def keeps_previous_errors_on_a_fragment_spreading_itself_with_an_argument():
         document = parse(
@@ -575,6 +581,10 @@ def describe_validate_aborts_on_too_deeply_nested_fragments():
         )
         assert [error.message for error in errors] == [
             "Cannot query field 'missing' on type 'Query'.",
+            (
+                "Spreads 'A' conflict because A(x: 1) and A(x: $x)"
+                " have different fragment arguments."
+            ),
             "Validation aborted.",
         ]
         _assert_aborted(errors[-1])

@@ -301,7 +301,11 @@ def describe_validate_overlapping_fields_can_be_merged():
             (
                 "Spreads 'Local' conflict because Local(x: 1) and Local(x: 1, y: 2)"
                 " have different fragment arguments."
-            )
+            ),
+            (
+                "Spreads 'Local' conflict because Local(x: 1, y: 2) and Local(x: 1)"
+                " have different fragment arguments."
+            ),
         ]
 
     def keeps_similarly_named_variables_from_different_scopes_distinct():
@@ -325,8 +329,8 @@ def describe_validate_overlapping_fields_can_be_merged():
         ]
 
     def describe_fragment_arguments_must_produce_fields_that_can_be_merged():
-        def ignores_argument_order_and_undeclared_fragment_arguments():
-            assert_valid(
+        def compares_undeclared_spread_arguments():
+            assert_errors(
                 """
                 query Query($x: Int, $y: Int) {
                   ...WithArgs(y: $y, x: $x, ignored: true)
@@ -336,7 +340,16 @@ def describe_validate_overlapping_fields_can_be_merged():
                   a(x: $x)
                   b(y: $y)
                 }
-                """
+                """,
+                [
+                    {
+                        "message": "Spreads 'WithArgs' conflict because"
+                        " WithArgs(y: $y, x: $x, ignored: true)"
+                        " and WithArgs(x: $x, y: $y)"
+                        " have different fragment arguments.",
+                        "locations": [(3, 19), (4, 19)],
+                    }
+                ],
             )
 
         def compares_repeated_argument_names_on_written_spread_calls():
@@ -365,6 +378,38 @@ def describe_validate_overlapping_fields_can_be_merged():
                 fragment F($x: Int) on Type { a(x: $x) }
                 """
             )
+
+        def ignores_supplied_argument_order_including_undeclared_arguments():
+            assert_valid(
+                """
+                { ...F(extra: true, n: 1) ...F(n: 1, extra: true) }
+                fragment F($n: Int) on Type { a(x: $n) }
+                """
+            )
+
+        def compares_a_bare_spread_with_arguments_for_a_fragment_without_parameters():
+            # compares a bare spread with arguments supplied to a fragment without
+            # parameters
+            schema = build_schema("type Query { value: Int }")
+            document = parse(
+                """
+                query { ...F ...Wrapper }
+                fragment F on Query { value }
+                fragment Wrapper on Query { ...F(extra: 1) }
+                """,
+                experimental_fragment_arguments=True,
+            )
+            assert validate(schema, document) == [
+                {
+                    "message": "Spreads 'F' conflict because F and F(extra: 1)"
+                    " have different fragment arguments.",
+                    "locations": [(2, 25), (4, 45)],
+                },
+                {
+                    "message": "Unknown argument 'extra' on fragment 'F'.",
+                    "locations": [(4, 50)],
+                },
+            ]
 
         def allows_conflicting_spreads_at_different_depths():
             assert_valid(
@@ -495,7 +540,7 @@ def describe_validate_overlapping_fields_can_be_merged():
                     schema,
                 )
 
-        def reports_a_fragment_argument_conflict_once_when_spreads_are_reversed():
+        def reports_the_written_spread_pair_in_each_operation_even_when_reversed():
             assert_errors(
                 """
                 query First {
@@ -516,7 +561,156 @@ def describe_validate_overlapping_fields_can_be_merged():
                         " WithArgs(x: 3) and WithArgs(x: 4)"
                         " have different fragment arguments.",
                         "locations": [(3, 19), (4, 19)],
+                    },
+                    {
+                        "message": "Spreads 'WithArgs' conflict because"
+                        " WithArgs(x: 4) and WithArgs(x: 3)"
+                        " have different fragment arguments.",
+                        "locations": [(7, 19), (8, 19)],
+                    },
+                ],
+            )
+
+        def reports_every_conflicting_pair_of_repeated_spreads_within_its_operation():
+            # reports every conflicting pair of repeated spreads within its own
+            # operation
+            schema = build_schema("type Query { value(x: Int): Int }")
+            document = parse(
+                """
+                query First {
+                  ...F(x: 1)
+                  ...F(x: 2)
+                  ...F(x: 1)
+                  ...F(x: 2)
+                }
+                query EqualOnly { ...F(x: 1) ...F(x: 1) }
+                query Second {
+                  ...F(x: 2)
+                  ...F(x: 1)
+                  ...F(x: 2)
+                  ...F(x: 1)
+                }
+                fragment F($x: Int) on Query { value(x: $x) }
+                """,
+                experimental_fragment_arguments=True,
+            )
+            errors = validate(schema, document)
+            assert [
+                [location.line for location in error.locations or []]
+                for error in errors
+            ] == [
+                [3, 4],
+                [3, 6],
+                [4, 5],
+                [5, 6],
+                [10, 11],
+                [10, 13],
+                [11, 12],
+                [12, 13],
+            ]
+
+        def reports_the_same_written_pair_only_once_across_variable_scopes():
+            assert_errors(
+                """
+                query First { ...A(x: 1) ...B }
+                query Second { ...B ...A(x: 2) }
+                fragment A($x: Int) on Type { ...F(x: $x) }
+                fragment B on Type { ...F(x: 3) }
+                fragment F($x: Int) on Type { a(x: $x) }
+                """,
+                [
+                    {
+                        "message": "Spreads 'F' conflict because F(x: $x) and F(x: 3)"
+                        " have different fragment arguments.",
+                        "locations": [(4, 47), (5, 38)],
                     }
+                ],
+            )
+
+        def reports_each_written_spread_that_conflicts_with_one_in_a_shared_fragment():
+            # reports each written spread that conflicts with a spread in a shared
+            # fragment
+            schema = build_schema("type Query { value(x: Int): Int }")
+            document = parse(
+                """
+                query First {
+                  ...WithArgs(x: 1)
+                  ...Wrapper
+                }
+                query Second {
+                  ...Wrapper
+                  ...WithArgs(x: 1)
+                }
+                fragment Wrapper on Query { ...Inner }
+                fragment Inner on Query { ...WithArgs(x: 2) }
+                fragment WithArgs($x: Int) on Query { value(x: $x) }
+                """,
+                experimental_fragment_arguments=True,
+            )
+            errors = validate(schema, document)
+            assert [error.locations for error in errors] == [
+                [(3, 19), (11, 43)],
+                [(8, 19), (11, 43)],
+            ]
+
+        def reports_each_conflicting_spread_even_when_another_has_identical_arguments():
+            # reports each conflicting spread even when another occurrence has
+            # identical arguments
+            schema = build_schema(
+                """
+                interface Pet { name(x: Int): String }
+                type Dog implements Pet { name(x: Int): String }
+                type Cat implements Pet { name(x: Int): String }
+                type Query { pet: Pet }
+                """
+            )
+            document = parse(
+                """
+                {
+                  pet {
+                    ... on Dog { ...Name(x: 1) }
+                    ... on Dog { ...Name(x: 2) }
+                    ... on Cat { ...Name(x: 1) }
+                  }
+                }
+                fragment Name($x: Int) on Pet { name(x: $x) }
+                """,
+                experimental_fragment_arguments=True,
+            )
+            errors = validate(schema, document)
+            assert [error.locations for error in errors] == [
+                [(4, 34), (5, 34)],
+                [(5, 34), (6, 34)],
+            ]
+            limited_errors = validate(schema, document, max_errors=1)
+            assert [error.message for error in limited_errors] == [
+                errors[0].message,
+                "Too many validation errors, error limit reached. Validation aborted.",
+            ]
+
+        def prints_the_arguments_from_each_reported_spread_site():
+            assert_errors(
+                """
+                {
+                  ...F(x: 1, y: 2)
+                  ...F(y: 2, x: 1)
+                  ...F(x: 3)
+                }
+                fragment F($x: Int, $y: Int) on Type { a(x: $x) }
+                """,
+                [
+                    {
+                        "message": "Spreads 'F' conflict because"
+                        " F(x: 1, y: 2) and F(x: 3)"
+                        " have different fragment arguments.",
+                        "locations": [(3, 19), (5, 19)],
+                    },
+                    {
+                        "message": "Spreads 'F' conflict because"
+                        " F(y: 2, x: 1) and F(x: 3)"
+                        " have different fragment arguments.",
+                        "locations": [(4, 19), (5, 19)],
+                    },
                 ],
             )
 
