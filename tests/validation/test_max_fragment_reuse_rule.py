@@ -1,6 +1,7 @@
 from math import inf
 from typing import List
 
+from graphql import graphql_sync
 from graphql.error import GraphQLError
 from graphql.language import DocumentNode, parse
 from graphql.type import GraphQLSchema
@@ -11,6 +12,7 @@ from graphql.validation import (
     ValidationContext,
     specified_rules,
     validate,
+    validation_context,
 )
 
 from .harness import test_schema, with_remaining_fragment_work
@@ -137,6 +139,22 @@ def describe_validate_max_fragment_reuse():
         assert [error.message for error in check(large_operation)] == [
             "Maximum fragment reuse exceeded"
         ]
+
+    def uses_an_assigned_default_limit_unless_a_limit_is_passed(monkeypatch):
+        source = "{ ...Name ...Name } fragment Name on QueryRoot { __typename }"
+        doc = parse(source)
+        assert validation_context.MAX_FRAGMENT_REUSE_WORK == 50_000
+        exceeded = [
+            {"message": "Maximum fragment reuse exceeded", "locations": [(1, 1)]}
+        ]
+
+        monkeypatch.setattr(validation_context, "MAX_FRAGMENT_REUSE_WORK", 0)
+        assert validate(test_schema, doc) == exceeded
+        assert graphql_sync(test_schema, source) == (None, exceeded)
+        assert validate(test_schema, doc, max_fragment_reuse_work=1) == []
+        monkeypatch.setattr(validation_context, "MAX_FRAGMENT_REUSE_WORK", inf)
+        assert validate(test_schema, large_operation) == []
+        assert validate(test_schema, doc, max_fragment_reuse_work=0) == exceeded
 
     def skips_the_limit_when_custom_rules_omit_max_fragment_reuse_rule():
         assert MaxFragmentReuseRule in specified_rules

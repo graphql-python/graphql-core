@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from .get_fragment_graph import FragmentGraph
 
 __all__ = [
+    "MAX_FRAGMENT_REUSE_WORK",
     "MAX_FRAGMENT_WORK",
     "ASTValidationContext",
     "SDLValidationContext",
@@ -61,6 +62,15 @@ NodeWithSelectionSet = Union[OperationDefinitionNode, FragmentDefinitionNode]
 # "Validation aborted." error. Unlike GraphQL.js, the budget can be raised or lowered
 # by assigning to ``graphql.validation.validation_context.MAX_FRAGMENT_WORK``.
 MAX_FRAGMENT_WORK = 50_000
+
+# The default for the maximum amount of work from reusing named fragments in a single
+# operation, see the ``MaxFragmentReuseRule``. It is used when validation is started
+# without the ``max_fragment_reuse_work`` option. Unlike GraphQL.js, the default can be
+# raised or lowered by assigning to
+# ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``, which also works
+# when validation is started by a framework that does not support the option. The limit
+# can be disabled by assigning ``math.inf``.
+MAX_FRAGMENT_REUSE_WORK: float = 50_000
 
 
 class VariableUsage(NamedTuple):
@@ -433,7 +443,9 @@ class ValidationContext(ASTValidationContext):
     :param on_error: Callback invoked for each validation error.
     :param hide_suggestions: Omit suggestions from error messages.
     :param max_fragment_reuse_work: The maximum work allowed for repeated fragment
-        expansions in one operation. Defaults to 50,000 units.
+        expansions in one operation. Defaults to 50,000 units. This default can be
+        changed by assigning to
+        ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
 
     >>> from graphql import GraphQLError, TypeInfo, build_schema, parse
     >>> from graphql.validation import ValidationContext
@@ -472,7 +484,9 @@ class ValidationContext(ASTValidationContext):
         super().__init__(ast, on_error)
         self._hide_suggestions = hide_suggestions
         self._max_fragment_reuse_work = (
-            50_000 if max_fragment_reuse_work is None else max_fragment_reuse_work
+            MAX_FRAGMENT_REUSE_WORK
+            if max_fragment_reuse_work is None
+            else max_fragment_reuse_work
         )
         self.schema = schema
         self._type_info = type_info

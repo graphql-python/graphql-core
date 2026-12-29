@@ -74,7 +74,9 @@ async def graphql(
         errors.
     :param max_fragment_reuse_work: Limit per operation for
         :class:`~graphql.validation.MaxFragmentReuseRule`. Defaults to 50,000 units.
-        Use ``math.inf`` to disable this rule. Document-wide limits still apply.
+        Use ``math.inf`` to disable this rule. Document-wide limits still apply. The
+        default can be changed by assigning to
+        ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
     :returns: The execution result, or the request errors if parsing or validation
         fails.
 
@@ -209,7 +211,9 @@ def graphql_sync(
         errors.
     :param max_fragment_reuse_work: Limit per operation for
         :class:`~graphql.validation.MaxFragmentReuseRule`. Defaults to 50,000 units.
-        Use ``math.inf`` to disable this rule. Document-wide limits still apply.
+        Use ``math.inf`` to disable this rule. Document-wide limits still apply. The
+        default can be changed by assigning to
+        ``graphql.validation.validation_context.MAX_FRAGMENT_REUSE_WORK``.
     :returns: The completed execution result, or the request errors if parsing or
         validation fails.
 
