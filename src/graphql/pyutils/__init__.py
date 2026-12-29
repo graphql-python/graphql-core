@@ -24,6 +24,7 @@ from .is_awaitable import is_awaitable
 from .is_iterable import is_collection, is_iterable
 from .natural_compare import natural_comparison_key
 from .awaitable_or_value import AwaitableOrValue
+from .suggestion_budget import SuggestionBudget, with_suggestion_budget
 from .suggestion_list import suggestion_list
 from .frozen_error import FrozenError
 from .frozen_list import FrozenList
@@ -53,6 +54,8 @@ __all__ = [
     "natural_comparison_key",
     "AwaitableOrValue",
     "suggestion_list",
+    "SuggestionBudget",
+    "with_suggestion_budget",
     "FrozenError",
     "FrozenList",
     "FrozenDict",
