@@ -321,6 +321,31 @@ class PendingList:
                 waiter.set_result(None)
 
 
+class SharedExecutionState:
+    """The caches and allowances of one execution or subscription event.
+
+    This is a separate object, because attribute access is slower for classes with 30
+    or more instance attributes in CPython.
+
+    For internal use only.
+    """
+
+    __slots__ = "relevant_sub_fields", "stream_usages", "suggestion_budget"
+
+    # The caches are keyed by field details lists.
+    relevant_sub_fields: dict[
+        tuple[GraphQLObjectType, int], tuple[FieldDetailsList, CollectedFields]
+    ]
+    stream_usages: RefMap[FieldDetailsList, StreamUsage]
+    # The work allowance for error suggestions.
+    suggestion_budget: SuggestionBudget
+
+    def __init__(self) -> None:
+        self.relevant_sub_fields = {}
+        self.stream_usages = RefMap()
+        self.suggestion_budget = SuggestionBudget()
+
+
 class Executor(Generic[TContext]):
     """Executor for a validated GraphQL operation.
 
@@ -517,14 +542,9 @@ class Executor(Generic[TContext]):
         self.pending_incremental_futures = set()
         self.background_futures = set()
         self.async_work_finished_hook_task = None
-        # Caches keyed by field details lists: these are also shared between this
-        # executor and all its sub-executors, but not between subscription events.
-        self._relevant_sub_fields: dict[
-            tuple[GraphQLObjectType, int], tuple[FieldDetailsList, CollectedFields]
-        ] = {}
-        self._stream_usages: RefMap[FieldDetailsList, StreamUsage] = RefMap()
-        # The work allowance for error suggestions is shared in the same way.
-        self._suggestion_budget = SuggestionBudget()
+        # This is also shared between this executor and all its sub-executors,
+        # but not between subscription events.
+        self._shared_state = SharedExecutionState()
 
     @classmethod
     def build(  # noqa: PLR0913, PLR0917
@@ -748,12 +768,10 @@ class Executor(Generic[TContext]):
         executor.root_value = payload
         executor.collected_errors = CollectedErrors()
         executor.pending_lists = None
-        # The field details lists used as keys are created anew for every event,
-        # so sharing these caches would only keep the lists of past events alive.
-        executor._relevant_sub_fields = {}  # noqa: SLF001
-        executor._stream_usages = RefMap()  # noqa: SLF001
-        # An event must not find the work allowance of past events exhausted.
-        executor._suggestion_budget = SuggestionBudget()  # noqa: SLF001
+        # The field details lists used as cache keys are created anew for every event,
+        # so sharing the caches would only keep the lists of past events alive. Also,
+        # an event must not find the work allowance of past events exhausted.
+        executor._shared_state = SharedExecutionState()  # noqa: SLF001
         return executor
 
     def execute_operation(
@@ -833,7 +851,7 @@ class Executor(Generic[TContext]):
                     root_type,
                     operation,
                     self.hide_suggestions,
-                    suggestion_budget=self._suggestion_budget,
+                    suggestion_budget=self._shared_state.suggestion_budget,
                 )
             except RecursionError:
                 collected_fields = None
@@ -1104,7 +1122,7 @@ class Executor(Generic[TContext]):
                     self.variable_values,
                     first_field_details.fragment_variable_values,
                     self.hide_suggestions,
-                    self._suggestion_budget,
+                    self._shared_state.suggestion_budget,
                 )
                 if field_def.args or first_field_node.arguments
                 else {}
@@ -1749,7 +1767,7 @@ class Executor(Generic[TContext]):
         if isinstance(path.key, int):
             return None
 
-        stream_usage = self._stream_usages.get(field_details_list)
+        stream_usage = self._shared_state.stream_usages.get(field_details_list)
         if stream_usage is not None:
             return stream_usage  # pragma: no cover
 
@@ -1783,7 +1801,7 @@ class Executor(Generic[TContext]):
             stream.get("label"), stream["initialCount"], streamed_field_details_list
         )
 
-        self._stream_usages[field_details_list] = stream_usage
+        self._shared_state.stream_usages[field_details_list] = stream_usage
 
         return stream_usage
 
@@ -2488,7 +2506,7 @@ class Executor(Generic[TContext]):
 
         :meta private:
         """
-        relevant_sub_fields = self._relevant_sub_fields
+        relevant_sub_fields = self._shared_state.relevant_sub_fields
         # Like GraphQL.js, we memoize on the identity of the field_details_list.
         # Since lists cannot be weakly referenced, we keep the list alive together
         # with the cached value, so that its id cannot be reused during execution.
@@ -2504,7 +2522,7 @@ class Executor(Generic[TContext]):
             return_type,
             field_details_list,
             self.hide_suggestions,
-            self._suggestion_budget,
+            self._shared_state.suggestion_budget,
         )
         relevant_sub_fields[key] = (field_details_list, collected_fields)
         return collected_fields

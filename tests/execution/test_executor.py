@@ -1576,7 +1576,7 @@ def describe_execute_suggestion_budget():
         )
         assert isinstance(executor, Executor)
         if exhausted:
-            executor._suggestion_budget = SuggestionBudget(0)  # noqa: SLF001
+            executor._shared_state.suggestion_budget = SuggestionBudget(0)  # noqa: SLF001
         return executor
 
     def _get_messages(result: Any) -> list[str]:
@@ -1600,9 +1600,9 @@ def describe_execute_suggestion_budget():
         child = parent.create_sub_executor()
         assert _get_messages(child.execute_operation()) == [message + hint]
 
-        parent._suggestion_budget.spend(DEFAULT_SUGGESTION_BUDGET // 2)  # noqa: SLF001
+        parent._shared_state.suggestion_budget.spend(DEFAULT_SUGGESTION_BUDGET // 2)  # noqa: SLF001
         with pytest.raises(Exception, match="Suggestion budget exceeded"):
-            parent._suggestion_budget.spend(  # noqa: SLF001
+            parent._shared_state.suggestion_budget.spend(  # noqa: SLF001
                 DEFAULT_SUGGESTION_BUDGET // 2
             )
         child = parent.create_sub_executor()
@@ -1643,7 +1643,7 @@ def describe_execute_suggestion_budget():
         first = executor.build_per_event_executor({"nested": {}})
         assert _get_messages(first.execute_operation()) == [message + hint]
         first = executor.build_per_event_executor({"nested": {}})
-        first._suggestion_budget = SuggestionBudget(0)  # noqa: SLF001
+        first._shared_state.suggestion_budget = SuggestionBudget(0)  # noqa: SLF001
         assert _get_messages(first.execute_operation()) == [message]
         second = first.build_per_event_executor({"nested": {}})
         assert _get_messages(second.execute_operation()) == [message + hint]

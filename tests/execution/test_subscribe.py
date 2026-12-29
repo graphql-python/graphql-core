@@ -626,9 +626,9 @@ def describe_subscription_publish_phase():
             if result.data
         ] == ["0", "1", "2"]
         # Each event uses its own cache, with one entry per object type.
-        assert not executor._relevant_sub_fields  # noqa: SLF001
+        assert not executor._shared_state.relevant_sub_fields  # noqa: SLF001
         assert [
-            len(event_executor._relevant_sub_fields)  # noqa: SLF001
+            len(event_executor._shared_state.relevant_sub_fields)  # noqa: SLF001
             for event_executor in event_executors
         ] == [3] * 3
 
