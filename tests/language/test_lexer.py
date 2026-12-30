@@ -452,9 +452,6 @@ def describe_lexer():
             def __init__(self, string: str) -> None:
                 self.string = string
 
-            def __len__(self) -> int:
-                return len(self.string)
-
             def __getitem__(self, key: int | slice) -> str:
                 return self.string[key]
 
