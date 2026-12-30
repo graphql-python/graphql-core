@@ -19,6 +19,13 @@ __all__ = ["Lexer", "is_punctuator_token_kind"]
 # NameContinue is ASCII letters, digits and underscore only
 _re_name_continue = re.compile("[0-9A-Z_a-z]*")
 
+# Characters on the same line that are not surrogates
+_re_comment_characters = re.compile(r"[^\n\r\ud800-\udfff]+")
+
+# A character on the same line that is not a surrogate, and all such characters
+# following it up to the next quote or backslash, which may need special handling
+_re_string_characters = re.compile(r"""[^\n\r\ud800-\udfff][^\n\r"\\\ud800-\udfff]*""")
+
 
 class EscapeSequence(NamedTuple):
     """The string value and lexed size of an escape sequence."""
@@ -293,8 +300,9 @@ class Lexer:
             char = body[position]
             if char in "\r\n":
                 break
-            if is_unicode_scalar_value(char):
-                position += 1
+            match = _re_comment_characters.match(body, position)
+            if match:
+                position = match.end()
             elif is_supplementary_code_point(body, position):
                 position += 2
             else:
@@ -474,8 +482,9 @@ class Lexer:
             if char in "\r\n":
                 break
 
-            if is_unicode_scalar_value(char):
-                position += 1
+            match = _re_string_characters.match(body, position)
+            if match:
+                position = match.end()
             elif is_supplementary_code_point(body, position):
                 position += 2
             else:
@@ -644,8 +653,9 @@ class Lexer:
                 chunk_start = line_start = position
                 continue
 
-            if is_unicode_scalar_value(char):
-                position += 1
+            match = _re_string_characters.match(body, position)
+            if match:
+                position = match.end()
             elif is_supplementary_code_point(body, position):
                 position += 2
             else:
