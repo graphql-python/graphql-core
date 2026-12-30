@@ -440,3 +440,25 @@ def describe_defer_stream_on_root_field():
             }
             """
         )
+
+    def deferred_spread_of_a_fragment_already_spread_on_the_root():
+        assert_errors(
+            """
+            mutation {
+              ...rootFragment
+              ...rootFragment @defer
+            }
+            fragment rootFragment on MutationRoot {
+              mutationField {
+                name
+              }
+            }
+            """,
+            [
+                {
+                    "message": "Defer directive cannot be used on root"
+                    " mutation type 'MutationRoot'.",
+                    "locations": [(4, 31)],
+                }
+            ],
+        )
