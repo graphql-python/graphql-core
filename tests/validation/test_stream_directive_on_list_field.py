@@ -80,3 +80,51 @@ def describe_stream_directive_on_list_field():
                 },
             ],
         )
+
+    def reports_the_name_of_an_aliased_non_list_field():
+        assert_errors(
+            """
+            fragment objectFieldSelection on Human {
+              alias: name @stream(initialCount: 0)
+            }
+            """,
+            [
+                {
+                    "message": "Stream directive cannot be used"
+                    " on non-list field 'name' on type 'Human'.",
+                    "locations": [(3, 27)],
+                },
+            ],
+        )
+
+    def reports_errors_when_stream_is_used_on_typename_of_an_object_type():
+        assert_errors(
+            """
+            fragment objectFieldSelection on Human {
+              __typename @stream(initialCount: 0)
+            }
+            """,
+            [
+                {
+                    "message": "Stream directive cannot be used"
+                    " on non-list field '__typename' on type 'Human'.",
+                    "locations": [(3, 26)],
+                },
+            ],
+        )
+
+    def reports_errors_when_stream_is_used_on_typename_of_a_union_type():
+        assert_errors(
+            """
+            fragment unionFieldSelection on CatOrDog {
+              __typename @stream(initialCount: 0)
+            }
+            """,
+            [
+                {
+                    "message": "Stream directive cannot be used"
+                    " on non-list field '__typename' on type 'CatOrDog'.",
+                    "locations": [(3, 26)],
+                },
+            ],
+        )
