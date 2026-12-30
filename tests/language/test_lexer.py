@@ -467,6 +467,13 @@ def describe_lexer():
         with pytest.raises(GraphQLSyntaxError, match="Unterminated string"):
             lex_lazy('"')
 
+    def lexes_block_strings_with_several_escaped_triple_quotes():
+        assert (
+            lex_one('"""a \\""" b \\""" c\n  \\"""\\"""\r\n  d \\""""""').value
+            == 'a """ b """ c\n""""""\nd """'
+        )
+        assert lex_one('"""' + '\\"""' * 1000 + '"""').value == '"""' * 1000
+
     def advance_line_after_lexing_multiline_block_string():
         assert lex_second(
             '''"""
