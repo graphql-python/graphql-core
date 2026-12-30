@@ -563,16 +563,16 @@ class SchemaValidationContext:
 
         included_type_names: set[str] = set()
         for member_type in member_types:
-            if is_object_type(member_type):
-                if member_type.name in included_type_names:
-                    self.report_error(
-                        f"Union type {union.name} can only include type"
-                        f" {member_type} once.",
-                        get_union_member_type_nodes(union, member_type.name),
-                    )
-                else:
-                    included_type_names.add(member_type.name)
-            else:
+            # wrapping types are not allowed here, but these have no name
+            type_name = str(member_type)
+            if type_name in included_type_names:
+                self.report_error(
+                    f"Union type {union.name} can only include type {type_name} once.",
+                    get_union_member_type_nodes(union, type_name),
+                )
+                continue
+            included_type_names.add(type_name)
+            if not is_object_type(member_type):
                 self.report_error(
                     f"Union type {union.name} can only include Object types,"
                     f" it cannot include {inspect(member_type)}.",

@@ -718,6 +718,50 @@ def describe_type_system_union_types_must_be_valid():
             },
         ]
 
+    def rejects_a_union_type_with_duplicated_non_object_member_type():
+        schema = build_schema(
+            """
+            type Query {
+              test: BadUnion
+            }
+
+            type TypeA {
+              field: String
+            }
+
+            union BadUnion =
+              | TypeA
+              | String
+              | String
+            """
+        )
+
+        assert validate_schema(schema) == [
+            {
+                "message": "Union type BadUnion can only include Object types,"
+                " it cannot include String.",
+                "locations": [(12, 17), (13, 17)],
+            },
+            {
+                "message": "Union type BadUnion can only include type String once.",
+                "locations": [(12, 17), (13, 17)],
+            },
+        ]
+
+        # invalid union type cannot be built with Python
+        bad_type = GraphQLList(SomeObjectType)
+        bad_union = GraphQLUnionType(
+            "BadUnion",
+            types=[bad_type, bad_type],  # type: ignore
+        )
+        assert validate_schema(schema_with_field_type(bad_union)) == [
+            {
+                "message": "Union type BadUnion can only include Object types,"
+                f" it cannot include {inspect(bad_type)}."
+            },
+            {"message": f"Union type BadUnion can only include type {bad_type} once."},
+        ]
+
     def rejects_a_union_type_with_non_object_member_types():
         # invalid schema cannot be built with Python
         schema = build_schema(
