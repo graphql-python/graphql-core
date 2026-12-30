@@ -574,15 +574,16 @@ class Lexer:
 
         position = start + 3
         chunk_start = position
-        current_line = ""
+        # Collect the chunks in a list, because appending to a string is slow in PyPy
+        line_chunks: List[str] = []
 
         block_lines = []
         while position < body_length:
             char = body[position]
 
             if char == '"' and body[position + 1 : position + 3] == '""':
-                current_line += body[chunk_start:position]
-                block_lines.append(current_line)
+                line_chunks.append(body[chunk_start:position])
+                block_lines.append("".join(line_chunks))
 
                 token = self.create_token(
                     TokenKind.BLOCK_STRING,
@@ -597,21 +598,21 @@ class Lexer:
                 return token
 
             if char == "\\" and body[position + 1 : position + 4] == '"""':
-                current_line += body[chunk_start:position]
+                line_chunks.append(body[chunk_start:position])
                 chunk_start = position + 1  # skip only slash
                 position += 4
                 continue
 
             if char in "\r\n":
-                current_line += body[chunk_start:position]
-                block_lines.append(current_line)
+                line_chunks.append(body[chunk_start:position])
+                block_lines.append("".join(line_chunks))
 
                 if char == "\r" and body[position + 1 : position + 2] == "\n":
                     position += 2
                 else:
                     position += 1
 
-                current_line = ""
+                line_chunks = []
                 chunk_start = line_start = position
                 continue
 
