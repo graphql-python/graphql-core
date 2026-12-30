@@ -563,11 +563,12 @@ class SchemaValidationContext:
 
         included_type_names: set[str] = set()
         for member_type in member_types:
-            # wrapping types are not allowed here, but these have no name
-            type_name = str(member_type)
+            # invalid members such as wrapping types may have no name
+            type_name = getattr(member_type, "name", None) or str(member_type)
             if type_name in included_type_names:
                 self.report_error(
-                    f"Union type {union.name} can only include type {type_name} once.",
+                    f"Union type {union.name} can only include type"
+                    f" {member_type} once.",
                     get_union_member_type_nodes(union, type_name),
                 )
                 continue
