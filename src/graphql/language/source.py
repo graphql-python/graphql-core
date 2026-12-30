@@ -74,7 +74,9 @@ class Source:
 
         The ``line`` and ``column`` attributes in ``location_offset`` are 1-indexed.
         """
-        self.body = body
+        # Resolve proxies like lazy strings, since the lexer needs a real string.
+        # Do not use isinstance() here, because proxies can pretend to be strings.
+        self.body = body if issubclass(type(body), str) else body[:]
         self.name = name
         if not isinstance(location_offset, SourceLocation):
             location_offset = SourceLocation._make(location_offset)

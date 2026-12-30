@@ -422,6 +422,51 @@ def describe_lexer():
             '"""\n\n        spans\n          multiple\n            lines\n\n        """'
         ) == Token(TokenKind.BLOCK_STRING, 0, 68, 1, 1, "spans\n  multiple\n    lines")
 
+    @pytest.mark.parametrize(
+        "char", ["\0", "\x0b", "\x85", "\u2028", "\ud7ff", "\ue000", "\U00010000"]
+    )
+    def lexes_special_characters_inside_text(char):
+        text = f"a{char}b{char}"
+        assert lex_one(f'"{text}"').value == text
+        assert lex_one(f'"""{text}"""').value == text
+        assert lex_one(f"#{text}").prev == Token(
+            TokenKind.COMMENT, 0, len(text) + 1, 1, 1, text
+        )
+
+    def lexes_quotes_and_backslashes_inside_text():
+        text = 'a "b" ""c \\d \\"e \\'
+        assert lex_one(f'"""{text} """').value == f"{text} "
+        assert lex_one(f"#{text}").prev == Token(
+            TokenKind.COMMENT, 0, len(text) + 1, 1, 1, text
+        )
+        assert_syntax_error(
+            '"""a "b\n \\c \udead"""',
+            "Invalid character within String: U+DEAD.",
+            (2, 5),
+        )
+
+    def lexes_lazy_strings():
+        class LazyString:
+            __class__ = str  # type: ignore[assignment]
+
+            def __init__(self, string: str) -> None:
+                self.string = string
+
+            def __getitem__(self, key: int | slice) -> str:
+                return self.string[key]
+
+        def lex_lazy(string: str) -> Token:
+            return lex_one(LazyString(string))  # type: ignore[arg-type]
+
+        assert lex_lazy('"some \\"text\\""').value == 'some "text"'
+        assert lex_lazy('"""some\n"text" """').value == 'some\n"text" '
+        assert lex_lazy("# Comment").prev == Token(
+            TokenKind.COMMENT, 0, 9, 1, 1, " Comment"
+        )
+        assert lex_lazy("name").value == "name"
+        with pytest.raises(GraphQLSyntaxError, match="Unterminated string"):
+            lex_lazy('"')
+
     def advance_line_after_lexing_multiline_block_string():
         assert lex_second(
             '''"""
