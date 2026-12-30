@@ -441,7 +441,7 @@ def describe_defer_stream_on_root_field():
             """
         )
 
-    def deferred_spread_of_a_fragment_already_spread_on_the_root():
+    def defer_fragment_spread_after_a_plain_root_fragment_spread():
         assert_errors(
             """
             mutation {
@@ -450,7 +450,7 @@ def describe_defer_stream_on_root_field():
             }
             fragment rootFragment on MutationRoot {
               mutationField {
-                name
+                body
               }
             }
             """,
