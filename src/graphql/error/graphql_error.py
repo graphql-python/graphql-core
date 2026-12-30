@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator
+from copyreg import __newobj__  # type: ignore[attr-defined]
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
@@ -85,6 +86,11 @@ class GraphQLFormattedError(TypedDict, total=False):
 # same name can be used very many times. Therefore, only the
 # positions and locations of the first nodes are computed and printed.
 MAX_ERROR_LOCATIONS = 100
+
+# The attributes that are not kept when an error is pickled or copied. The nodes can
+# be very large, and the original error or cause can be any object, including
+# exceptions that can be pickled, but not unpickled.
+NOT_PICKLED_ATTRIBUTES = ("nodes", "original_error", "cause")
 
 
 class GraphQLError(Exception):
@@ -399,6 +405,30 @@ class GraphQLError(Exception):
 
     def __ne__(self, other: object) -> bool:
         return not self == other
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Support pickling and copying of errors.
+
+        The attributes are restored without calling ``__init__``, since subclasses can
+        have different arguments. The nodes and the original error or cause are not
+        kept, but the source and the locations are.
+        """
+        cls = self.__class__
+        state: dict[str, Any] = dict.fromkeys(NOT_PICKLED_ATTRIBUTES)
+        for base in cls.__mro__:
+            for slot in base.__dict__.get("__slots__", ()):
+                if slot not in state and slot != "__weakref__" and hasattr(self, slot):
+                    state[slot] = getattr(self, slot)
+        state.update(self.__dict__)
+        return __newobj__, (cls, *self.args), state
+
+    def __setstate__(self, state: dict[str, Any] | None) -> None:
+        """Restore the attributes of a pickled or copied error.
+
+        This is needed because older versions of PyPy do not restore slots.
+        """
+        for name, value in (state or {}).items():
+            setattr(self, name, value)
 
     @property
     def formatted(self) -> GraphQLFormattedError:
