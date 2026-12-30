@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 from ...error import GraphQLError
+from ...language import FieldNode
 from ...type import GraphQLStreamDirective, is_list_type, is_wrapping_type
 from . import ASTValidationRule, ValidationContext
 
@@ -39,7 +40,7 @@ class StreamDirectiveOnListField(ASTValidationRule):
         _key: Any,
         _parent: Any,
         _path: Any,
-        _ancestors: list[Node],
+        ancestors: list[Node],
     ) -> None:
         """Called when entering a directive node.
 
@@ -60,20 +61,17 @@ class StreamDirectiveOnListField(ASTValidationRule):
                 )
             )
         ):
-            try:
-                field_name = next(
-                    name
-                    for name, field in parent_type.fields.items()  # type: ignore
-                    if field is field_def
-                )
-            except StopIteration:  # pragma: no cover
-                field_name = ""
-            else:
-                field_name = f" '{field_name}'"
+            # The parent type does not need to have fields, since the meta field
+            # ``__typename`` can also be queried on union types.
+            field_name = next(
+                ancestor.name.value
+                for ancestor in reversed(ancestors)
+                if isinstance(ancestor, FieldNode)
+            )
             self.report_error(
                 GraphQLError(
                     "Stream directive cannot be used on non-list"
-                    f" field{field_name} on type '{parent_type.name}'.",
+                    f" field '{field_name}' on type '{parent_type.name}'.",
                     node,
                 )
             )
