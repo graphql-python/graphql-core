@@ -386,9 +386,14 @@ def coerce_int_from_number(value: float) -> int:
     return int(value)
 
 
+def is_js_number_text(value: str) -> bool:
+    # int() and float() also accept "1_000" and non-ASCII digits, JavaScript does not
+    return "_" not in value and value.strip().isascii()
+
+
 def coerce_int_from_string(value: str) -> int:
     try:
-        if not value:
+        if not value or not is_js_number_text(value):
             raise ValueError  # noqa: TRY301
         num = int(value)
     except ValueError as error:
@@ -409,7 +414,7 @@ def coerce_float_from_number(value: float) -> float:
 
 def coerce_float_from_string(value: str) -> float:
     try:
-        if not value:
+        if not value or not is_js_number_text(value):
             raise ValueError  # noqa: TRY301
         num = float(value)
     except ValueError as error:
