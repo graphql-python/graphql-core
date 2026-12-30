@@ -1,6 +1,13 @@
 from functools import partial
 from typing import Callable, List, Tuple
 
+from graphql.type import (
+    GraphQLArgument,
+    GraphQLField,
+    GraphQLObjectType,
+    GraphQLSchema,
+    GraphQLString,
+)
 from graphql.utilities import build_schema
 from graphql.validation import NoDeprecatedCustomRule
 
@@ -277,3 +284,26 @@ def describe_validate_no_deprecated():
                     },
                 ],
             )
+
+
+def describe_validate_no_deprecated_with_a_schema_built_in_code():
+    def reports_error_when_a_deprecated_argument_is_used():
+        arg = GraphQLArgument(GraphQLString, deprecation_reason="Some arg reason.")
+        schema = GraphQLSchema(
+            GraphQLObjectType(
+                "Query", {"someField": GraphQLField(GraphQLString, args={"arg": arg})}
+            )
+        )
+
+        assert_validation_errors(
+            NoDeprecatedCustomRule,
+            '{ alias: someField(arg: "") }',
+            [
+                {
+                    "message": "Field 'Query.someField' argument 'arg'"
+                    " is deprecated. Some arg reason.",
+                    "locations": [(1, 20)],
+                }
+            ],
+            schema=schema,
+        )
