@@ -107,31 +107,33 @@ class DeferStreamDirectiveOnRootField(ValidationRule):
                     )
             elif isinstance(selection, FragmentSpreadNode):
                 fragment_name = selection.name.value
+                fragment = self.context.get_fragment(fragment_name)
+                if not fragment:
+                    continue
+                # check every spread, even of a fragment that was already visited
+                defer = get_directive(selection, GraphQLDeferDirective.name)
+                if defer:
+                    valid = False
+                    self.report_error(
+                        GraphQLError(
+                            "Defer directive cannot be used on root"
+                            f" {operation_type.value} type '{root_type.name}'.",
+                            defer,
+                        )
+                    )
                 if fragment_name in visited_fragments:
                     continue
                 visited_fragments.add(fragment_name)
-                fragment = self.context.get_fragment(fragment_name)
-                if fragment:
-                    defer = get_directive(selection, GraphQLDeferDirective.name)
-                    if defer:
-                        valid = False
-                        self.report_error(
-                            GraphQLError(
-                                "Defer directive cannot be used on root"
-                                f" {operation_type.value} type '{root_type.name}'.",
-                                defer,
-                            )
+                if fragment_name not in self.checked_fragments:
+                    valid = (
+                        self.forbid_defer_stream(
+                            operation_type,
+                            root_type,
+                            fragment.selection_set,
+                            visited_fragments,
                         )
-                    if fragment_name not in self.checked_fragments:
-                        valid = (
-                            self.forbid_defer_stream(
-                                operation_type,
-                                root_type,
-                                fragment.selection_set,
-                                visited_fragments,
-                            )
-                            and valid
-                        )
+                        and valid
+                    )
             else:  # the only remaining selection kind is an inline fragment
                 inline_fragment = cast("InlineFragmentNode", selection)
                 defer = get_directive(inline_fragment, GraphQLDeferDirective.name)
