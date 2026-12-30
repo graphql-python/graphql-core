@@ -64,7 +64,14 @@ class NoDeprecatedCustomRule(ValidationRule):
                     )
                 )
 
-    def enter_argument(self, node: ArgumentNode, *_args: Any) -> None:
+    def enter_argument(
+        self,
+        node: ArgumentNode,
+        _key: Any,
+        _parent: Any,
+        _path: Any,
+        ancestors: list[Any],
+    ) -> None:
         """Called when entering an argument node.
 
         :meta private:
@@ -78,8 +85,8 @@ class NoDeprecatedCustomRule(ValidationRule):
                 arg_name = node.name.value
                 if directive_def is None:
                     parent_type = context.get_parent_type()
-                    field_def = context.get_field_def()
-                    field_name = field_def.ast_node.name.value  # type: ignore
+                    # a schema built in code has no AST nodes to take the name from
+                    field_name = ancestors[-1].name.value
                     self.report_error(
                         GraphQLError(
                             f"The argument '{parent_type}.{field_name}({arg_name}:)'"
