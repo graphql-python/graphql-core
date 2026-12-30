@@ -256,6 +256,8 @@ def describe_type_system_specified_scalar_types():
             assert str(exc_info.value) == (
                 "Int cannot represent non 32-bit signed integer value: -1e+100"
             )
+            # surrounding whitespace is accepted, even if it is not ASCII
+            assert coerce_output_value("\u00a012\u2003") == 12
             # Python would read these as numbers, JavaScript does not
             for value in ("1_000", "\uff11\uff12"):
                 with pytest.raises(GraphQLError) as exc_info:
@@ -541,8 +543,10 @@ def describe_type_system_specified_scalar_types():
                 + inspect(2**1024)
                 + " (value is too large)"
             )
+            # surrounding whitespace is accepted, even if it is not ASCII
+            assert coerce_output_value("\u00a01.5\u2003") == 1.5
             # Python would read these as numbers, JavaScript does not
-            for value in ("1_000", "\uff11\uff12"):
+            for value in ("1_000", "1_0.5", "\uff11\uff12"):
                 with pytest.raises(GraphQLError) as exc_info:
                     coerce_output_value(value)
                 assert str(exc_info.value) == (
