@@ -29,7 +29,9 @@ def sync_and_async(spec):
 def access_variants(spec):
     """Decorator for tests with dict and object access, including inheritance."""
     return mark.asyncio(
-        mark.parametrize("access", ("dict", "object", "inheritance"))(spec)
+        mark.parametrize("access", ("dict", "object", "private class", "inheritance"))(
+            spec
+        )
     )
 
 
@@ -450,6 +452,23 @@ def describe_execute_handles_synchronous_execution_of_abstract_types():
                     pets = [DogObject(), CatObject()]
 
                 return RootValueAsObject()
+
+            if access == "private class":
+
+                class _DogObject:
+                    __typename = "Dog"
+                    name = "Odie"
+                    woofs = True
+
+                class _CatObject:
+                    __typename = "Cat"
+                    name = "Garfield"
+                    meows = False
+
+                class RootValueWithPrivateClasses:
+                    pets = [_DogObject(), _CatObject()]
+
+                return RootValueWithPrivateClasses()
 
             if access == "inheritance":
 

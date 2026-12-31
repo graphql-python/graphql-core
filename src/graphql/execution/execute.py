@@ -1797,8 +1797,9 @@ def get_typename(value: Any) -> Optional[str]:
     if isinstance(value, Mapping):
         return value.get("__typename")
     # need to de-mangle the attribute assumed to be "private" in Python
+    # (the mangling strips leading underscores from the name of the class)
     for cls in value.__class__.__mro__:
-        __typename = getattr(value, f"_{cls.__name__}__typename", None)
+        __typename = getattr(value, f"_{cls.__name__.lstrip('_')}__typename", None)
         if __typename:
             return __typename
     return None
