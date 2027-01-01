@@ -1,3 +1,4 @@
+from functools import partial
 from typing import Awaitable
 
 from pytest import mark, raises
@@ -152,6 +153,27 @@ def describe_middleware():
             )
 
             assert result.data == {"first": "eno", "second": "owt"}  # type: ignore
+
+        def bound_method_and_partial_function():
+            class Suffix:
+                suffix = "!"
+
+                def add(self, next_, *args, **kwargs):
+                    return next_(*args, **kwargs) + self.suffix
+
+            def add_prefix(prefix, next_, *args, **kwargs):
+                return prefix + next_(*args, **kwargs)
+
+            schema = GraphQLSchema(
+                GraphQLObjectType("TestType", {"field": GraphQLField(GraphQLString)})
+            )
+
+            assert execute(
+                schema,
+                parse("{ field }"),
+                {"field": "resolved"},
+                middleware=[Suffix().add, partial(add_prefix, "?")],
+            ) == ({"field": "?resolved!"}, None)
 
         def skip_middleware_without_resolve_method():
             class BadMiddleware:

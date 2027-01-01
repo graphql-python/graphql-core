@@ -14,7 +14,8 @@ class MiddlewareManager:
     """Manager for the middleware chain.
 
     This class helps to wrap resolver functions with the provided middleware functions
-    and/or objects. The functions take the next middleware function as first argument.
+    and/or objects. The functions take the next middleware function as first argument,
+    and can be any callables, such as bound methods or partial functions.
     If middleware is provided as an object, it must provide a method ``resolve`` that is
     used as the middleware function.
 
@@ -109,3 +110,6 @@ def get_middleware_resolvers(middlewares: Tuple[Any, ...]) -> Iterator[Callable]
             resolver_func = getattr(middleware, "resolve", None)
             if resolver_func is not None:
                 yield resolver_func
+            elif callable(middleware):
+                # other callables, such as bound methods or partial functions
+                yield middleware
