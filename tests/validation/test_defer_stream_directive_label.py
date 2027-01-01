@@ -211,3 +211,79 @@ def describe_defer_stream_directive_labels():
             }
             """
         )
+
+    def same_label_in_different_operations():
+        assert_valid(
+            """
+            query A {
+              dog {
+                ...dogFragment @defer(label: "fragA")
+              }
+            }
+            query B {
+              dog {
+                ...dogFragment @defer(label: "fragA")
+              }
+            }
+            fragment dogFragment on Dog {
+              name
+            }
+            """
+        )
+
+    def same_label_in_fragment_spread_twice():
+        assert_errors(
+            """
+            {
+              dog {
+                ...dogFragment
+                ...dogFragment
+              }
+            }
+            fragment dogFragment on Dog {
+              name @stream(label: "fragA")
+            }
+            """,
+            [
+                {
+                    "message": "Defer/Stream directive label argument must be unique.",
+                    "locations": [(9, 20), (9, 20)],
+                },
+            ],
+        )
+
+    def same_label_with_one_directive_disabled():
+        assert_valid(
+            """
+            {
+              dog {
+                ...dogFragmentA @defer(label: "fragA", if: false)
+                ...dogFragmentB @defer(label: "fragA")
+              }
+            }
+            fragment dogFragmentA on Dog {
+              name
+            }
+            fragment dogFragmentB on Dog {
+              nickname
+            }
+            """
+        )
+
+    def same_label_in_skipped_fragment():
+        assert_valid(
+            """
+            {
+              dog {
+                ...dogFragmentA @skip(if: true)
+                ...dogFragmentB @defer(label: "fragA")
+              }
+            }
+            fragment dogFragmentA on Dog {
+              name @stream(label: "fragA")
+            }
+            fragment dogFragmentB on Dog {
+              nickname
+            }
+            """
+        )
