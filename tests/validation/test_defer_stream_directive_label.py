@@ -287,3 +287,52 @@ def describe_defer_stream_directive_labels():
             }
             """
         )
+
+    def same_label_in_excluded_fragment():
+        assert_valid(
+            """
+            {
+              dog {
+                ...dogFragmentA @include(if: false)
+                ...dogFragmentB @defer(label: "fragA")
+              }
+            }
+            fragment dogFragmentA on Dog {
+              name @stream(label: "fragA")
+            }
+            fragment dogFragmentB on Dog {
+              nickname
+            }
+            """
+        )
+
+    def label_in_cyclic_fragments():
+        assert_valid(
+            """
+            {
+              dog {
+                ...dogFragmentA
+              }
+            }
+            fragment dogFragmentA on Dog {
+              name @stream(label: "fragA")
+              ...dogFragmentB
+            }
+            fragment dogFragmentB on Dog {
+              nickname
+              ...dogFragmentA
+            }
+            """
+        )
+
+    def unknown_fragment_spread():
+        assert_valid(
+            """
+            {
+              dog {
+                ...missingFragment
+                name @stream(label: "fragA")
+              }
+            }
+            """
+        )

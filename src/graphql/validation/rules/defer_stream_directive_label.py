@@ -6,7 +6,9 @@ from ...error import GraphQLError
 from ...language import (
     BooleanValueNode,
     DirectiveNode,
+    FieldNode,
     FragmentSpreadNode,
+    InlineFragmentNode,
     Node,
     NullValueNode,
     OperationDefinitionNode,
@@ -130,7 +132,9 @@ class DeferStreamDirectiveLabel(ASTValidationRule):
                         known_labels,
                         visited_fragments | {fragment_name},
                     )
-            elif selection.selection_set:
+            elif isinstance(selection, (FieldNode, InlineFragmentNode)) and (
+                selection.selection_set
+            ):
                 self._collect_labels(
                     selection.selection_set, known_labels, visited_fragments
                 )
