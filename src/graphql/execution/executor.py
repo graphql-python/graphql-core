@@ -79,14 +79,17 @@ from ..pyutils.task_cancellation import (
 )
 from ..type import (
     GraphQLAbstractType,
+    GraphQLEnumType,
     GraphQLField,
     GraphQLFieldResolver,
     GraphQLLeafType,
     GraphQLList,
+    GraphQLNonNull,
     GraphQLObjectType,
     GraphQLOutputType,
     GraphQLResolveInfo,
     GraphQLResolveInfoHelpers,
+    GraphQLScalarType,
     GraphQLSchema,
     GraphQLStreamDirective,
     GraphQLTypeResolver,
@@ -1238,7 +1241,9 @@ class Executor(Generic[TContext]):
         if self.middleware_manager:
             resolve_fn = self.middleware_manager.get_field_resolver(resolve_fn)
 
-        if len(field_details_list) <= MAX_ERROR_NODES:
+        if len(field_details_list) == 1:
+            field_nodes = [first_field_node]
+        elif len(field_details_list) <= MAX_ERROR_NODES:
             field_nodes = to_nodes(field_details_list)
         else:
             # Do not collect many nodes again for every item of a list. The items share
@@ -1418,9 +1423,12 @@ class Executor(Generic[TContext]):
         if isinstance(result, Exception):
             raise result
 
+        # Most types are checked directly and not with the type predicates here, because
+        # this code runs for every value and the additional calls would be noticeable.
+
         # If field type is NonNull, complete for inner type, and throw field error if
         # result is null.
-        if is_non_null_type(return_type):
+        if isinstance(return_type, GraphQLNonNull):
             completed = self.complete_value(
                 return_type.of_type,
                 field_details_list,
@@ -1442,7 +1450,7 @@ class Executor(Generic[TContext]):
             return None
 
         # If field type is List, complete each item in the list with inner type
-        if is_list_type(return_type):
+        if isinstance(return_type, GraphQLList):
             return self.complete_list_value(
                 return_type,
                 field_details_list,
@@ -1454,7 +1462,7 @@ class Executor(Generic[TContext]):
 
         # If field type is a leaf type, Scalar or Enum, coerce to a valid value,
         # returning null if coercion is not possible.
-        if is_leaf_type(return_type):
+        if isinstance(return_type, (GraphQLScalarType, GraphQLEnumType)):
             return self.complete_leaf_value(return_type, result)
 
         # If field type is an abstract type, Interface or Union, determine the runtime
