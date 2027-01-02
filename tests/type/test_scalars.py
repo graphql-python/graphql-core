@@ -757,6 +757,16 @@ def describe_type_system_specified_scalar_types():
 
             assert coerce_output_value(StringableObjValue()) == "something useful"
 
+            class StringableUndefinedValue:
+                def __str__(self):
+                    return "Undefined"
+
+            assert coerce_output_value(StringableUndefinedValue()) == "Undefined"
+
+            with pytest.raises(GraphQLError) as exc_info:
+                coerce_output_value(Undefined)
+            assert str(exc_info.value) == "String cannot represent value: Undefined"
+
             with pytest.raises(GraphQLError) as exc_info:
                 coerce_output_value(nan)
             assert str(exc_info.value) == "String cannot represent value: nan"
@@ -1106,6 +1116,11 @@ def describe_type_system_specified_scalar_types():
 
             obj_value = ObjValue(123)
             assert coerce_output_value(obj_value) == "123"
+            assert coerce_output_value(ObjValue("Undefined")) == "Undefined"
+
+            with pytest.raises(GraphQLError) as exc_info:
+                coerce_output_value(Undefined)
+            assert str(exc_info.value) == "ID cannot represent value: Undefined"
 
             with pytest.raises(GraphQLError) as exc_info:
                 coerce_output_value(True)

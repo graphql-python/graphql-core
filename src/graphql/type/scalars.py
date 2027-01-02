@@ -17,7 +17,7 @@ from ..language.ast import (
     ValueNode,
 )
 from ..language.printer import print_for_error
-from ..pyutils import inspect
+from ..pyutils import Undefined, inspect
 from ..utilities.value_to_literal import default_scalar_value_to_literal
 from .definition import GraphQLNamedType, GraphQLScalarType
 
@@ -205,9 +205,9 @@ def serialize_string(output_value: Any) -> str:
     # always finite, so it is serialized directly.
     if isinstance(output_value, int):
         return str(output_value)
-    # do not serialize builtin types as strings, but allow serialization of custom
-    # types via their `__str__` method
-    if type(output_value).__module__ == "builtins":
+    # do not serialize builtin types or Undefined as strings, but allow
+    # serialization of custom types via their `__str__` method
+    if output_value is Undefined or type(output_value).__module__ == "builtins":
         raise GraphQLError("String cannot represent value: " + inspect(output_value))
     return str(output_value)
 
@@ -319,9 +319,9 @@ def serialize_id(output_value: Any) -> str:
         return output_value
     if isinstance(output_value, (int, float)) and not isinstance(output_value, bool):
         return coerce_id_from_number(output_value)
-    # do not serialize builtin types as IDs, but allow serialization of custom types
-    # via their `__str__` method
-    if type(output_value).__module__ == "builtins":
+    # do not serialize builtin types or Undefined as IDs, but allow serialization
+    # of custom types via their `__str__` method
+    if output_value is Undefined or type(output_value).__module__ == "builtins":
         raise GraphQLError("ID cannot represent value: " + inspect(output_value))
     return str(output_value)
 
