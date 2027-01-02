@@ -3,3 +3,9 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/graphql-python/graphql-core/security/policy
     about: Please read the security policy first. Vulnerabilities that also affect GraphQL.js should be reported there.
+  - name: Ask a question about using GraphQL
+    url: https://stackoverflow.com/questions/ask?tags=graphql
+    about: Please post questions on how to use GraphQL to Stack Overflow with the tag "graphql".
+  - name: Report an issue with GraphQL-core 2
+    url: https://github.com/graphql-python/graphql-core-legacy/issues
+    about: Please use the issue tracker of the legacy repository for legacy versions of GraphQL-core.

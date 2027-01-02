@@ -81,11 +81,13 @@ Reporting Issues and Contributing
 
 Please visit the `GitHub repository of GraphQL-core 3`_ if you're interested
 in the current development or want to report issues or send pull requests.
+Please read the `contributing guidelines`_ first.
 
 .. _GraphQL: https://graphql.org/
 .. _GraphQL.js: https://github.com/graphql/graphql-js
 .. _GraphQL-core-3: https://github.com/graphql-python/graphql-core
 .. _GitHub repository of GraphQL-core 3: https://github.com/graphql-python/graphql-core
+.. _contributing guidelines: https://github.com/graphql-python/graphql-core/blob/main/CONTRIBUTING.md
 .. _Specification for GraphQL: https://facebook.github.io/graphql/
 .. _Language: https://facebook.github.io/graphql/draft/#sec-Language
 .. _Type System: https://facebook.github.io/graphql/draft/#sec-Type-System

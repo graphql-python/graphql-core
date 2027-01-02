@@ -65,6 +65,7 @@ source-include = [
     ".readthedocs.yaml",
     "tox.ini",
     "CODEOWNERS",
+    "CONTRIBUTING.md",
     "SECURITY.md",
 ]
 source-exclude = [

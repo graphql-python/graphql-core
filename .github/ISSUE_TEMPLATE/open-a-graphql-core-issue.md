@@ -1,26 +1,41 @@
 ---
 name: Open a GraphQL-core issue
-about: General template for all GraphQL-core issues
+about: Report a bug or propose a change in GraphQL-core 3
 title: ''
 labels: ''
 assignees: ''
 
 ---
 
-# Questions regarding how to use GraphQL
+<!--
+Please read the contributing guidelines first:
+https://github.com/graphql-python/graphql-core/blob/main/CONTRIBUTING.md
 
-If you have a question on how to use GraphQL, please [post it to Stack Overflow](https://stackoverflow.com/questions/ask?tags=graphql) with the tag [#graphql](https://stackoverflow.com/questions/tagged/graphql).
+Check that there is no issue for your problem or proposal yet.
 
-# Reporting issues with GraphQL-core 3
+Bugs: If GraphQL.js has the same bug, please report it there first:
+https://github.com/graphql/graphql-js/issues
+Bug fixes and documentation corrections can also be sent directly as a pull request,
+without opening an issue.
 
-Before filing a new issue, make sure an issue for your problem doesn't already exist and that this is not an issue that should be filed against a different repository (see below).
+Everything else, such as features, changes in behavior, refactorings or performance
+improvements: Please wait for an OK in the issue before you send a pull request.
+Features that are not specific to Python should be proposed to GraphQL.js, and
+fundamental changes to GraphQL to the specification:
+https://github.com/graphql/graphql-spec/issues
 
-The best way to get a bug fixed is to provide a _pull request_ with a simplified failing test case (or better yet, include a fix).
+Do not report vulnerabilities here. Follow the security policy instead:
+https://github.com/graphql-python/graphql-core/security/policy
+-->
 
-# Reporting issues with GraphQL-core 2
+## Description
 
-Please use the issue tracker of the [legacy repository](https://github.com/graphql-python/graphql-core-legacy) for issues with legacy versions of GraphQL-core.
+<!-- For a bug, include a small runnable example and the versions of GraphQL-core and Python. -->
 
-# Feature requests
+## How does GraphQL.js behave?
 
-GraphQL-core is a Python port of the [GraphQL.js](https://github.com/graphql/graphql-js) reference implementation of the [GraphQL specification](https://github.com/graphql/graphql-spec). To discuss new features which are not Python specific, please open an issue against the GraphQL.js project. To discuss features that fundamentally change the way GraphQL works, open an issue against the specification.
+<!-- Describe how GraphQL.js behaves in the same case, if possible with a link, or write "not applicable". -->
+
+## Use of AI tools
+
+<!-- Say whether you used AI tools, and for what. Otherwise write "none". -->

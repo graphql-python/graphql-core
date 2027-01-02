@@ -268,6 +268,9 @@ just like GraphQL.js.
 
 ## Development
 
+Please read the [contributing guidelines](https://github.com/graphql-python/graphql-core/blob/main/CONTRIBUTING.md)
+before you open an issue or send a pull request.
+
 From the root of a checkout, use [uv](https://docs.astral.sh/uv/) to install the
 project and its test dependencies, then run pytest:
 
