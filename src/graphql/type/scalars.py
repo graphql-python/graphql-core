@@ -5,7 +5,7 @@ from numbers import Number
 from typing import Any, Mapping
 
 from ..error import GraphQLError
-from ..pyutils import inspect
+from ..pyutils import inspect, Undefined
 from ..language.ast import (
     BooleanValueNode,
     FloatValueNode,
@@ -185,9 +185,9 @@ def serialize_string(output_value: Any) -> str:
         isinstance(output_value, float) and isfinite(output_value)
     ):
         return str(output_value)
-    # do not serialize builtin types as strings, but allow serialization of custom
-    # types via their `__str__` method
-    if type(output_value).__module__ == "builtins":
+    # do not serialize builtin types or Undefined as strings, but allow
+    # serialization of custom types via their `__str__` method
+    if output_value is Undefined or type(output_value).__module__ == "builtins":
         raise GraphQLError("String cannot represent value: " + inspect(output_value))
     return str(output_value)
 
@@ -283,9 +283,9 @@ def serialize_id(output_value: Any) -> str:
         and int(output_value) == output_value
     ):
         return str(int(output_value))
-    # do not serialize builtin types as IDs, but allow serialization of custom types
-    # via their `__str__` method
-    if type(output_value).__module__ == "builtins":
+    # do not serialize builtin types or Undefined as IDs, but allow serialization
+    # of custom types via their `__str__` method
+    if output_value is Undefined or type(output_value).__module__ == "builtins":
         raise GraphQLError("ID cannot represent value: " + inspect(output_value))
     return str(output_value)
 

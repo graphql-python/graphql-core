@@ -442,6 +442,16 @@ def describe_type_system_specified_scalar_types():
 
             assert serialize(StringableObjValue()) == "something useful"
 
+            class StringableUndefinedValue:
+                def __str__(self):
+                    return "Undefined"
+
+            assert serialize(StringableUndefinedValue()) == "Undefined"
+
+            with raises(GraphQLError) as exc_info:
+                serialize(Undefined)
+            assert str(exc_info.value) == "String cannot represent value: Undefined"
+
             with raises(GraphQLError) as exc_info:
                 serialize(nan)
             assert str(exc_info.value) == "String cannot represent value: nan"
@@ -735,6 +745,11 @@ def describe_type_system_specified_scalar_types():
 
             obj_value = ObjValue(123)
             assert serialize(obj_value) == "123"
+            assert serialize(ObjValue("Undefined")) == "Undefined"
+
+            with raises(GraphQLError) as exc_info:
+                serialize(Undefined)
+            assert str(exc_info.value) == "ID cannot represent value: Undefined"
 
             with raises(GraphQLError) as exc_info:
                 serialize(True)
