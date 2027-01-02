@@ -1605,6 +1605,74 @@ def describe_type_system_objects_can_only_implement_unique_interfaces():
             }
         ]
 
+    def rejects_an_object_implementing_non_named_types_with_ast_node():
+        schema = build_schema(
+            """
+            type Query {
+              test: BadObject
+            }
+
+            interface SomeInterface {
+              field: String
+            }
+
+            type BadObject implements SomeInterface {
+              field: String
+            }
+            """
+        )
+        some_interface = assert_interface_type(schema.get_type("SomeInterface"))
+        bad_object = assert_object_type(schema.get_type("BadObject"))
+        bad_object.interfaces = (
+            GraphQLList(some_interface),
+            GraphQLNonNull(some_interface),
+            None,
+        )
+
+        errors = validate_schema(schema)
+        assert [error.formatted for error in errors] == [
+            {
+                "message": "Type BadObject must only implement Interface types,"
+                " it cannot implement [SomeInterface]."
+            },
+            {
+                "message": "Type BadObject must only implement Interface types,"
+                " it cannot implement SomeInterface!."
+            },
+            {
+                "message": "Type BadObject must only implement Interface types,"
+                " it cannot implement None."
+            },
+        ]
+
+    def rejects_an_interface_implementing_a_non_named_type_with_ast_node():
+        schema = build_schema(
+            """
+            type Query {
+              test: BadInterface
+            }
+
+            interface SomeInterface {
+              field: String
+            }
+
+            interface BadInterface implements SomeInterface {
+              field: String
+            }
+            """
+        )
+        some_interface = assert_interface_type(schema.get_type("SomeInterface"))
+        bad_interface = assert_interface_type(schema.get_type("BadInterface"))
+        bad_interface.interfaces = (GraphQLList(some_interface),)
+
+        errors = validate_schema(schema)
+        assert [error.formatted for error in errors] == [
+            {
+                "message": "Type BadInterface must only implement Interface types,"
+                " it cannot implement [SomeInterface]."
+            }
+        ]
+
     def rejects_an_object_implementing_the_same_interface_twice():
         schema = build_schema(
             """
