@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import pickle
 from collections import deque
+from copy import copy, deepcopy
 from typing import Any, cast
 
 import pytest
 
-from graphql.error import GraphQLError
+from graphql.error import GraphQLError, GraphQLSyntaxError
+from graphql.execution import ExecutionResult
 from graphql.language import (
     NameNode,
     ObjectTypeDefinitionNode,
@@ -34,6 +37,29 @@ assert operation_node
 assert operation_node.kind == "operation_definition"
 field_node = operation_node.selection_set.selections[0]
 assert field_node
+
+
+class ResolverError(Exception):
+    """An exception that can be pickled, but not unpickled."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class CustomError(GraphQLError):
+    """A GraphQL error with different arguments and additional attributes."""
+
+    __slots__ = "__weakref__", "code", "unset"
+
+    def __init__(self, code: int, detail: str) -> None:
+        super().__init__(f"{code}: {detail}", path=["custom"])
+        self.code = code
+        self.detail = detail
+
+
+def pickle_and_unpickle(value: Any) -> Any:
+    return pickle.loads(pickle.dumps(value))
 
 
 def assert_raised_with_new_traceback(error: GraphQLError, handled_error: Exception):
@@ -637,3 +663,78 @@ def describe_formatted():
             "path": ["path", 2, "a"],
             "extensions": {"hee": "I like turtles"},
         }
+
+
+@pytest.mark.parametrize("clone", [pickle_and_unpickle, copy, deepcopy])
+def describe_pickling_and_copying():
+    def keeps_all_attributes_of_a_syntax_error(clone):
+        error = GraphQLSyntaxError(source, 2, "Expected Name")
+
+        cloned = clone(error)
+
+        assert type(cloned) is GraphQLSyntaxError
+        assert cloned == error
+        assert cloned.args == error.args
+        assert cloned.description == "Expected Name"
+        assert str(cloned) == str(error)
+
+    def keeps_everything_that_is_reported_for_an_error(clone):
+        error = GraphQLError(
+            "msg", nodes=[field_node], path=["field", 1], extensions={"foo": "bar"}
+        )
+
+        cloned = clone(error)
+
+        assert type(cloned) is GraphQLError
+        assert cloned.source == source
+        assert cloned.positions == error.positions
+        assert (
+            cloned.formatted
+            == error.formatted
+            == {
+                "message": "msg",
+                "locations": [{"line": 2, "column": 3}],
+                "path": ["field", 1],
+                "extensions": {"foo": "bar"},
+            }
+        )
+        assert repr(cloned) == repr(error)
+        assert str(cloned) == str(error)
+        assert cloned.nodes is None
+
+    def does_not_keep_the_original_error(clone):
+        original_error = ResolverError(42, "original")
+        # check that the original error alone would be a problem
+        with pytest.raises(TypeError):
+            clone(original_error)
+        error = GraphQLError("msg", original_error=original_error)
+        assert error.cause is error.original_error is original_error
+
+        cloned = clone(error)
+
+        assert cloned == error
+        assert cloned.original_error is None
+        assert cloned.cause is None
+        assert cloned.__cause__ is None
+
+    def supports_subclasses_with_different_arguments_and_attributes(clone):
+        error = CustomError(42, "detail")
+
+        cloned = clone(error)
+
+        assert type(cloned) is CustomError
+        assert cloned.message == "42: detail"
+        assert cloned.path == ["custom"]
+        assert cloned.code == 42
+        assert cloned.detail == "detail"
+        assert not hasattr(cloned, "unset")
+
+    def supports_execution_results_with_errors(clone):
+        result = ExecutionResult(
+            None, [GraphQLSyntaxError(source, 2, "Expected Name")], {"foo": "bar"}
+        )
+
+        cloned = clone(result)
+
+        assert cloned == result
+        assert cloned.formatted == result.formatted
