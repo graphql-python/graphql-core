@@ -1019,12 +1019,16 @@ class InputObjectDefaultValueCircularRefsValidator:
 
 
 def get_all_implements_interface_nodes(
-    type_: GraphQLObjectType | GraphQLInterfaceType, iface: GraphQLInterfaceType
+    type_: GraphQLObjectType | GraphQLInterfaceType, iface: Any
 ) -> list[NamedTypeNode]:
     ast_node = type_.ast_node
     nodes = type_.extension_ast_nodes
     if ast_node is not None:
         nodes = [ast_node, *nodes]  # type: ignore
+    # Non-interface values such as wrapping types or None may have no name.
+    iface_name = getattr(iface, "name", None)
+    if not isinstance(iface_name, str):
+        return []
     implements_nodes: list[NamedTypeNode] = []
     for node in nodes:
         iface_nodes = node.interfaces
@@ -1032,7 +1036,7 @@ def get_all_implements_interface_nodes(
             implements_nodes.extend(
                 iface_node
                 for iface_node in iface_nodes
-                if iface_node.name.value == iface.name
+                if iface_node.name.value == iface_name
             )
     return implements_nodes
 
