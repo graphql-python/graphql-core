@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Report a security vulnerability
+  - name: Read the security policy
     url: https://github.com/graphql-python/graphql-core/security/policy
-    about: Please read the security policy first. Vulnerabilities that also affect GraphQL.js should be reported there.
+    about: Please read this before you report a vulnerability. Vulnerabilities that also affect GraphQL.js should be reported there.
   - name: Ask a question about using GraphQL
     url: https://stackoverflow.com/questions/ask?tags=graphql
     about: Please post questions on how to use GraphQL to Stack Overflow with the tag "graphql".
